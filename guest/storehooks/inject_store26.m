@@ -11421,6 +11421,15 @@ install_anisette_hooks(void)
 		}
 	}
 	if (rw_proc_wants_nac_signer_hooks(g_proc)) {
+		/* iOS 27 routes the long X-MMe-Nas-Qualify stamp through
+		 * AKAbsintheSigner. Its manual relay was installed but never
+		 * enabled, so the native no-SEP signer answered with a replayable
+		 * stamp and Apple returned HTTP 409 ICLOUD_UNSUPPORTED_DEVICE.
+		 * Enable it only for the manual marker; without a marker the native
+		 * path is still the fallback. */
+		if (rw_nac_manual_enabled()) {
+			g_ak_manual_relay_enabled = 1;
+		}
 		if (!done_aa_nac && objc_getClass("AAAbsintheSigner") != Nil) {
 			done_aa_nac = true;
 			if (rw_hook_method("AAAbsintheSigner", "signatureForData:completion:",
