@@ -5757,6 +5757,28 @@ static void rw_log_appstore_request(NSString *host, id result, id error)
 	    (long)(err != nil ? err.code : 0),
 	    [status isKindOfClass:[NSNumber class]] ? [[status stringValue] UTF8String] : "none",
 	    rw_appstore_enum(payloadStatus), rw_appstore_enum(failure));
+	if (err != nil) {
+		char keys[192];
+		size_t pos = 0u;
+		keys[0] = '\0';
+		for (id key in err.userInfo) {
+			if (![key isKindOfClass:[NSString class]]) continue;
+			char clean[28];
+			if (!rw_dd_sanitize_key_name([(NSString *)key UTF8String], clean, sizeof(clean))) continue;
+			int n = snprintf(keys + pos, sizeof(keys) - pos, "%s%s", pos ? "," : "", clean);
+			if (n <= 0 || (size_t)n >= sizeof(keys) - pos) break;
+			pos += (size_t)n;
+		}
+		id errorId = [payload isKindOfClass:[NSDictionary class]] ? payload[@"ErrorID"] : nil;
+		const char *eid = "none";
+		if ([errorId isKindOfClass:[NSNumber class]]) {
+			eid = [[(NSNumber *)errorId stringValue] UTF8String];
+		} else if ([errorId isKindOfClass:[NSString class]]) {
+			eid = rw_appstore_enum(errorId);
+		}
+		rw_log("redwood_store[%s]: auth error info keys=%s errorId=%s\n",
+		    g_proc, keys[0] ? keys : "none", eid != NULL ? eid : "none");
+	}
 }
 
 /* Safe summary of the native App Store authentication response.  Never log
@@ -5815,6 +5837,36 @@ static void rw_log_auth_response_data(id result)
 	    g_proc, (unsigned long)d.length, keys, status, twofaFlag);
 }
 
+/* Presence only: never log header values, cookies, tokens or signatures. */
+static void
+rw_log_auth_header_presence(NSURLRequest *req)
+{
+	if (![req isKindOfClass:[NSURLRequest class]]) {
+		return;
+	}
+	static const char *const names[] = {
+		"X-Apple-ActionSignature", "X-Apple-AMD", "X-Apple-AMD-M",
+		"X-Apple-I-MD", "X-Apple-I-MD-M", "X-Apple-I-MD-RINFO",
+		"X-Apple-I-MD-LU", "X-Apple-GS-Token", "X-MMe-Client-Info",
+		"X-Mme-Device-Id", "X-Apple-I-Client-Time", "X-Apple-I-Request-UUID",
+		"X-Apple-I-Provisioning-Device-Id",
+	};
+	char buf[512];
+	size_t pos = 0u;
+	buf[0] = '\0';
+	for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); i++) {
+		NSString *name = [NSString stringWithUTF8String:names[i]];
+		BOOL present = name != nil && [req valueForHTTPHeaderField:name] != nil;
+		int n = snprintf(buf + pos, sizeof(buf) - pos, "%s%s=%d",
+		    pos ? " " : "", names[i], present ? 1 : 0);
+		if (n <= 0 || (size_t)n >= sizeof(buf) - pos) {
+			break;
+		}
+		pos += (size_t)n;
+	}
+	rw_log("redwood_store[%s]: auth headers %s\n", g_proc, buf[0] ? buf : "none");
+}
+
 /* Capture storefront apiToken (non-accountsd) or rewrite accountsd /auth/v1/native on AMSURLSession */
 static void (*orig_sess_create)(id, SEL, id, unsigned long long, id, id, id);
 static void
@@ -5830,6 +5882,7 @@ hook_sess_create(id self, SEL _cmd, id req, unsigned long long sp, id activity, 
 		if (effURL.host != nil && [effURL.host isEqualToString:@"auth.itunes.apple.com"] && h2 != nil) {
 			rw_log("redwood_store[%s]: auth request path=%s\n", g_proc,
 			    effURL.path.UTF8String != NULL ? effURL.path.UTF8String : "none");
+			rw_log_auth_header_presence(effReq);
 			void (^origDone)(id, id) = [(void (^)(id, id))h2 copy];
 			void (^wrapped)(id, id) = ^(id result, id error) {
 				rw_log_appstore_request(effURL.host, result, error);
@@ -6215,7 +6268,7 @@ install_store_hooks(void)
 			}
 		}
 	}
-	if (g_is_appstore && !done_amsui &&
+	if (!done_amsui &&
 	    objc_getClass("AMSAuthenticationViewServiceLauncher") != Nil) {
 		if (rw_hook_method("AMSAuthenticationViewServiceLauncher",
 		        "launchWithClientInfo:action:xpcEndpoint:", true,
