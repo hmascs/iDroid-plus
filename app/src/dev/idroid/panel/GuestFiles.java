@@ -436,7 +436,7 @@ final class GuestFiles {
         File libexec = new File(root, "usr/libexec");
         String[] needed = {
                 "idroid-anisetted", "idroid-storehooks.dylib", "idroid-fphooks.dylib",
-                "idroid-fpdec", "idroid-ldid",
+                "idroid-sapd", "idroid-fpdec", "idroid-ldid",
         };
         File dir = new File(root, "private/var/idroid/sapd");
         File url = new File(dir, "anisette_url.txt");

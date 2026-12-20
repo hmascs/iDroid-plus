@@ -51,6 +51,7 @@ final class LogMcpServer {
         {"store_console", "root/private/var/tmp/store_console.log"},
         {"akd_gsa_diag", "root/private/var/tmp/akd_gsa_diag.log"},
         {"anisetted", "root/private/var/tmp/idroid-anisetted.log"},
+        {"sapd", "root/private/var/tmp/idroid-sapd.log"},
         {"idroid_appstore_tmp", "root/private/var/tmp/idroid-appstore.log"},
         {"idroid_account", "root/private/var/tmp/idroid-account.log"},
         {"idroid_store", "root/private/var/mobile/Library/Caches/com.apple.appstored/idroid-store.log"},

@@ -3281,6 +3281,40 @@ main(int argc, char **argv)
 	    (unsigned)port, g_state.state_dir.c_str(), apple_auth::version());
 
 	g_fpdec.start();
+	/*
+	 * App Store sign-in requires an X-Apple-ActionSignature (SAP).  The
+	 * device has no SEP/fairplayd, so run the standalone loopback signer
+	 * beside the Anisette daemon.  It is detached and keeps running when
+	 * this daemon restarts; a second instance simply loses the bind race.
+	 */
+	if (access("/usr/libexec/idroid-sapd", X_OK) == 0) {
+		(void)mkdir("/private/var/idroid/sapd", 0700);
+		(void)mkdir("/private/var/idroid/sapd/state", 0700);
+		(void)setenv("SAPD_HOME", "/private/var/idroid/sapd/state", 1);
+		(void)setenv("HOME", "/private/var/idroid/sapd", 1);
+		pid_t helper = fork();
+		if (helper == 0) {
+			if (fork() != 0) _exit(0);
+			(void)setsid();
+			int nullfd = open("/dev/null", O_RDONLY);
+			if (nullfd >= 0) {
+				(void)dup2(nullfd, STDIN_FILENO);
+				if (nullfd > STDIN_FILENO) close(nullfd);
+			}
+			int logfd = open("/private/var/tmp/idroid-sapd.log",
+			    O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+			if (logfd >= 0) {
+				(void)dup2(logfd, STDOUT_FILENO);
+				(void)dup2(logfd, STDERR_FILENO);
+				if (logfd > STDERR_FILENO) close(logfd);
+			}
+			execl("/usr/libexec/idroid-sapd", "idroid-sapd", (char *)NULL);
+			_exit(127);
+		} else if (helper > 0) {
+			int status = 0;
+			(void)waitpid(helper, &status, 0);
+		}
+	}
 
 	while (!g_stop) {
 		struct pollfd pfd;

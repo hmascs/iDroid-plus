@@ -38,6 +38,7 @@ final class LogShare {
     // state directory, credentials, or account databases.
     private static final String[] GUEST_LOGS = {
         "private/var/tmp/idroid-anisetted.log",
+        "private/var/tmp/idroid-sapd.log",
         "private/var/tmp/store_console.log",
         "private/var/tmp/idroid-appstore.log",
         "private/var/tmp/idroid-account.log",
@@ -226,6 +227,7 @@ final class LogShare {
             tail(out, "guest/" + name, new File(root, name), 2L << 20);
         String[] paths = {
             "usr/libexec/idroid-anisetted",
+            "usr/libexec/idroid-sapd",
             "usr/libexec/idroid-storehooks.dylib",
             "usr/libexec/idroid-fphooks.dylib",
             "usr/libexec/idroid-fpdec",
@@ -233,6 +235,7 @@ final class LogShare {
             "private/var/idroid/sapd/anisette_url.txt",
             "private/var/idroid/sapd/nac_manual.txt",
             "private/var/tmp/idroid-anisetted.log",
+            "private/var/tmp/idroid-sapd.log",
             "private/var/tmp/store_console.log",
             "private/var/tmp/idroid-appstore.log",
             "private/var/tmp/idroid-account.log",

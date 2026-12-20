@@ -17,6 +17,7 @@ commit `2399474` 移植的源码（MPL-2.0，部分文件沿用 MIT/Apache-2.0 �
 | --- | --- | --- |
 | 本地 Anisette | `guest/anisette/redwood_anisetted.mm`、`scripts/build-anisette*.sh` | 仅在 `127.0.0.1:6969` 监听；首次登录时才向 Apple 获取 ADI 身份并保存到 `/private/var/idroid/sapd/adi`（0600） |
 | Store 注入库 | `guest/storehooks/inject_store26.m` | 把 `akd` / `appstored` 的 Anisette 请求转到本机；捕获 Storefront `apiToken` 并为 `fetchMediaToken` 提供兼容结果；App Store 下载时改用 Variant B IPA，并把对应 SINF 传给安装任务 |
+| SAP 签名服务 | `guest/sapd/`（预编译 `idroid-sapd`） | 监听 `127.0.0.1:8099`，为 App Store 的 `AMSMescal*`/`SSVFairPlaySAPSession` 生成 `X-Apple-ActionSignature`；由 `idroid-anisetted` 启动。首次使用会下载 Apple 的 CoreFP 资产，来源与 GPL 许可见 `guest/sapd/PROVENANCE.md` |
 | 安装注入库 | `guest/storehooks/inject_fp26.c` | 在 `installd` 完成安装时同步请求解密、保留 SINF 校验结果 |
 | FairPlay CLI | `guest/fpdec/redwood_fpdec.c` | 独立的离线解密命令（不启用 `RW_FPDEC_LIBRARY_ONLY`） |
 | FairPlay 凭据辅助工具 | `scripts/fairplay/` | 复刻参考项目的跨机 arm64e 中继、SC Info.sidb 捕获与离线凭据探测工具；只处理用户自己的凭据，不包含 Apple 秘密 |
