@@ -336,6 +336,7 @@ public final class MainActivity extends Activity {
             finish();
             return;
         }
+        LogMcpServer.start(this);
         displayManager = getSystemService(DisplayManager.class);
         powerManager = getSystemService(android.os.PowerManager.class);
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
@@ -1512,6 +1513,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        LogMcpServer.stop();
         NacManual.stop();
         stopMaintenance();
         if (visible == self) visible = null;
