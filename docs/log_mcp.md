@@ -18,6 +18,28 @@ injects text.
 The listener is loopback-only.  It shuts down when the iDroid activity is
 destroyed; if the Android process is killed, reopen iDroid.
 
+## 1303 login-diagnostic coverage
+
+The 1303 diagnostic build keeps the same MCP reader and adds these probes to
+`store_console.log` so one login click leaves the whole trail:
+
+- `+[AMSAuthenticationViewServiceLauncher launchWithClientInfo:action:xpcEndpoint:]`
+  (the wrong instance-only hook was the reason the 1302 log had no AMSUI line);
+- all of the store sign-in UI services are injected and logged:
+  `StoreKitUIService`, `AMSUIAuthenticationViewService`, `AuthKitUIService`,
+  `AppleIDSetupUIService`, `AAUIViewService`, `GameCenterUIService`;
+- every AMS request in the store processes logs method, host, path (no query)
+  and HTTP/error result; direct `NSURLSession` completions do too;
+- App Store/StoreKit login class, instance and view-controller lifecycle names
+  are logged, including presentation and `viewWillAppear`/`viewDidAppear`;
+- XPC service names from App Store/UI processes are logged;
+- selector censuses for `AMSAuthenticationViewServiceLauncher`,
+  `AMSAuthenticationViewService`, `AMSUIAuthenticationViewService` and
+  `StoreKitUIService` are written once.
+
+The probes log names, URLs and status values only; request bodies, query
+strings, cookies, passwords/tokens and ADI material are not logged.
+
 ## DSH client
 
 The DSH profile bundle `@local/idroid-log-mcp` uses the Streamable HTTP

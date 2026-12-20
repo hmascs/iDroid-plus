@@ -11,7 +11,12 @@ namespace idroid::store_net {
 inline bool store_client(std::string_view path) {
   return path.ends_with("/AppStore.app/AppStore") || path.ends_with("/appstored") ||
          path.ends_with("/itunesstored") || path.ends_with("/amsaccountsd") ||
-         path.ends_with("/jetpackassetd");
+         path.ends_with("/jetpackassetd") || path.ends_with("/StoreKitUIService") ||
+         path.ends_with("/AMSUIAuthenticationViewService") ||
+         path.ends_with("/AuthKitUIService") ||
+         path.ends_with("/AppleIDSetupUIService") ||
+         path.ends_with("/AAUIViewService") ||
+         path.ends_with("/GameCenterUIService");
 }
 
 inline bool installer(std::string_view path) {
@@ -24,7 +29,12 @@ inline bool observed(std::string_view path) {
          path.ends_with("/accountsd") || path.ends_with("/appleaccountd") ||
          path.ends_with("/appleidsetupd") || path.ends_with("/akd") ||
          path.ends_with("/amsengagementd") || path.ends_with("/storekitd") ||
-         path.ends_with("/nsurlsessiond");
+         path.ends_with("/nsurlsessiond") || path.ends_with("/StoreKitUIService") ||
+         path.ends_with("/AMSUIAuthenticationViewService") ||
+         path.ends_with("/AuthKitUIService") ||
+         path.ends_with("/AppleIDSetupUIService") ||
+         path.ends_with("/AAUIViewService") ||
+         path.ends_with("/GameCenterUIService");
 }
 
 }  // namespace idroid::store_net

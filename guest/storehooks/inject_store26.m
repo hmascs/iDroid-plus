@@ -72,6 +72,7 @@ static NSString *g_storefront = nil;
 static bool g_is_appstore = false;
 static bool g_is_appstored = false;
 static bool g_is_store_proc = false;
+static bool g_is_store_ui = false;
 static bool g_is_accountsd = false;
 static bool g_is_appleaccountd = false;
 static bool g_is_preferences = false;
@@ -3799,7 +3800,7 @@ rw_log(const char *fmt, ...)
 	 * share already collects so a dismissed sheet leaves the real failure.
 	 */
 	if (g_is_appstored || g_is_appstore || g_is_akd || g_is_accountsd ||
-	    g_is_appleaccountd || strcmp(g_proc, "amsaccountsd") == 0) {
+	    g_is_appleaccountd || g_is_store_ui || strcmp(g_proc, "amsaccountsd") == 0) {
 		rw_log_tee_store(line, (size_t)n);
 	}
 }
@@ -4649,6 +4650,9 @@ hook_fp_xpc_init_mach(__attribute__((ns_consumed)) id self, SEL _cmd, id service
 	const char *svc_c = [serviceName isKindOfClass:[NSString class]]
 	    ? [(NSString *)serviceName UTF8String]
 	    : NULL;
+	if (svc_c != NULL && (g_is_appstore || g_is_store_ui)) {
+		rw_log("redwood_store[%s]: XPC service=%.160s\n", g_proc, svc_c);
+	}
 	if (rw_store_is_blocked_fairplay_xpc(!rw_fp_can_probe_native(), svc_c)) {
 		Class listenerCls = objc_getClass("NSXPCListener");
 		SEL s_anon = sel_registerName("anonymousListener");
@@ -5867,6 +5871,37 @@ rw_log_auth_header_presence(NSURLRequest *req)
 	rw_log("redwood_store[%s]: auth headers %s\n", g_proc, buf[0] ? buf : "none");
 }
 
+/* Safe URL/status trace for every AMS request in the store and sign-in UI
+ * processes.  No query string, body, cookies, tokens or header values. */
+static void
+rw_log_store_request_trace(NSURLRequest *req)
+{
+	if (![req isKindOfClass:[NSURLRequest class]]) return;
+	NSURL *url = req.URL;
+	NSString *host = url.host;
+	NSString *path = url.path;
+	NSString *method = req.HTTPMethod;
+	rw_log("redwood_store[%s]: HTTP req %s host=%.120s path=%.180s\n", g_proc,
+	    method != nil ? method.UTF8String : "GET",
+	    host != nil ? host.UTF8String : "none",
+	    path != nil ? path.UTF8String : "/");
+	if (host != nil && [host isEqualToString:@"auth.itunes.apple.com"]) {
+		rw_log_auth_header_presence(req);
+	}
+}
+
+static void
+rw_log_store_response_trace(NSURLRequest *req, id result, id error)
+{
+	NSURL *url = [req respondsToSelector:@selector(URL)] ? req.URL : nil;
+	NSString *host = url.host;
+	NSString *path = url.path;
+	rw_log("redwood_store[%s]: HTTP rsp host=%.120s path=%.180s\n", g_proc,
+	    host != nil ? host.UTF8String : "none",
+	    path != nil ? path.UTF8String : "/");
+	rw_log_appstore_request(host, result, error);
+}
+
 /* Capture storefront apiToken (non-accountsd) or rewrite accountsd /auth/v1/native on AMSURLSession */
 static void (*orig_sess_create)(id, SEL, id, unsigned long long, id, id, id);
 static void
@@ -5899,6 +5934,8 @@ hook_sess_create(id self, SEL _cmd, id req, unsigned long long sp, id activity, 
 	NSString *us = u.absoluteString;
 	bool want_api_tok = (us != nil && [us containsString:@"apiToken"]);
 	bool want_dd_cap = false;
+	bool want_trace = g_is_store_proc;
+	if (want_trace) rw_log_store_request_trace(req);
 	if (g_is_appstored) {
 		rw_dd_capture_request_headers(req);
 		NSString *host = u.host;
@@ -5906,9 +5943,10 @@ hook_sess_create(id self, SEL _cmd, id req, unsigned long long sp, id activity, 
 			want_dd_cap = true;
 		}
 	}
-	if ((want_api_tok || want_dd_cap) && h2 != nil) {
+	if ((want_api_tok || want_dd_cap || want_trace) && h2 != nil) {
 		void (^origDone)(id, id) = [(void (^)(id, id))h2 copy];
 		void (^wrapped)(id, id) = ^(id result, id error) {
+			if (want_trace) rw_log_store_response_trace(req, result, error);
 			if (want_api_tok && result != nil && [result respondsToSelector:sel_registerName("data")]) {
 				NSData *d = ((NSData *(*)(id, SEL))objc_msgSend)(result, sel_registerName("data"));
 				rw_capture_api_token(d);
@@ -6160,6 +6198,7 @@ hook_ams_should_enable_rp(id self, SEL _cmd, id task)
  * Always call the original; this is diagnostic only.
  */
 static void (*orig_amsui_launch)(id, SEL, id, id, id);
+static void (*orig_amsui_launch_class)(id, SEL, id, id, id);
 
 static void
 hook_amsui_launch(id self, SEL _cmd, id clientInfo, id action, id xpcEndpoint)
@@ -6176,6 +6215,114 @@ hook_amsui_launch(id self, SEL _cmd, id clientInfo, id action, id xpcEndpoint)
 }
 
 static void
+hook_amsui_launch_class(id self, SEL _cmd, id clientInfo, id action, id xpcEndpoint)
+{
+	rw_log("redwood_store[%s]: AMSUI launch[class] client=%s action=%s endpoint=%s\n",
+	    g_proc, clientInfo != nil ? object_getClassName(clientInfo) : "nil",
+	    action != nil ? object_getClassName(action) : "nil",
+	    xpcEndpoint != nil ? object_getClassName(xpcEndpoint) : "nil");
+	void (*orig_fn)(id, SEL, id, id, id) =
+	    __atomic_load_n(&orig_amsui_launch_class, __ATOMIC_ACQUIRE);
+	if (orig_fn != NULL) {
+		orig_fn(self, _cmd, clientInfo, action, xpcEndpoint);
+	}
+}
+
+/* One-time selector census for the login UI classes.  Names only: this is
+ * what lets the next diagnostic choose a hook without guessing again. */
+static void
+rw_dump_class_methods(const char *cls_name, bool class_methods)
+{
+	Class cls = objc_getClass(cls_name);
+	if (cls == Nil) return;
+	Class target = class_methods ? object_getClass((id)cls) : cls;
+	unsigned int count = 0;
+	Method *methods = class_copyMethodList(target, &count);
+	rw_log("redwood_store[%s]: %s %s methods=%u\n", g_proc, cls_name,
+	    class_methods ? "+" : "-", count);
+	for (unsigned int i = 0u; methods != NULL && i < count && i < 256u; i++) {
+		const char *sel = sel_getName(method_getName(methods[i]));
+		rw_log("redwood_store[%s]:   %s%s\n", g_proc,
+		    class_methods ? "+" : "-", sel != NULL ? sel : "?");
+	}
+	if (methods != NULL) free(methods);
+}
+
+/* Lightweight UI trace: only the presenting/appearing controller names.
+ * This shows which sign-in surface was asked for before it disappears. */
+static void (*orig_vc_view_will_appear)(id, SEL, BOOL);
+static void (*orig_vc_view_did_appear)(id, SEL, BOOL);
+static void (*orig_vc_view_will_disappear)(id, SEL, BOOL);
+static void (*orig_vc_present)(id, SEL, id, BOOL, id);
+
+static void
+hook_vc_view_will_appear(id self, SEL _cmd, BOOL animated)
+{
+	if (g_is_appstore || g_is_store_ui) {
+		rw_log("redwood_store[%s]: UI viewWillAppear %s\n", g_proc,
+		    object_getClassName(self));
+	}
+	if (orig_vc_view_will_appear != NULL) orig_vc_view_will_appear(self, _cmd, animated);
+}
+
+static void
+hook_vc_view_did_appear(id self, SEL _cmd, BOOL animated)
+{
+	if (g_is_appstore || g_is_store_ui) {
+		rw_log("redwood_store[%s]: UI viewDidAppear %s\n", g_proc,
+		    object_getClassName(self));
+	}
+	if (orig_vc_view_did_appear != NULL) orig_vc_view_did_appear(self, _cmd, animated);
+}
+
+static void
+hook_vc_view_will_disappear(id self, SEL _cmd, BOOL animated)
+{
+	if (g_is_appstore || g_is_store_ui) {
+		rw_log("redwood_store[%s]: UI viewWillDisappear %s\n", g_proc,
+		    object_getClassName(self));
+	}
+	if (orig_vc_view_will_disappear != NULL) orig_vc_view_will_disappear(self, _cmd, animated);
+}
+
+static void
+hook_vc_present(id self, SEL _cmd, id presented, BOOL animated, id completion)
+{
+	if (g_is_appstore || g_is_store_ui) {
+		rw_log("redwood_store[%s]: UI present %s -> %s\n", g_proc,
+		    object_getClassName(self),
+		    presented != nil ? object_getClassName(presented) : "nil");
+	}
+	if (orig_vc_present != NULL) orig_vc_present(self, _cmd, presented, animated, completion);
+}
+
+/* Catch direct NSURLSession users as well as AMSURLSession.  URL and status
+ * only; the body and query are never read by this trace. */
+static id (*orig_nsurl_data_task)(id, SEL, id, id);
+
+static id
+hook_nsurl_data_task(id self, SEL _cmd, id request, id completion)
+{
+	if (g_is_store_proc) rw_log_store_request_trace(request);
+	if (orig_nsurl_data_task == NULL) return nil;
+	if (completion == nil) return orig_nsurl_data_task(self, _cmd, request, nil);
+	void (^done)(id, id, id) = ^(id data, id response, id error) {
+		if (g_is_store_proc) {
+			NSInteger http = 0;
+			if ([response respondsToSelector:sel_registerName("statusCode")])
+				http = ((NSInteger (*)(id, SEL))objc_msgSend)(response, sel_registerName("statusCode"));
+			NSError *err = [error isKindOfClass:[NSError class]] ? (NSError *)error : nil;
+			rw_log("redwood_store[%s]: NSURLSession rsp http=%ld error=%s/%ld\n",
+			    g_proc, (long)http,
+			    err.domain.UTF8String != NULL ? err.domain.UTF8String : "none",
+			    (long)(err != nil ? err.code : 0));
+		}
+		((void (^)(id, id, id))completion)(data, response, error);
+	};
+	return orig_nsurl_data_task(self, _cmd, request, [done copy]);
+}
+
+static void
 install_store_hooks(void)
 {
 	if (!g_is_store_proc) {
@@ -6189,6 +6336,8 @@ install_store_hooks(void)
 	static bool done_req = false;
 	static bool done_shim = false;
 	static bool done_amsui = false;
+	static bool done_method_dump = false;
+	static bool done_ui_trace = false;
 
 	if (g_is_accountsd && !done_acd) {
 		if (rw_hook_method("ACDDatabaseConnection", "managedObjectContext", false,
@@ -6270,13 +6419,53 @@ install_store_hooks(void)
 	}
 	if (!done_amsui &&
 	    objc_getClass("AMSAuthenticationViewServiceLauncher") != Nil) {
-		if (rw_hook_method("AMSAuthenticationViewServiceLauncher",
-		        "launchWithClientInfo:action:xpcEndpoint:", true,
-		        (IMP)hook_amsui_launch, (IMP *)&orig_amsui_launch)) {
+		bool class_hooked = rw_hook_method("AMSAuthenticationViewServiceLauncher",
+		    "launchWithClientInfo:action:xpcEndpoint:", true,
+		    (IMP)hook_amsui_launch_class, (IMP *)&orig_amsui_launch_class);
+		bool instance_hooked = rw_hook_method("AMSAuthenticationViewServiceLauncher",
+		    "launchWithClientInfo:action:xpcEndpoint:", false,
+		    (IMP)hook_amsui_launch, (IMP *)&orig_amsui_launch);
+		if (class_hooked || instance_hooked) {
 			done_amsui = true;
 			rw_record_boot_hooks(RW_GRP_AMS, 1);
 			if (g_store_verbose) {
-				rw_log("redwood_store[%s]: AMSUI sign-in launcher trace armed\n", g_proc);
+				rw_log("redwood_store[%s]: AMSUI launcher trace class=%d instance=%d\n",
+				    g_proc, class_hooked ? 1 : 0, instance_hooked ? 1 : 0);
+			}
+		}
+	}
+	if (!done_method_dump &&
+	    (g_is_appstore || g_is_store_ui)) {
+		done_method_dump = true;
+		static const char *const names[] = {
+			"AMSAuthenticationViewServiceLauncher",
+			"AMSAuthenticationViewService",
+			"AMSUIAuthenticationViewService",
+			"StoreKitUIService",
+		};
+		for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); i++) {
+			rw_dump_class_methods(names[i], true);
+			rw_dump_class_methods(names[i], false);
+		}
+	}
+	if (!done_ui_trace && (g_is_appstore || g_is_store_ui)) {
+		int count = 0;
+		count += rw_hook_method("UIViewController", "viewWillAppear:", false,
+		    (IMP)hook_vc_view_will_appear, (IMP *)&orig_vc_view_will_appear) ? 1 : 0;
+		count += rw_hook_method("UIViewController", "viewDidAppear:", false,
+		    (IMP)hook_vc_view_did_appear, (IMP *)&orig_vc_view_did_appear) ? 1 : 0;
+		count += rw_hook_method("UIViewController", "viewWillDisappear:", false,
+		    (IMP)hook_vc_view_will_disappear, (IMP *)&orig_vc_view_will_disappear) ? 1 : 0;
+		count += rw_hook_method("UIViewController", "presentViewController:animated:completion:", false,
+		    (IMP)hook_vc_present, (IMP *)&orig_vc_present) ? 1 : 0;
+		count += rw_hook_method("NSURLSession", "dataTaskWithRequest:completionHandler:", false,
+		    (IMP)hook_nsurl_data_task, (IMP *)&orig_nsurl_data_task) ? 1 : 0;
+		if (count == 5) {
+			done_ui_trace = true;
+			rw_record_boot_hooks(RW_GRP_AMS, count);
+			if (g_store_verbose) {
+				rw_log("redwood_store[%s]: UI/NSURLSession trace hook count=%d\n",
+				    g_proc, count);
 			}
 		}
 	}
@@ -16118,6 +16307,12 @@ redwood_store26_init(void)
 
 	g_is_appstore = (strcmp(g_proc, "AppStore") == 0);
 	g_is_appstored = (strcmp(g_proc, "appstored") == 0);
+	g_is_store_ui = strcmp(g_proc, "StoreKitUIService") == 0 ||
+	    strcmp(g_proc, "AMSUIAuthenticationViewService") == 0 ||
+	    strcmp(g_proc, "AuthKitUIService") == 0 ||
+	    strcmp(g_proc, "AppleIDSetupUIService") == 0 ||
+	    strcmp(g_proc, "AAUIViewService") == 0 ||
+	    strcmp(g_proc, "GameCenterUIService") == 0;
 	if (g_is_appstored) {
 		rw_store_log_reset_on_boot();
 	}
@@ -16127,7 +16322,7 @@ redwood_store26_init(void)
 	 * processes instead of relying on a RW_STORE_VERBOSE environment that
 	 * cannot be set inside the guest. */
 	if (g_is_appstore || g_is_akd || g_is_accountsd || g_is_appleaccountd ||
-	    strcmp(g_proc, "amsaccountsd") == 0) {
+	    g_is_store_ui || strcmp(g_proc, "amsaccountsd") == 0) {
 		g_store_verbose = true;
 	}
 	g_is_preferences = rw_proc_is_preferences_only(g_proc);
@@ -16226,7 +16421,8 @@ redwood_store26_init(void)
 	    strcmp(g_proc, "amsengagementd") == 0 ||
 	    strcmp(g_proc, "storekitd") == 0 ||
 	    strcmp(g_proc, "jetpackassetd") == 0 ||
-	    strcmp(g_proc, "itunesstored") == 0;
+	    strcmp(g_proc, "itunesstored") == 0 ||
+	    g_is_store_ui;
 	if (rw_store_proc_needs_storefront(g_is_store_proc)) {
 		rw_load_storefront();
 	}

@@ -1281,6 +1281,9 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
           "installd", "installcoordinationd", "cdpd", "cloudd", "bird",
           "cloudphotod", "dataaccessd", "calaccessd", "com.apple.sbd",
           "ProtectedCloudKeySyncing", "apsd", "ind", "familycircled",
+          "StoreKitUIService", "AMSUIAuthenticationViewService",
+          "AuthKitUIService", "AppleIDSetupUIService", "AAUIViewService",
+          "GameCenterUIService",
       };
       static const char* const fp_procs[] = {
           "installd", "installcoordinationd", "com.apple.MobileInstallationHelperService",
