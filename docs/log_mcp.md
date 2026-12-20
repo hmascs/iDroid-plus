@@ -18,9 +18,9 @@ injects text.
 The listener is loopback-only.  It shuts down when the iDroid activity is
 destroyed; if the Android process is killed, reopen iDroid.
 
-## 1303 login-diagnostic coverage
+## 1304 login-diagnostic coverage
 
-The 1303 diagnostic build keeps the same MCP reader and adds these probes to
+The 1304 diagnostic build keeps the same MCP reader and these probes in
 `store_console.log` so one login click leaves the whole trail:
 
 - `+[AMSAuthenticationViewServiceLauncher launchWithClientInfo:action:xpcEndpoint:]`
@@ -30,12 +30,15 @@ The 1303 diagnostic build keeps the same MCP reader and adds these probes to
   `AppleIDSetupUIService`, `AAUIViewService`, `GameCenterUIService`;
 - every AMS request in the store processes logs method, host, path (no query)
   and HTTP/error result; direct `NSURLSession` completions do too;
-- App Store/StoreKit login class, instance and view-controller lifecycle names
-  are logged, including presentation and `viewWillAppear`/`viewDidAppear`;
 - XPC service names from App Store/UI processes are logged;
 - selector censuses for `AMSAuthenticationViewServiceLauncher`,
   `AMSAuthenticationViewService`, `AMSUIAuthenticationViewService` and
   `StoreKitUIService` are written once.
+
+The 1303 build also wrapped `UIViewController` lifecycle/presentation and
+`NSURLSession` completions.  That combination crashed App Store on open
+(`SIGSEGV` while loading the Today page); 1304 removes those two wrappers and
+keeps only request-start logging plus the AMSUI/store-UI probes.
 
 The probes log names, URLs and status values only; request bodies, query
 strings, cookies, passwords/tokens and ADI material are not logged.

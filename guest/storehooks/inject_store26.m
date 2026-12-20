@@ -5943,7 +5943,7 @@ hook_sess_create(id self, SEL _cmd, id req, unsigned long long sp, id activity, 
 			want_dd_cap = true;
 		}
 	}
-	if ((want_api_tok || want_dd_cap || want_trace) && h2 != nil) {
+	if ((want_api_tok || want_dd_cap) && h2 != nil) {
 		void (^origDone)(id, id) = [(void (^)(id, id))h2 copy];
 		void (^wrapped)(id, id) = ^(id result, id error) {
 			if (want_trace) rw_log_store_response_trace(req, result, error);
@@ -6337,7 +6337,6 @@ install_store_hooks(void)
 	static bool done_shim = false;
 	static bool done_amsui = false;
 	static bool done_method_dump = false;
-	static bool done_ui_trace = false;
 
 	if (g_is_accountsd && !done_acd) {
 		if (rw_hook_method("ACDDatabaseConnection", "managedObjectContext", false,
@@ -6446,27 +6445,6 @@ install_store_hooks(void)
 		for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); i++) {
 			rw_dump_class_methods(names[i], true);
 			rw_dump_class_methods(names[i], false);
-		}
-	}
-	if (!done_ui_trace && (g_is_appstore || g_is_store_ui)) {
-		int count = 0;
-		count += rw_hook_method("UIViewController", "viewWillAppear:", false,
-		    (IMP)hook_vc_view_will_appear, (IMP *)&orig_vc_view_will_appear) ? 1 : 0;
-		count += rw_hook_method("UIViewController", "viewDidAppear:", false,
-		    (IMP)hook_vc_view_did_appear, (IMP *)&orig_vc_view_did_appear) ? 1 : 0;
-		count += rw_hook_method("UIViewController", "viewWillDisappear:", false,
-		    (IMP)hook_vc_view_will_disappear, (IMP *)&orig_vc_view_will_disappear) ? 1 : 0;
-		count += rw_hook_method("UIViewController", "presentViewController:animated:completion:", false,
-		    (IMP)hook_vc_present, (IMP *)&orig_vc_present) ? 1 : 0;
-		count += rw_hook_method("NSURLSession", "dataTaskWithRequest:completionHandler:", false,
-		    (IMP)hook_nsurl_data_task, (IMP *)&orig_nsurl_data_task) ? 1 : 0;
-		if (count == 5) {
-			done_ui_trace = true;
-			rw_record_boot_hooks(RW_GRP_AMS, count);
-			if (g_store_verbose) {
-				rw_log("redwood_store[%s]: UI/NSURLSession trace hook count=%d\n",
-				    g_proc, count);
-			}
 		}
 	}
 	if (!g_is_accountsd && !done_asd && objc_getClass("ASDPurchaseManager") != Nil) {
@@ -16299,6 +16277,12 @@ redwood_store26_init(void)
 	const char *pn = getprogname();
 	if (pn != NULL && *pn != '\0') {
 		strlcpy(g_proc, pn, sizeof(g_proc));
+	}
+	{
+		Dl_info dl;
+		if (dladdr((void *)install_store_hooks, &dl) && dl.dli_fbase != NULL) {
+			rw_log("redwood_store[%s]: dylib base=%p\n", g_proc, dl.dli_fbase);
+		}
 	}
 	g_store_verbose = rw_store_verbose_enabled(getenv("RW_STORE_VERBOSE"));
 	g_fp_force_probe = rw_store_force_fp_probe_enabled(getenv("RW_FAIRPLAYD_FORCE_PROBE"));
