@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -289,5 +290,32 @@ func TestDeviceIdentityConcurrentInit(t *testing.T) {
 		if *results[i] != *results[0] {
 			t.Fatalf("worker %d diverged: got %+v want %+v", i, *results[i], *results[0])
 		}
+	}
+}
+
+func TestRandomizedSerialUsesSerialAlphabetAtEveryPosition(t *testing.T) {
+	sawRandomizedFirst := false
+	for i := 0; i < 128; i++ {
+		serial, err := generateRandomSerial(serialLength)
+		if err != nil {
+			t.Fatalf("generateRandomSerial: %v", err)
+		}
+		if len(serial) != serialLength {
+			t.Fatalf("serial %q has length %d, want %d", serial, len(serial), serialLength)
+		}
+		if !strings.ContainsRune(serialLetterAlphabet, rune(serial[0])) {
+			t.Fatalf("serial %q does not start with a letter from %q", serial, serialLetterAlphabet)
+		}
+		for j := 0; j < len(serial); j++ {
+			if !strings.ContainsRune(serialAlphabet, rune(serial[j])) {
+				t.Fatalf("serial %q contains %q outside the serial alphabet", serial, serial[j])
+			}
+		}
+		if !strings.ContainsRune(serialFirstAlphabet, rune(serial[0])) {
+			sawRandomizedFirst = true
+		}
+	}
+	if !sawRandomizedFirst {
+		t.Error("random serials still appear to be restricted to the legacy factory-letter alphabet")
 	}
 }

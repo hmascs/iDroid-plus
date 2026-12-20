@@ -23,7 +23,11 @@ namespace {
 
 constexpr char kRelPath[] = "/private/var/db/idroid/device-identity";
 constexpr char kLockRelPath[] = "/private/var/db/idroid/.device-identity.lock";
+// Legacy structured codes put a factory letter first; the 17-character MLB
+// still uses that shape. A randomized iPhone 13-or-later serial still starts
+// with a letter, but it does not encode a factory.
 constexpr char kSerialFirst[] = "CDFGHJKMNP";
+constexpr char kSerialLetters[] = "CDFGHJKLMNPQRTVWXYZ";
 constexpr char kSerialChars[] = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
 // iPhone 13 and later, including the iPhone 14 (iPhone14,7) this kernel
 // models, use a 10-character randomized serial. The 12-character structured
@@ -90,6 +94,16 @@ bool random_choice(const char* alphabet, size_t count, char* out) {
 
 bool generate_alpha_code(size_t len, char* dst) {
   if (!random_choice(kSerialFirst, sizeof(kSerialFirst) - 1, &dst[0])) return false;
+  for (size_t i = 1; i < len; ++i) {
+    if (!random_choice(kSerialChars, sizeof(kSerialChars) - 1, &dst[i])) return false;
+  }
+  dst[len] = '\0';
+  return true;
+}
+
+bool generate_random_serial(size_t len, char* dst) {
+  if (len == 0) return false;
+  if (!random_choice(kSerialLetters, sizeof(kSerialLetters) - 1, &dst[0])) return false;
   for (size_t i = 1; i < len; ++i) {
     if (!random_choice(kSerialChars, sizeof(kSerialChars) - 1, &dst[i])) return false;
   }
@@ -257,7 +271,7 @@ void ensure_xart_gigalocker(const char* uuid) {
 bool generate(Data* out) {
   if (!out) return false;
   Data d{};
-  if (!generate_alpha_code(kSerialLength, d.serial)) return false;
+  if (!generate_random_serial(kSerialLength, d.serial)) return false;
   if (!generate_alpha_code(17, d.mlb)) return false;
   if (!generate_uuid_v4(d.uuid_bytes, d.uuid_str)) return false;
   for (;;) {

@@ -60,6 +60,16 @@ static bool is_laa_unicast(const uint8_t m[6]) {
   return (m[0] & 0x03u) == 0x02u && (m[1] || m[2] || m[3] || m[4] || m[5]);
 }
 
+static bool is_serial_char(char c) {
+  static const char kSerialAlphabet[] = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
+  return strchr(kSerialAlphabet, c) != nullptr;
+}
+
+static bool is_serial_letter(char c) {
+  static const char kSerialLetters[] = "CDFGHJKLMNPQRTVWXYZ";
+  return strchr(kSerialLetters, c) != nullptr;
+}
+
 static std::string make_temp_dir(const char* prefix) {
   const char* tmp = getenv("TMPDIR");
   if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
@@ -79,6 +89,24 @@ int main() {
   check(device_id::generate(&a), "generate A");
   check(device_id::generate(&b), "generate B");
   check(strlen(a.serial) == 10, "serial length 10 for iPhone 14");
+  bool serial_chars_ok = true;
+  bool serial_first_letter_ok = true;
+  bool randomized_first = false;
+  for (int i = 0; i < 128; i++) {
+    device_id::Data generated{};
+    if (!device_id::generate(&generated)) {
+      serial_chars_ok = false;
+      break;
+    }
+    for (const char* p = generated.serial; *p; p++) {
+      if (!is_serial_char(*p)) serial_chars_ok = false;
+    }
+    if (!is_serial_letter(generated.serial[0])) serial_first_letter_ok = false;
+    if (strchr("CDFGHJKMNP", generated.serial[0]) == nullptr) randomized_first = true;
+  }
+  check(serial_chars_ok, "random serial uses the serial alphabet at every position");
+  check(serial_first_letter_ok, "random serial starts with a letter");
+  check(randomized_first, "random serial first character is not restricted to legacy factory codes");
   check(strlen(a.mlb) == 17, "mlb length 17");
   check(is_uuid_v4(a.uuid_str), "uuid is RFC 4122 v4");
   check(a.ecid != 0, "ecid non-zero");

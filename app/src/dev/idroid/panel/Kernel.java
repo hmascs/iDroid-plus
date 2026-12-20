@@ -34,7 +34,7 @@ final class Kernel {
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
     static final int MAX_SERIAL_LENGTH = 32;
-    private static final String SERIAL_FIRST = "CDFGHJKMNP";
+    private static final String SERIAL_LETTERS = "CDFGHJKLMNPQRTVWXYZ";
     private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
     static volatile BootStats stats;
     private static volatile String activeMacPanelSpec;
@@ -916,11 +916,14 @@ final class Kernel {
         return true;
     }
 
-    /** Generates a random 10-character serial for iPhone 13 and later. */
+    /**
+     * Generates a random 10-character serial for iPhone 13 and later. It still
+     * starts with a letter, but that letter is not a legacy factory code.
+     */
     static String randomSerial() {
         java.security.SecureRandom rng = new java.security.SecureRandom();
         StringBuilder sb = new StringBuilder(10);
-        sb.append(SERIAL_FIRST.charAt(rng.nextInt(SERIAL_FIRST.length())));
+        sb.append(SERIAL_LETTERS.charAt(rng.nextInt(SERIAL_LETTERS.length())));
         for (int i = 1; i < 10; i++) sb.append(SERIAL_CHARS.charAt(rng.nextInt(SERIAL_CHARS.length())));
         return sb.toString();
     }

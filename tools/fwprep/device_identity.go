@@ -22,6 +22,7 @@ const (
 	deviceIdentityRelPath     = "private/var/db/idroid/device-identity"
 	deviceIdentityLockRelPath = "private/var/db/idroid/.device-identity.lock"
 	serialFirstAlphabet       = "CDFGHJKMNP"
+	serialLetterAlphabet      = "CDFGHJKLMNPQRTVWXYZ"
 	serialAlphabet            = "0123456789ACDEFGHJKLMNPQRTUVWXYZ"
 	// iPhone 13 and later, including this iPhone 14 (iPhone14,7), report a
 	// 10-character randomized serial. The old 12-character structured form
@@ -57,6 +58,8 @@ func randomChoice(alphabet string) (byte, error) {
 }
 
 func generateAlphaCode(length int) (string, error) {
+	// The first letter of the older structured codes identified a factory.
+	// The 17-character MLB still uses that shape.
 	buf := make([]byte, length)
 	c, err := randomChoice(serialFirstAlphabet)
 	if err != nil {
@@ -64,6 +67,26 @@ func generateAlphaCode(length int) (string, error) {
 	}
 	buf[0] = c
 	for i := 1; i < length; i++ {
+		c, err = randomChoice(serialAlphabet)
+		if err != nil {
+			return "", err
+		}
+		buf[i] = c
+	}
+	return string(buf), nil
+}
+
+// generateRandomSerial makes an iPhone 13-or-later randomized serial. Its first
+// character is still a letter, but it does not encode a factory (public examples
+// include X- and Y-prefixed iPhone 13/14 serials); the rest use the serial alphabet.
+func generateRandomSerial(length int) (string, error) {
+	buf := make([]byte, length)
+	c, err := randomChoice(serialLetterAlphabet)
+	if err != nil {
+		return "", err
+	}
+	buf[0] = c
+	for i := 1; i < len(buf); i++ {
 		c, err = randomChoice(serialAlphabet)
 		if err != nil {
 			return "", err
@@ -122,7 +145,7 @@ func generateMACSet() (wifi, bt, eth [6]byte, err error) {
 }
 
 func generateDeviceIdentity() (*deviceIdentity, error) {
-	serial, err := generateAlphaCode(serialLength)
+	serial, err := generateRandomSerial(serialLength)
 	if err != nil {
 		return nil, err
 	}

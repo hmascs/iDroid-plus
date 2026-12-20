@@ -25,11 +25,12 @@ Anisette/ADI 状态、APNs 证书或账号数据库。当前仓库目标固件�
    分享日志中的五个文件、标记和 `dev.idroid.anisetted` 作业是否存在；
    “需要 Mac 计算 NAC 签名”的弹窗是否出现。缺这些信息时，任何
    “改机型/改序列号就能登录”的结论都不可靠。
-4. 本 worktree 只落了三类**可验证、只影响新身份或注册表显示**的小修正：
-   新生成序列号改为 iPhone 13 之后使用的 10 位随机格式；把 iPhone 的
-   `region-info` 从与配件号/监管型号矛盾的 `CH/A` 改为与现有
-   `MPUX3`、`A2649` 匹配的 `LL/A`；Anisette 新身份的
-   `X-Apple-I-MD-LU` 改为按 apple-auth Mac 预设生成
+4. 本 worktree 落了三类**可验证、只影响新身份或注册表显示**的小修正：
+   新生成序列号改为 iPhone 13 之后使用的 10 位随机格式，首字符仍是字母，
+   但不再套用旧结构化序列号的工厂字母表（X/Y 开头的随机序列号真实存在）；把 iPhone 的
+    `region-info` 从与配件号/监管型号矛盾的 `CH/A` 改为与现有
+    `MPUX3`、`A2649` 匹配的 `LL/A`；Anisette 新身份的
+    `X-Apple-I-MD-LU` 改为按 apple-auth Mac 预设生成
    `Base64(device_id text)`。它们不改变已有安装已持久化的身份，
    也不解除 SEP/服务端风控。
 
@@ -189,7 +190,8 @@ BT 的公开地址仍是厂商地址）。如果 Apple 流量中会看到 MAC，
 1. `tools/fwprep/registry.go`：iPhone 默认 `region-info` 从 `CH/A`
    改为 `LL/A`，与现有 `MPUX3`、`model-number` 和监管型号 A2649 一致；
    若以后要改国行，必须同时改配件号和 A2884，不能只改地区码。
-2. 新生成序列号改为 10 位：
+2. 新生成序列号改为 10 位随机格式：首字符仍是字母（从同一字符表的辅音字母集中取），
+   但不再限制为旧结构化格式的工厂码 `CDFGHJKMNP`；其余位使用随机字母/数字表：
    - `tools/fwprep/device_identity.go`（新增 `serialLength = 10`）
    - `tools/fwprep/device_identity_test.go`
    - `kernel/device_id.cpp`（`kSerialLength = 10`）
@@ -491,10 +493,10 @@ Apple 支持文档“如果你看到‘已激活了最大数目的免费账户�
   本 worktree 只对新生成的身份使用 10 位（`tools/fwprep` 和
   `kernel/device_id.cpp`），已有身份不改写。因此即使代码已经是 10 位，
   这个用户的现有身份仍可能是 12 位。
-- 当前 `app/src/dev/idroid/panel/Kernel.java` 的 `randomSerial()` 仍是
-  12 位（`StringBuilder(12)`）；`Kernel.setSerial()` 支持任意长度。设置
-  里的“随机”按钮与新的 10 位生成器不一致，应在单独提交中同步为 10，
-  以免用户以为生成了 10 位。
+- `app/src/dev/idroid/panel/Kernel.java` 的 `randomSerial()` 现在也是
+  10 位，且与 `tools/fwprep`、`kernel/device_id.cpp` 一样不再把首字符
+  限制为旧工厂码；`Kernel.setSerial()` 仍支持任意长度。设置里的“随机”
+  按钮写入的是 `files/serial` 覆盖，不会改写旧的 `device-identity` 文件。
 - **最小 A/B 的优先级**：
   1. 先启用 NQ manual 并让最终请求使用本次新鲜签名；这比改序列号更
      直接。
@@ -759,3 +761,134 @@ hook **有机会**运行，不等于最终请求已经用上 NQ 签名，原因�
 fresh 来源；若最终两者相等且都是本次 NQ，则可能服务端接受同一
 validation blob。不能在未看到 entry/日志前直接删 `copy_nas_e` ——
 如果 689 覆盖仍在，删掉它仍可能被 689 覆盖；要一起修最终合并逻辑。
+
+## 10. 登录环境字段复核（2026-12-20 续）
+
+本节只记录无凭据的字段/格式研究。所有结论都不能替代 fresh NQ 之后的
+真机 A/B；先修设备认证请求，再考虑环境字段。
+
+### 10.1 新身份序列号：10 位随机格式的首字符（本次修正）
+
+上一轮已把新身份序列号从 12 位改成 10 位，但 `generateAlphaCode()`/
+`generate_alpha_code()` 仍把首字符限制为旧结构化序列号的工厂码
+`CDFGHJKMNP`，`Kernel.randomSerial()` 也一样。苹果从 iPhone 12（紫色）
+开始使用的 10 位随机序列号不再携带工厂信息，公开来源明确记录过 X、Y
+等旧工厂码表之外的首字母：
+
+- <https://pc.i4.cn/news_detail_48226.html>
+- <https://all.i4.cn/news_detail_50513.html>
+
+本次把“序列号生成”和“MLB 生成”分开：10 位序列号的首字符从同一字符表的
+辅音字母集合 `CDFGHJKLMNPQRTVWXYZ` 抽取（仍是字母，只是不再限定为旧的
+工厂码）。这是保守选择：公开资料只说随机序列号“以字母开头”，X/Y 等
+已见样例都是辅音，第三方 Mac 序列号查询工具还称 2021+ 10 位 Mac 序列号
+首位不用元音（<https://policylayer.com/tools/macfax-mcp/lookup-mac-serial.md>）；
+没有足够证据使用元音或数字，所以不放宽。其余位从
+`0123456789ACDEFGHJKLMNPQRTUVWXYZ` 抽取；17 位 MLB 仍保留旧首字母
+规则。改动文件：
+
+- `tools/fwprep/device_identity.go`（新增 `generateRandomSerial()`）
+- `tools/fwprep/device_identity_test.go`（128 次生成，检查首位是字母、
+  每位字符集，并要求至少一次出现旧工厂码表之外的首字母）
+- `kernel/device_id.cpp`（新增 `generate_random_serial()`）
+- `tests/host/deviceidtest.cpp`（同样的 128 次检查）
+- `app/src/dev/idroid/panel/Kernel.java`（设置里的“随机”按钮；移除
+  `SERIAL_FIRST`）
+
+它只影响**以后新生成**的序列号，不改写已有 `device-identity`；不是
+409/设备认证的修复，也不改变 Apple 的装机量/账号资格。字符表本身仍
+沿用仓库已有的无 `B/I/O/S` 集合（苹果官方只明确说明序列号不含字母
+`O`/`I`）；没有足够证据去扩大字符表，因此本次只解除首字符限制。
+如果后续要改字符表，应单独 A/B。
+
+### 10.2 Anisette provisioning 的 `X-Apple-I-SRL-NO`（评估：暂不补）
+
+- 证据一（真实 iPhone）：`akd` 在
+  `gsa.apple.com/grandslam/MidService/startMachineProvisioning` 会携带
+  `X-Apple-I-SRL-NO` 硬件序列号，见
+  <https://github.com/GiordanoSconti/iCloudKitExtractor/blob/main/docs/APPLE_MIDSERVICE_PROVISIONING.md>。
+- 证据二（本服务使用的 Mac 预设）：apple-auth 文档说明 Mac/iPhone
+  预设的 `X-Apple-I-MD-LU` 是 device ID 文本的 Base64；同时 Dadoum/
+  Provision 的 `ProvisioningSession` 只发送 `X-Mme-Device-Id`、
+  `X-MMe-Client-Info`、`X-Apple-I-MD-LU`，`X-Apple-I-SRL-NO`/`MLB`/
+  `ROM` 仍是注释状态，见
+  <https://github.com/apple-auth/apple-auth/blob/main/docs/formats.md> 与
+  <https://github.com/Dadoum/Provision/blob/main/lib/provision/adi.d>。
+- 本机 `redwood_anisetted` 明确以 `ProfilePlatform::mac`、
+  `MacBookPro13,3` / `Mac OS X 26.6` 做 ADI provisioning；给这条 Mac
+  provisioning 请求补 iPhone 序列号会制造一种两份参考实现都不使用的
+  混合身份。上层 GSA/iCloud 请求的 `X-Apple-I-SRL-NO` 已由 guest 原生
+  AuthKit 保留，且与 `X-Redwood-GSA-Client-Info`/`Device-Id` 等 ADI 字段
+  一起出现在 1292 的诊断里（`srl_len=...`）。
+- **不落代码**。若将来需要读 guest 序列号，应读内核已写入设备树的
+  `IOPlatformExpertDevice` 的 `kIOPlatformSerialNumberKey`（或
+  MobileGestalt 的序列号），而不是从某个请求头猜测；且必须先有日志
+  显示 provisioning 被服务因缺 serial 拒绝，再作为开关单独 A/B。
+
+### 10.3 `X-Mme-Device-Id`、`Device-UDID`、`X-Apple-Device-Id`（保持）
+
+`docs/icloud_apns_guide.md` 记录参考项目的实测：`loginDelegates`/
+`signin/v2/login` 签发的 token 与签发时的 `X-MMe-Client-Info` /
+`Device-Id` 绑定；只对齐签发端点、下游 `*.icloud.com`/`cloudd` 仍发
+原生 iPhone UDID 会立刻 401。本 fork 已移植该对齐（含
+`X-Apple-Device-Id` 的 `sharedSigningSession` 修正）。把
+`Device-UDID`/`X-Apple-Device-Id` 盲目改成 guest 的
+`SHA1(serial||ECID||wifi||bt)` 会破坏这套已经验证过的 ADI/GSA 对齐，
+因此**不改**。`X-Mme-Device-Id` 与 `X-Redwood-GSA-Device-Id` 保持同一
+Anisette `device_id`；新身份的 `X-Apple-I-MD-LU` 已按 apple-auth Mac
+预设改为 `Base64(device_id text)`；已有 `adi/state.json` 不改，以免改动
+已 provision 的 ADI 绑定。
+
+### 10.4 已有身份迁移与“重置设备身份”入口
+
+- 旧安装的 `device-identity`（可能 12 位 serial、旧 ECID/UDID/MAC）和旧
+  `adi/state.json`（旧 64 位 hex MD-LU）不会被本轮代码改写。这是有意
+  的：重置这些值会改变设备记录和 Apple 的免费账号配额记录。
+- 需要做完整身份 A/B 时，先**停止 guest**，备份
+  `/private/var/db/idroid/device-identity` 与
+  `/private/var/idroid/sapd/adi/`（含 `state.json`、`profile.bin`、
+  `store_profile.bin`、`md_*.bin`），再移除 `device-identity`（以及需要
+  重建 ADI 身份时的 `adi/`）并重启；`fwprep`/`kernel` 会重新生成，下一次
+  Anisette 请求会重新 provisioning。`POST /reprovision` 只用现有
+  `device_id`/`local_user_hash` 重做 profile，不会把旧 MD-LU 迁移成新格式；
+  要换格式必须备份后移除 `state.json`/profile 状态。
+- **不新增 UI 入口**：目前没有证据表明换 identity 能解决 409；反复重置
+  还可能绕过 Apple 的每设备/每年免费账号配额，属于应当避免的行为。
+
+### 10.5 LL/A、灵动岛、Storefront 与语言
+
+- `region-info` 已是与 `MPUX3`/`A2649` 匹配的 `LL/A`；不要再单独改区域
+  码而不改配件号/监管型号。
+- 灵动岛：`GuestFiles.install()` 仍会为 iPhone 无条件调用
+  `fwprep island`（实际把 MobileGestalt 的
+  `ArtworkDeviceSubType` 设为 2556、能力位设为 true），而设置里的
+  “Dynamic Island = Off”会跳过 `--dynamic-island`/idle pill，并不撤销
+  MobileGestalt 的这两个键。这仍是已知的 P2 人为不一致；**本轮不改**，
+  因为它不影响 Apple ID 请求字段，且撤销需要清 MobileGestalt 缓存并
+  验证 SpringBoard 布局，适合单独开关 A/B。
+- Storefront 默认 `143465-19,29` 是与账号计费区域相关的商店回退，不是
+  硬件的 `region-info`；非中国区账号应写 `/private/var/idroid/sapd/
+  storefront.txt`（已有说明），本轮不改默认值。
+- 语言/区域来自 Android 的 `Locales.apply()`；Anisette 的
+  `X-Apple-Locale: en_US` 是参考实现的 Mac 预设固定值。没有证据表明把
+  它跟随设备语言能改善设备认证；保持不动。
+
+### 10.6 参考项目与最新提交
+
+参考项目 `GIT-LINCC/nx789j-hakios-ios26` 的 `main` 在本次核查时最新为
+`2399474`（2026-12-12，仅文档），再往前与本 fork 相关的设备环境修复
+（`76cb8bb` 的 `*.icloud.com`/cloudd 对齐、`3c6603ce` 的 GSA 四元组、
+`76917dc` 的 GSA/IDMSA 头对齐）在本分支的移植中都有对应实现（见
+`docs/icloud_apns_guide.md`）。没有发现
+该参考项目在 `2399474` 之后还有新的 Apple ID 设备环境修复。
+
+### 10.7 测试与风险
+
+- 可在 host 运行：`cd tools/fwprep && go test .` 的
+  `TestRandomizedSerialUsesSerialAlphabetAtEveryPosition`，以及
+  `scripts/test-host.sh` 里的 `deviceidtest` 随机序列号检查。Android
+  侧无 Java 单测，只需人工确认“设置 → 随机序列号”生成的 10 位结果。
+- 新安装/删除 `device-identity` 后再生成时才会看到首字符变化；服务器
+  不会因此立即接受登录。它不是 NAC/NQ 修复，也不能替代 BAA/SEP 判断。
+  失败时回滚 `Kernel.java`、`kernel/device_id.cpp`、
+  `tools/fwprep/device_identity.go` 及两个测试即可。
