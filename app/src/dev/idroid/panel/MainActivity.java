@@ -1036,6 +1036,9 @@ public final class MainActivity extends Activity {
         applyPanelBrightness();
         applyImmersiveMode();
         syncPerformanceOverlay(isInPictureInPictureMode());
+        if (Device.current(this).ios()) {
+            NacManual.start(this, new java.io.File(Device.current(this).home(this), "root"));
+        }
     }
 
     @Override

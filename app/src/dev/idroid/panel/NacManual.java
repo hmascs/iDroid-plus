@@ -224,21 +224,10 @@ final class NacManual {
                     Toast.makeText(a, "签名不是有效的 Base64", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                if (!nq) {
-                    try {
-                        byte[] dataBytes = Base64.decode(data, Base64.DEFAULT);
-                        byte[] sigBytes = Base64.decode(sig, Base64.DEFAULT);
-                        if (!containsBytes(sigBytes, dataBytes)) {
-                            Toast.makeText(a,
-                                    "签名不是对当前数据的签名（可能复用了旧签名）。请重新复制本次数据，在 Mac 上重新生成签名。",
-                                    Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                    } catch (IllegalArgumentException e) {
-                        Toast.makeText(a, "签名或请求数据不是有效的 Base64", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                }
+                // The request's client-id changes on every attempt, and the Mac tool's
+                // signature envelope is not guaranteed to embed the whole request plist.
+                // Rejecting locally hid valid signatures from iOS (the same Mac signature
+                // could never match the next request). Let iOS/Apple validate it instead.
                 if (!writeSignature(id, sig, false)) {
                     Toast.makeText(a, "写入签名失败", Toast.LENGTH_SHORT).show();
                     return;
@@ -250,16 +239,6 @@ final class NacManual {
                 Toast.makeText(a, "签名已提交，等待 iOS 继续登录", Toast.LENGTH_SHORT).show();
             });
         }
-    }
-
-    private static boolean containsBytes(byte[] haystack, byte[] needle) {
-        if (needle.length == 0 || haystack.length < needle.length) return false;
-        for (int i = 0; i <= haystack.length - needle.length; i++) {
-            int j = 0;
-            while (j < needle.length && haystack[i + j] == needle[j]) j++;
-            if (j == needle.length) return true;
-        }
-        return false;
     }
 
     private static boolean writeSignature(String id, String signature, boolean cancel) {
