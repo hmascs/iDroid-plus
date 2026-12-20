@@ -131,7 +131,7 @@ impl Response {
     }
 }
 
-/// One HTTPS request (HTTP/1.1, `Connection: close`); returns status + body. Phase lines stay quiet.
+/// One HTTPS request (HTTP/1.0, `Connection: close`); returns status + body. Phase lines stay quiet.
 fn request(method: &str, url: &str, extra: &[(&str, &str)], body: &[u8]) -> crate::Result<Response> {
     request_with(method, url, extra, body, false, RANGED_DEADLINE)
 }
@@ -179,7 +179,7 @@ fn request_with(
     let mut tls = rustls::Stream::new(&mut conn, &mut tcp);
 
     let mut head = format!(
-        "{method} {path}{query} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n"
+        "{method} {path}{query} HTTP/1.0\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nConnection: close\r\n"
     );
     for (k, v) in extra {
         head.push_str(&format!("{k}: {v}\r\n"));

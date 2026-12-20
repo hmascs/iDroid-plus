@@ -12,7 +12,13 @@ engine).  It listens only on `127.0.0.1:8099` and signs App Store
   (`hosted27-gpu-addon-24A446.bin`, SHA-256
   `c9436ae8ab4dcc9c5f4df39738e4551a08da051a46422a7b0c09b39d7f5f4b51`).
 - `idroid-sapd` SHA-256:
-  `5dea3571a377b3ace019f2727deab56c0c652b10e252513ebf3da5a31e3d532e`.
+  `f920ae556f36dfe382a920d611c90bca2a0ee443d83846d5fae89243ef42c057`.
+- Local patch: the outgoing SAP request line in `src/httpc.rs` was changed from
+  `HTTP/1.1` to `HTTP/1.0` (and the same string was binary-patched in the
+  prebuilt executable, then re-signed).  Apple's CDN now answers the SAP
+  setup certificate with `Transfer-Encoding: chunked` on HTTP/1.1, which
+  sapd's minimal HTTP reader rejects; HTTP/1.0 gets `Connection: close` and
+  a body that the reader accepts.
 - Licence: GPL-2.0 (Unicorn 2.1.4 is linked into the binary).  The source
   used to build it, including the Unicorn patch and build scripts, is in
   this directory.  Apple's `CoreFP`, `CommerceKit`, `CommerceCore` and
