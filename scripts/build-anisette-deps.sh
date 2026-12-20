@@ -63,6 +63,7 @@ rm -rf "$MB_BUILD"
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" \
   -DCMAKE_C_COMPILER="$CC" \
   -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
+  -DMBEDTLS_FATAL_WARNINGS=OFF \
   -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON
 "$CM" --build "$MB_BUILD" -j4 --target mbedcrypto mbedx509 mbedtls
 cp "$MB_BUILD/library/libmbedcrypto.a" "$OUT/libmbedcrypto_arm64e.a"
