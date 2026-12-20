@@ -434,14 +434,13 @@ devprov=1 baacls=0 akpub=1 akgen=1 aksync=1
   并不是这个刷新后的签名。iOS 27 的 `AKAbsintheSigner` URL-request
   payload（约 10182-10226 行）由 URL/method/headers/body 组成，当前
   代码没有刷新其中的任何字段。
-- `rw_nq_manual_wait()`（约 9900-9934 行）与手工 NAC 共用
-  `idroid-nac-request.json`/`idroid-nac-signature.json` 文件；Android
-  `NacManual.java` 支持 `kind=nq`，`macos_nac_sign.m` 也支持
-  `kind=nq`（`AKAbsintheSigner` URL 路径）。也就是说**手动签名的人和
-  工具早就准备好了 NQ，但 guest 的 `AKAbsintheSigner` hook 被静态
-  0 门关掉了**。历史日志没有 `NQManual`/`AKAbsintheSigner` 请求行
-  （entry 诊断也可能是后来才加的，不能仅据此断定未调用），但结合
-  用户只看到一次 NAC 弹窗的情况，很可能没有进入 NQ 弹窗。
+- `rw_nq_manual_wait()` 现在使用独立的
+  `idroid-nq-request.json`/`idroid-nq-signature.json`，不再与手工 NAC
+  共用 `idroid-nac-*`。Android `NacManual.java` 同时轮询 NAC 与 NQ 两路，
+  按请求所属通道写回签名，并在弹窗中区分 `kind=nq`；`macos_nac_sign.m`
+  也支持 `kind=nq`（`AKAbsintheSigner` URL 路径）。此前 22:37 日志中
+  NQ 请求与 NAC 请求互相覆盖，导致 NQ 的 2501 字节签名被当成 NAC 签名、
+  最终请求丢失 `X-MMe-Nas-E`；这正是 App Store 登录框闪退的直接原因。
 
 **“Nas 和 Nas-E 同一个签名”本身不是结论。** 如果这是同一次请求所用的
 同一个 fresh validation blob，服务端可能接受；重放的关键是**同一个已
@@ -601,11 +600,11 @@ SEP 错误”，不能简单地把 `isStrongDeviceIdentitySupported` 改成 YES�
    字段（参考项目记录一个登录会话只 mint 一次 Anisette set）。如果
    必须新增头，必须保证网络请求和签名输入都包含它；只改签名 JSON
    会导致验签失败。
-4. 不要把 `RW_NQ_MANUAL_REQUEST`/`SIGNATURE` 常量继续闲置：当前
-   `rw_nq_manual_wait()` 仍写 `idroid-nac-request.json`，与 NAC 共用；
-   在同时有 NAC/NQ 的进程里可能互相覆盖。现有 `flock` 会串行等待，
-   但共用文件会让前端只看到一个，建议为 NQ 使用独立的文件名/`kind`
-   并在弹窗里区分（`NacManual` 已支持 `kind=nq`）。
+4. 保持 NAC/NQ 独立文件：`rw_nq_manual_wait()` 必须使用
+   `RW_NQ_MANUAL_REQUEST`/`RW_NQ_MANUAL_SIGNATURE`，Android
+   `NacManual.java` 必须按通道写回签名。1299 已修复此前的共用文件问题；
+   如果再合并两路文件，重试时会再次出现 NQ 签名串到 NAC、最终请求
+   缺少 `X-MMe-Nas-E`，表现为 App Store 登录框闪退。
 
 **B. no-manual 必需工作（在关闭 nac_manual.txt 之前）**
 

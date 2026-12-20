@@ -489,6 +489,8 @@ final class GuestFiles {
             importApnsIdentity(c, dir);
             new File(root, "private/var/tmp/idroid-nac-request.json").delete();
             new File(root, "private/var/tmp/idroid-nac-signature.json").delete();
+            new File(root, "private/var/tmp/idroid-nq-request.json").delete();
+            new File(root, "private/var/tmp/idroid-nq-signature.json").delete();
         } catch (IOException e) {
             Log.w(TAG, "cannot enable App Store login", e);
             if (url.exists()) url.delete();

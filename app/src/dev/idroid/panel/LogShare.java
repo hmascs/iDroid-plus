@@ -239,6 +239,8 @@ final class LogShare {
             "private/var/tmp/akd_gsa_body.plist",
             "private/var/tmp/idroid-nac-request.json",
             "private/var/tmp/idroid-nac-signature.json",
+            "private/var/tmp/idroid-nq-request.json",
+            "private/var/tmp/idroid-nq-signature.json",
         };
         StringBuilder s = new StringBuilder("App Store path setup\n");
         for (String path : paths) {

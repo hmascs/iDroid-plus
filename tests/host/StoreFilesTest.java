@@ -38,8 +38,10 @@ public final class StoreFilesTest {
         Path old = write(root, "usr/libexec/idroid-anisetted", "old");
         Path flag = write(root, "private/var/idroid/sapd/nac_manual.txt", "old");
         Path request = write(root, "private/var/tmp/idroid-nac-request.json", "old");
+        Path nqRequest = write(root, "private/var/tmp/idroid-nq-request.json", "old");
         check(StoreFiles.retireLegacy(root.toFile()) && StoreFiles.retireLegacy(root.toFile()), "upgrade");
-        check(!Files.exists(old) && !Files.exists(flag) && !Files.exists(request), "stale helper");
+        check(!Files.exists(old) && !Files.exists(flag) && !Files.exists(request)
+                && !Files.exists(nqRequest), "stale helper");
         check(Files.size(account) == 9 && Files.size(keychain) == 9 && Files.size(nativeJob) == 6
                 && Files.size(current) == 7, "unrelated file lost");
         Path outside = write(base, "external/idroid-anisetted", "keep");

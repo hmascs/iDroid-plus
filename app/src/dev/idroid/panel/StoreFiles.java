@@ -21,7 +21,8 @@ final class StoreFiles {
                 & remove(root, "private/var/idroid/sapd", "anisette_url.txt", "nac_manual.txt",
                         ".anisette_url.txt.tmp", ".nac_manual.txt.tmp")
                 & remove(root, "private/var/tmp", "akd_gsa_body.plist",
-                        "idroid-nac-request.json", "idroid-nac-signature.json");
+                        "idroid-nac-request.json", "idroid-nac-signature.json",
+                        "idroid-nq-request.json", "idroid-nq-signature.json");
     }
 
     private static boolean remove(File root, String path, String... names) {

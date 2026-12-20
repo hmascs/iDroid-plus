@@ -41,18 +41,22 @@ import java.nio.charset.StandardCharsets;
  * signature is ever logged here.
  */
 final class NacManual {
-    private static final String REQUEST = "private/var/tmp/idroid-nac-request.json";
-    private static final String SIGNATURE = "private/var/tmp/idroid-nac-signature.json";
+    private static final String NAC_REQUEST = "private/var/tmp/idroid-nac-request.json";
+    private static final String NAC_SIGNATURE = "private/var/tmp/idroid-nac-signature.json";
+    private static final String NQ_REQUEST = "private/var/tmp/idroid-nq-request.json";
+    private static final String NQ_SIGNATURE = "private/var/tmp/idroid-nq-signature.json";
     private static final long POLL_MS = 300;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static volatile boolean running;
     private static volatile Activity activity;
     private static volatile File root;
-    private static volatile String pendingId;
-    private static volatile String pendingData;
-    private static volatile String pendingKind = "nac";
-    private static volatile String handledId;
+    private static volatile String pendingNacId;
+    private static volatile String pendingNacData;
+    private static volatile String pendingNqId;
+    private static volatile String pendingNqData;
+    private static volatile String handledNacId;
+    private static volatile String handledNqId;
     private static Thread worker;
     private static AlertDialog dialog;
 
@@ -61,6 +65,12 @@ final class NacManual {
     static void start(Activity a, File guestRoot) {
         if (guestRoot == null || !guestRoot.isDirectory()) return;
         stop();
+        pendingNacId = null;
+        pendingNacData = null;
+        pendingNqId = null;
+        pendingNqData = null;
+        handledNacId = null;
+        handledNqId = null;
         activity = a;
         root = guestRoot;
         running = true;
@@ -81,21 +91,8 @@ final class NacManual {
     private static void loop() {
         while (running) {
             try {
-                File f = new File(root, REQUEST);
-                if (f.isFile()) {
-                    String raw = readText(f);
-                    JSONObject o = new JSONObject(raw);
-                    String id = o.optString("id", "");
-                    String data = o.optString("data", "");
-                    String kind = o.optString("kind", "nac");
-                    if (!id.isEmpty() && !data.isEmpty()
-                            && !id.equals(handledId) && !id.equals(pendingId)) {
-                        pendingId = id;
-                        pendingData = data;
-                        pendingKind = kind;
-                        MAIN.post(NacManual::showIfPending);
-                    }
-                }
+                readRequest(NAC_REQUEST, false);
+                readRequest(NQ_REQUEST, true);
                 Thread.sleep(POLL_MS);
             } catch (InterruptedException e) {
                 return;
@@ -105,33 +102,61 @@ final class NacManual {
         }
     }
 
+    private static void readRequest(String path, boolean nq) throws Exception {
+        File f = new File(root, path);
+        if (!f.isFile()) return;
+        JSONObject o = new JSONObject(readText(f));
+        String id = o.optString("id", "");
+        String data = o.optString("data", "");
+        if (id.isEmpty() || data.isEmpty()) return;
+        if (nq) {
+            if (id.equals(handledNqId) || id.equals(pendingNqId)) return;
+            pendingNqId = id;
+            pendingNqData = data;
+        } else {
+            if (id.equals(handledNacId) || id.equals(pendingNacId)) return;
+            pendingNacId = id;
+            pendingNacData = data;
+        }
+        MAIN.post(NacManual::showIfPending);
+    }
+
     private static void showIfPending() {
         Activity a = activity;
-        String id = pendingId;
-        String data = pendingData;
-        String kind = pendingKind;
+        String id;
+        String data;
+        boolean nq;
+        if (pendingNacId != null) {
+            id = pendingNacId;
+            data = pendingNacData;
+            nq = false;
+        } else if (pendingNqId != null) {
+            id = pendingNqId;
+            data = pendingNqData;
+            nq = true;
+        } else {
+            return;
+        }
         if (!running || a == null || a.isFinishing() || a.isDestroyed()
                 || id == null || data == null) {
             return;
         }
         if (dialog != null && dialog.isShowing()) return;
         try {
-            show(a, id, data, kind);
+            show(a, id, data, nq);
         } catch (RuntimeException e) {
             // The activity can go away between the checks and show().
-            pendingId = id;
-            pendingData = data;
+            // Keep the pending entry; the next poll/UI resume can retry it.
         }
     }
 
-    private static void show(Activity a, String id, String data, String kind) {
+    private static void show(Activity a, String id, String data, boolean nq) {
         final int pad = dp(a, 16);
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(pad, pad, pad, pad);
 
         TextView info = new TextView(a);
-        boolean nq = "nq".equals(kind);
         info.setText(nq
                 ? "iOS 登录正在等待 Apple 设备验证签名（X-MMe-Nas-Qualify）。\n"
                     + "1. 复制完整数据。\n"
@@ -163,7 +188,9 @@ final class NacManual {
         box.addView(copy);
 
         TextView label = new TextView(a);
-        label.setText("粘贴 Mac 工具生成的 NAC 签名（Base64）：");
+        label.setText(nq
+                ? "粘贴 Mac 工具生成的设备验证签名（Base64）："
+                : "粘贴 Mac 工具生成的 NAC 签名（Base64）：");
         box.addView(label);
 
         EditText input = new EditText(a);
@@ -187,10 +214,10 @@ final class NacManual {
         // bottom of the content gets pushed off-screen when a long signature is pasted.
         builder.setPositiveButton("提交签名", null);
         builder.setNegativeButton("取消", (d, which) -> {
-            writeSignature(id, null, true);
-            handledId = id;
-            pendingId = null;
-            pendingData = null;
+            writeSignature(id, null, true, nq);
+            markHandled(nq, id);
+            d.dismiss();
+            MAIN.post(NacManual::showIfPending);
         });
         final AlertDialog d = builder.create();
         d.setCanceledOnTouchOutside(false);
@@ -228,20 +255,32 @@ final class NacManual {
                 // signature envelope is not guaranteed to embed the whole request plist.
                 // Rejecting locally hid valid signatures from iOS (the same Mac signature
                 // could never match the next request). Let iOS/Apple validate it instead.
-                if (!writeSignature(id, sig, false)) {
+                if (!writeSignature(id, sig, false, nq)) {
                     Toast.makeText(a, "写入签名失败", Toast.LENGTH_SHORT).show();
                     return;
                 }
-                handledId = id;
-                pendingId = null;
-                pendingData = null;
+                markHandled(nq, id);
                 d.dismiss();
                 Toast.makeText(a, "签名已提交，等待 iOS 继续登录", Toast.LENGTH_SHORT).show();
+                MAIN.post(NacManual::showIfPending);
             });
         }
     }
 
-    private static boolean writeSignature(String id, String signature, boolean cancel) {
+    private static void markHandled(boolean nq, String id) {
+        if (nq) {
+            handledNqId = id;
+            pendingNqId = null;
+            pendingNqData = null;
+        } else {
+            handledNacId = id;
+            pendingNacId = null;
+            pendingNacData = null;
+        }
+    }
+
+    private static boolean writeSignature(String id, String signature, boolean cancel,
+            boolean nq) {
         File r = root;
         if (r == null || id == null) return false;
         try {
@@ -255,8 +294,10 @@ final class NacManual {
             byte[] bytes = o.toString().getBytes(StandardCharsets.UTF_8);
             File dir = new File(r, "private/var/tmp");
             if (!dir.isDirectory() && !dir.mkdirs()) return false;
-            File out = new File(dir, "idroid-nac-signature.json");
-            File tmp = new File(dir, ".idroid-nac-signature.json.tmp");
+            File out = new File(dir, nq ? NQ_SIGNATURE : NAC_SIGNATURE);
+            File tmp = new File(dir, nq
+                    ? ".idroid-nq-signature.json.tmp"
+                    : ".idroid-nac-signature.json.tmp");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write(bytes);
                 fos.getFD().sync();

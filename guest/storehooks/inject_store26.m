@@ -9929,7 +9929,14 @@ rw_nq_manual_wait(NSDictionary *payload, NSError **errOut)
 		}
 		return nil;
 	}
-	return rw_manual_wait_ex(RW_NAC_MANUAL_REQUEST, RW_NAC_MANUAL_SIGNATURE,
+	/*
+	 * NQ and NAC must never share the manual request/signature files.  A
+	 * retry can queue an NQ fallback behind a NAC request; if both use
+	 * idroid-nac-*.json the Android popup can hand an NQ envelope to the
+	 * NAC wait (or leave the final request without Nas-E), which makes
+	 * the App Store sign-in sheet disappear before Apple answers.
+	 */
+	return rw_manual_wait_ex(RW_NQ_MANUAL_REQUEST, RW_NQ_MANUAL_SIGNATURE,
 	    @"nq", json, "NQManual", errOut);
 }
 
@@ -11010,13 +11017,21 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
 										    ? [(NSString *)finalNq UTF8String] : NULL;
 										uint32_t finalNqH = finalNqUtf8 != NULL
 										    ? rw_diag_fnv24(finalNqUtf8, strlen(finalNqUtf8)) : 0u;
+										id finalNasE = rw_dict_get_key_ci(out, @"X-MMe-Nas-E");
+										const char *finalNasEUtf8 =
+										    [finalNasE isKindOfClass:[NSString class]]
+										    ? [(NSString *)finalNasE UTF8String] : NULL;
+										uint32_t finalNasEH = finalNasEUtf8 != NULL
+										    ? rw_diag_fnv24(finalNasEUtf8, strlen(finalNasEUtf8)) : 0u;
 										char fbuf[192];
 										snprintf(fbuf, sizeof(fbuf),
-										    "state=manual_signed nas_h6=%06x nas_len=%lu aa_len=%lu",
+										    "state=manual_signed nas_h6=%06x nas_len=%lu aa_len=%lu nas_e_h6=%06x nas_e_len=%lu",
 										    finalNqH,
 										    [finalNq isKindOfClass:[NSString class]]
 										        ? [(NSString *)finalNq length] : 0UL,
-										    (unsigned long)aa.length);
+										    (unsigned long)aa.length, finalNasEH,
+										    [finalNasE isKindOfClass:[NSString class]]
+										        ? [(NSString *)finalNasE length] : 0UL);
 										rw_aa_raw_diag_append("NQFallback", fbuf);
 									} else if (aa.length > 0u) {
 										rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify", aa);
