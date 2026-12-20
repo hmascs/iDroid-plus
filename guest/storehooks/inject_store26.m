@@ -11004,8 +11004,20 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
 									if (nqSig != nil) {
 										rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify",
 										    [nqSig base64EncodedStringWithOptions:0]);
-										rw_aa_raw_diag_append("NQFallback",
-										    "state=manual_signed");
+										id finalNq = rw_dict_get_key_ci(out, @"X-MMe-Nas-Qualify");
+										const char *finalNqUtf8 =
+										    [finalNq isKindOfClass:[NSString class]]
+										    ? [(NSString *)finalNq UTF8String] : NULL;
+										uint32_t finalNqH = finalNqUtf8 != NULL
+										    ? rw_diag_fnv24(finalNqUtf8, strlen(finalNqUtf8)) : 0u;
+										char fbuf[192];
+										snprintf(fbuf, sizeof(fbuf),
+										    "state=manual_signed nas_h6=%06x nas_len=%lu aa_len=%lu",
+										    finalNqH,
+										    [finalNq isKindOfClass:[NSString class]]
+										        ? [(NSString *)finalNq length] : 0UL,
+										    (unsigned long)aa.length);
+										rw_aa_raw_diag_append("NQFallback", fbuf);
 									} else if (aa.length > 0u) {
 										rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify", aa);
 										rw_aa_raw_diag_append("NQFallback",

@@ -33,7 +33,7 @@ final class Kernel {
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
-    private static final String IDENTITY_RESET_PREF = "identity_reset_1296";
+    private static final String IDENTITY_RESET_PREF = "identity_reset_1298";
     static final int MAX_SERIAL_LENGTH = 32;
     private static final String SERIAL_LETTERS = "CDFGHJKLMNPQRTVWXYZ";
     private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
