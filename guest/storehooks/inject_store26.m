@@ -10952,17 +10952,83 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
 						return;
 					}
 					if (urlCopy != nil && rw_url_is_aa_signin_login(urlCopy.UTF8String)) {
-						NSString *freshSig = rw_fresh_nas_sig_take();
-						if (freshSig.length > 0u) {
+						/*
+						 * iOS 27.2.1 never invokes the AKAbsintheSigner
+						 * methods on this login path, so the native NQ
+						 * slot stays empty.  Ask the Mac for the device
+						 * validation signature explicitly instead of
+						 * copying Absinthe into both headers; the user
+						 * signs this second popup independently.
+						 */
+						NSString *freshAa = rw_fresh_nas_sig_take();
+						id nqReq = ((id (*)(id, SEL))objc_msgSend)(
+						    task, @selector(currentRequest));
+						if (![nqReq isKindOfClass:[NSURLRequest class]] &&
+						    [task respondsToSelector:@selector(originalRequest)]) {
+							nqReq = ((id (*)(id, SEL))objc_msgSend)(
+							    task, @selector(originalRequest));
+						}
+						if ([nqReq isKindOfClass:[NSURLRequest class]]) {
+							NSMutableURLRequest *signReq =
+							    [(NSURLRequest *)nqReq mutableCopy];
+							if (signReq != nil) {
+								NSMutableDictionary *finalHeaders =
+								    [NSMutableDictionary dictionaryWithCapacity:m.count];
+								for (id hk in m) {
+									id hv = m[hk];
+									if ([hk isKindOfClass:[NSString class]] &&
+									    [hv isKindOfClass:[NSString class]]) {
+										finalHeaders[hk] = hv;
+									}
+								}
+								[signReq setAllHTTPHeaderFields:finalHeaders];
+								nqReq = signReq;
+							}
+						}
+						NSDictionary *payload =
+						    [nqReq isKindOfClass:[NSURLRequest class]]
+						    ? rw_ak_absinthe_request_payload(nqReq) : nil;
+						if (payload != nil) {
+							NSDictionary *baseHeaders = [m copy];
+							NSString *aa = freshAa;
+							rw_aa_raw_diag_append("NQFallback", "state=request_written");
+							dispatch_async(
+							    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+								@autoreleasepool {
+									NSError *nqErr = nil;
+									NSData *nqSig = rw_nq_manual_wait(payload, &nqErr);
+									NSMutableDictionary *out = [baseHeaders mutableCopy];
+									if (aa.length > 0u) {
+										rw_dict_set_key_ci(out, @"X-MMe-Nas-E", aa);
+									}
+									if (nqSig != nil) {
+										rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify",
+										    [nqSig base64EncodedStringWithOptions:0]);
+										rw_aa_raw_diag_append("NQFallback",
+										    "state=manual_signed");
+									} else if (aa.length > 0u) {
+										rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify", aa);
+										rw_aa_raw_diag_append("NQFallback",
+										    "state=manual_failed_absinthe");
+									} else {
+										rw_aa_raw_diag_append("NQFallback",
+										    "state=manual_failed");
+									}
+									cb(shouldRetry, [out copy]);
+								}
+							});
+							return;
+						}
+						if (freshAa.length > 0u) {
 							NSMutableDictionary *out = [m mutableCopy];
-							rw_dict_set_key_ci(out, @"X-MMe-Nas-E", freshSig);
-							rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify", freshSig);
-							uint32_t fh = rw_diag_fnv24(freshSig.UTF8String,
-							    strlen(freshSig.UTF8String));
+							rw_dict_set_key_ci(out, @"X-MMe-Nas-E", freshAa);
+							rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify", freshAa);
+							uint32_t fh = rw_diag_fnv24(freshAa.UTF8String,
+							    strlen(freshAa.UTF8String));
 							char fbuf[160];
 							snprintf(fbuf, sizeof(fbuf),
 							    "state=force_fresh_sig sig_h6=%06x len=%lu",
-							    fh, (unsigned long)freshSig.length);
+							    fh, (unsigned long)freshAa.length);
 							rw_aa_raw_diag_append("NQFallback", fbuf);
 							cb(shouldRetry, [out copy]);
 							return;
