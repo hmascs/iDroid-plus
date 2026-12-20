@@ -5903,6 +5903,8 @@ rw_log_store_response_trace(NSURLRequest *req, id result, id error)
 	rw_log_appstore_request(host, result, error);
 }
 
+static id rw_sign_accountsd_auth_request(id req);
+
 /* Capture storefront apiToken (non-accountsd) or rewrite accountsd /auth/v1/native on AMSURLSession */
 static void (*orig_sess_create)(id, SEL, id, unsigned long long, id, id, id);
 static void
@@ -5910,6 +5912,10 @@ hook_sess_create(id self, SEL _cmd, id req, unsigned long long sp, id activity, 
 {
 	if (g_is_accountsd) {
 		id effReq = rw_rewrite_accountsd_auth_request(req);
+		id signedReq = rw_sign_accountsd_auth_request(effReq);
+		if (signedReq != nil) {
+			effReq = signedReq;
+		}
 		if (orig_sess_create == NULL) {
 			return;
 		}
@@ -10536,6 +10542,65 @@ rw_ak_absinthe_request_payload(id req)
 		payload[@"body_stream"] = @YES;
 	}
 	return [payload copy];
+}
+
+/*
+ * App Store's legacy /auth/v1/native request is created by AMSURLSession,
+ * not by AAURLSessionContext, so the manual NAC/NQ signers never see it.
+ * Add the two device-validation headers here before the session is
+ * created.  The login app already enables the manual signer; if either
+ * relay is unavailable the original request is left usable.
+ */
+static id
+rw_sign_accountsd_auth_request(id req)
+{
+	if (!g_is_accountsd || req == nil ||
+	    ![req isKindOfClass:[NSURLRequest class]] || !rw_nac_manual_enabled()) {
+		return nil;
+	}
+	NSURLRequest *r = (NSURLRequest *)req;
+	NSURL *url = r.URL;
+	NSString *host = url.host;
+	NSString *path = url.path;
+	if (url == nil || host == nil || path == nil ||
+	    ![host isEqualToString:@"auth.itunes.apple.com"] ||
+	    ![path hasPrefix:@"/auth/v1/native"] ||
+	    ![r.HTTPMethod isEqualToString:@"POST"]) {
+		return nil;
+	}
+	NSMutableURLRequest *out = [r mutableCopy];
+	if (out == nil) {
+		return nil;
+	}
+	NSData *body = out.HTTPBody;
+	int nac = 0;
+	int nq = 0;
+	if (body.length >= RW_NAC_MANUAL_MIN_BYTES &&
+	    body.length <= RW_NAC_SIGNER_MAX_BODY_BYTES) {
+		NSError *err = nil;
+		NSData *sig = rw_nac_manual_wait(body, &err);
+		if (sig.length > 0u) {
+			[out setValue:[sig base64EncodedStringWithOptions:0]
+			    forHTTPHeaderField:@"X-MMe-Nas-E"];
+			nac = 1;
+		}
+	}
+	NSDictionary *payload = rw_ak_absinthe_request_payload(out);
+	if (payload != nil) {
+		NSError *err = nil;
+		NSData *sig = rw_nq_manual_wait(payload, &err);
+		if (sig.length > 0u) {
+			[out setValue:[sig base64EncodedStringWithOptions:0]
+			    forHTTPHeaderField:@"X-MMe-Nas-Qualify"];
+			nq = 1;
+		}
+	}
+	if (nac == 0 && nq == 0) {
+		return nil;
+	}
+	rw_log("redwood_store[%s]: auth nas_manual nac=%d nq=%d\n",
+	    g_proc, nac, nq);
+	return out;
 }
 
 static NSData *
