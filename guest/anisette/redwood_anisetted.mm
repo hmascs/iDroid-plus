@@ -1442,10 +1442,15 @@ struct AnisetteState {
 	void ensure_identity_locked(void) {
 		if (device_id.empty() || local_user_hash.empty()) {
 			arc4random_buf(hw.data(), hw.size());
-			uint8_t lu_raw[32];
-			arc4random_buf(lu_raw, sizeof(lu_raw));
-			local_user_hash = bytes_to_hex(lu_raw, sizeof(lu_raw), true);
 			device_id = [[[NSUUID UUID] UUIDString] UTF8String];
+			/* apple-auth's Mac/iPhone identity preset sets X-Apple-I-MD-LU to
+			 * Base64(device_id text), while its other presets use a 64-char
+			 * hex value. This daemon provisions with ProfilePlatform::mac, so
+			 * follow the Mac shape for new identities. Existing state.json
+			 * values are left alone; changing them would change the binding
+			 * of an already provisioned ADI profile. */
+			local_user_hash = apple_auth::base64(apple_auth::ByteView(
+			    reinterpret_cast<const uint8_t *>(device_id.data()), device_id.size()));
 			routing_info = RW_ANI_DEFAULT_RINFO;
 		}
 		if (store_guid.empty()) {

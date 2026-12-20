@@ -78,7 +78,7 @@ int main() {
   device_id::Data a{}, b{};
   check(device_id::generate(&a), "generate A");
   check(device_id::generate(&b), "generate B");
-  check(strlen(a.serial) == 12, "serial length 12");
+  check(strlen(a.serial) == 10, "serial length 10 for iPhone 14");
   check(strlen(a.mlb) == 17, "mlb length 17");
   check(is_uuid_v4(a.uuid_str), "uuid is RFC 4122 v4");
   check(a.ecid != 0, "ecid non-zero");

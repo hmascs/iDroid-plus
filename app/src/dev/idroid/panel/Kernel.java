@@ -916,12 +916,12 @@ final class Kernel {
         return true;
     }
 
-    /** Generates a random 12-character Apple-style uppercase alphanumeric serial number. */
+    /** Generates a random 10-character serial for iPhone 13 and later. */
     static String randomSerial() {
         java.security.SecureRandom rng = new java.security.SecureRandom();
-        StringBuilder sb = new StringBuilder(12);
+        StringBuilder sb = new StringBuilder(10);
         sb.append(SERIAL_FIRST.charAt(rng.nextInt(SERIAL_FIRST.length())));
-        for (int i = 1; i < 12; i++) sb.append(SERIAL_CHARS.charAt(rng.nextInt(SERIAL_CHARS.length())));
+        for (int i = 1; i < 10; i++) sb.append(SERIAL_CHARS.charAt(rng.nextInt(SERIAL_CHARS.length())));
         return sb.toString();
     }
 

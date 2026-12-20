@@ -23,6 +23,10 @@ const (
 	deviceIdentityLockRelPath = "private/var/db/idroid/.device-identity.lock"
 	serialFirstAlphabet       = "CDFGHJKMNP"
 	serialAlphabet            = "0123456789ACDEFGHJKLMNPQRTUVWXYZ"
+	// iPhone 13 and later, including this iPhone 14 (iPhone14,7), report a
+	// 10-character randomized serial. The old 12-character structured form
+	// belongs to older devices and would not match this model.
+	serialLength = 10
 )
 
 var errMalformedDeviceIdentity = errors.New("malformed device identity")
@@ -118,7 +122,7 @@ func generateMACSet() (wifi, bt, eth [6]byte, err error) {
 }
 
 func generateDeviceIdentity() (*deviceIdentity, error) {
-	serial, err := generateAlphaCode(12)
+	serial, err := generateAlphaCode(serialLength)
 	if err != nil {
 		return nil, err
 	}

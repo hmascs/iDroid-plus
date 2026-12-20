@@ -77,8 +77,8 @@ func TestDeviceIdentityUniqueAndPersistent(t *testing.T) {
 
 	// Format & validity invariants.
 	for _, id := range []*deviceIdentity{idA1, idB} {
-		if len(id.Serial) != 12 {
-			t.Errorf("serial length = %d, want 12 (%q)", len(id.Serial), id.Serial)
+		if len(id.Serial) != serialLength {
+			t.Errorf("serial length = %d, want %d (%q)", len(id.Serial), serialLength, id.Serial)
 		}
 		if len(id.MLB) != 17 {
 			t.Errorf("mlb length = %d, want 17 (%q)", len(id.MLB), id.MLB)
@@ -260,7 +260,7 @@ func TestDeviceIdentityRecoversMalformedFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensureDeviceIdentity on malformed file: %v", err)
 	}
-	if len(id.Serial) != 12 || len(id.UUID) != 36 {
+	if len(id.Serial) != serialLength || len(id.UUID) != 36 {
 		t.Fatalf("unexpected regenerated identity: %+v", *id)
 	}
 }

@@ -25,6 +25,10 @@ constexpr char kRelPath[] = "/private/var/db/idroid/device-identity";
 constexpr char kLockRelPath[] = "/private/var/db/idroid/.device-identity.lock";
 constexpr char kSerialFirst[] = "CDFGHJKMNP";
 constexpr char kSerialChars[] = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
+// iPhone 13 and later, including the iPhone 14 (iPhone14,7) this kernel
+// models, use a 10-character randomized serial. The 12-character structured
+// form is from older devices and cannot belong to an iPhone 14.
+constexpr size_t kSerialLength = 10;
 
 constexpr uint8_t kFallbackUuid[16] = {
     0x6B, 0x0E, 0x3C, 0x9A, 0x1D, 0x27, 0x4F, 0x2A,
@@ -253,7 +257,7 @@ void ensure_xart_gigalocker(const char* uuid) {
 bool generate(Data* out) {
   if (!out) return false;
   Data d{};
-  if (!generate_alpha_code(12, d.serial)) return false;
+  if (!generate_alpha_code(kSerialLength, d.serial)) return false;
   if (!generate_alpha_code(17, d.mlb)) return false;
   if (!generate_uuid_v4(d.uuid_bytes, d.uuid_str)) return false;
   for (;;) {

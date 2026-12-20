@@ -199,7 +199,10 @@ type regNode struct {
 var fills = map[string][]byte{
 	"serial-number":           []byte("F2LXJ0NN0D27\x00"),
 	"mlb-serial-number":       []byte("C07D27000000000AB\x00"),
-	"region-info":             []byte("CH/A\x00"),
+	// MPUX3 (iPhone 14, 128 GB, purple) and regulatory model A2649 are the US
+	// model; the matching region suffix is LL/A, not CH/A. Keep this triple
+	// consistent: a CH/A device uses A2884 (dual-SIM) and a CH/A part number.
+	"region-info":             []byte("LL/A\x00"),
 	"model-number":            []byte("MPUX3\x00"),
 	"regulatory-model-number": []byte("A2649\x00"),
 	"config-number":           make([]byte, 16),
