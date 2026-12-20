@@ -3681,9 +3681,9 @@ rw_write_all_fd(int fd, const void *buf, size_t len)
 }
 
 static void
-rw_log_tee_appstored(const char *line, size_t len)
+rw_log_tee_store(const char *line, size_t len)
 {
-	if (!g_is_appstored || line == NULL || len == 0u) {
+	if (line == NULL || len == 0u) {
 		return;
 	}
 	if (len > RW_STORE_LOG_MAX_BYTES) {
@@ -3793,8 +3793,14 @@ rw_log(const char *fmt, ...)
 		(void)wr;
 		close(fd);
 	}
-	if (g_is_appstored) {
-		rw_log_tee_appstored(line, (size_t)n);
+	/*
+	 * The login sheet is hosted by AppStore/StoreKit/AMSUI; akd and
+	 * accountsd perform the GSA/AMS work.  Keep those lines in the log the
+	 * share already collects so a dismissed sheet leaves the real failure.
+	 */
+	if (g_is_appstored || g_is_appstore || g_is_akd || g_is_accountsd ||
+	    g_is_appleaccountd || strcmp(g_proc, "amsaccountsd") == 0) {
+		rw_log_tee_store(line, (size_t)n);
 	}
 }
 
@@ -6094,6 +6100,28 @@ hook_ams_should_enable_rp(id self, SEL _cmd, id task)
 	return orig_ams_should_enable_rp != NULL ? orig_ams_should_enable_rp(self, _cmd, task) : nil;
 }
 
+/*
+ * App Store's "Media & Purchases" sign-in sheet is an out-of-process AMSUI
+ * service.  Logging this launch site separates "the host never asked for the
+ * sheet" from "the sheet was asked for but its service never appeared".
+ * Always call the original; this is diagnostic only.
+ */
+static void (*orig_amsui_launch)(id, SEL, id, id, id);
+
+static void
+hook_amsui_launch(id self, SEL _cmd, id clientInfo, id action, id xpcEndpoint)
+{
+	rw_log("redwood_store[%s]: AMSUI launch client=%s action=%s endpoint=%s\n",
+	    g_proc, clientInfo != nil ? object_getClassName(clientInfo) : "nil",
+	    action != nil ? object_getClassName(action) : "nil",
+	    xpcEndpoint != nil ? object_getClassName(xpcEndpoint) : "nil");
+	void (*orig_fn)(id, SEL, id, id, id) =
+	    __atomic_load_n(&orig_amsui_launch, __ATOMIC_ACQUIRE);
+	if (orig_fn != NULL) {
+		orig_fn(self, _cmd, clientInfo, action, xpcEndpoint);
+	}
+}
+
 static void
 install_store_hooks(void)
 {
@@ -6107,6 +6135,7 @@ install_store_hooks(void)
 	static bool done_asd = false;
 	static bool done_req = false;
 	static bool done_shim = false;
+	static bool done_amsui = false;
 
 	if (g_is_accountsd && !done_acd) {
 		if (rw_hook_method("ACDDatabaseConnection", "managedObjectContext", false,
@@ -6183,6 +6212,18 @@ install_store_hooks(void)
 			rw_record_boot_hooks(RW_GRP_AMS, cnt);
 			if (g_store_verbose) {
 				rw_log("redwood_store[%s]: store AMS hooks installed (%d, sf=%s)\n", g_proc, cnt, g_storefront.UTF8String);
+			}
+		}
+	}
+	if (g_is_appstore && !done_amsui &&
+	    objc_getClass("AMSAuthenticationViewServiceLauncher") != Nil) {
+		if (rw_hook_method("AMSAuthenticationViewServiceLauncher",
+		        "launchWithClientInfo:action:xpcEndpoint:", true,
+		        (IMP)hook_amsui_launch, (IMP *)&orig_amsui_launch)) {
+			done_amsui = true;
+			rw_record_boot_hooks(RW_GRP_AMS, 1);
+			if (g_store_verbose) {
+				rw_log("redwood_store[%s]: AMSUI sign-in launcher trace armed\n", g_proc);
 			}
 		}
 	}
@@ -16029,6 +16070,13 @@ redwood_store26_init(void)
 	}
 	g_is_accountsd = (strcmp(g_proc, "accountsd") == 0);
 	g_is_appleaccountd = (strcmp(g_proc, "appleaccountd") == 0);
+	/* Login-diagnostics build: keep the auth-path decisions for these
+	 * processes instead of relying on a RW_STORE_VERBOSE environment that
+	 * cannot be set inside the guest. */
+	if (g_is_appstore || g_is_akd || g_is_accountsd || g_is_appleaccountd ||
+	    strcmp(g_proc, "amsaccountsd") == 0) {
+		g_store_verbose = true;
+	}
 	g_is_preferences = rw_proc_is_preferences_only(g_proc);
 	g_is_passd = rw_proc_is_passd_only(g_proc);
 	g_is_itunescloudd = rw_proc_is_itunescloudd_only(g_proc);

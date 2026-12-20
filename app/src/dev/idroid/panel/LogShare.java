@@ -49,6 +49,7 @@ final class LogShare {
     };
     private static final String[] CRASH_DIRS = {
         "root/private/var/mobile/Library/Logs/CrashReporter", "root/private/var/root/Library/Logs/CrashReporter",
+        "root/private/var/mobile/Library/Logs/DiagnosticReports",
         "root/private/var/log/DiagnosticReports", "root/private/var/db/DiagnosticReports",
         "root/Library/Logs/CrashReporter",
     };
