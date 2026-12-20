@@ -57,6 +57,20 @@ final class LogShare {
 
     /** Writes the archive (on a thread of the caller's: it reads megabytes) and returns it. */
     static File collect(Context c) throws IOException {
+        return collect(c, true);
+    }
+
+    /**
+     * The automatic local snapshot. The full report runs the firmware preparation
+     * helper and walks crash reports, which is too costly to repeat every 30 seconds
+     * while iOS is running; this keeps the logs needed to diagnose a freeze and leaves
+     * the full report for an explicit share.
+     */
+    static File collectForLocalSnapshot(Context c) throws IOException {
+        return collect(c, false);
+    }
+
+    private static File collect(Context c, boolean full) throws IOException {
         return archive(LogProvider.dir(c), out -> {
             Device device = Device.current(c);
             File home = device.home(c);
@@ -65,8 +79,8 @@ final class LogShare {
                     + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
                     + (boot == null ? "" : "\n- Boot timings: " + boot.timings())
                     + "\n\n" + listing(home));
-            String checks = device.ios() ? NetworkCheck.lastReport(c, device) : "";
-            text(out, "network-probe.txt", networkProbe(c) + checks);
+            String checks = full && device.ios() ? NetworkCheck.lastReport(c, device) : "";
+            if (full) text(out, "network-probe.txt", networkProbe(c) + checks);
             String latest = tail(out, "ikernel.log", new File(home, "ikernel.log"), LOG_TAIL);
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
@@ -74,14 +88,16 @@ final class LogShare {
             logcat(out);
             if (device.ios()) {
                 File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-                text(out, "guest-store-status.txt", checks + "\n" + StoreFiles.report(fwprep, new File(home, "root"))
-                        + "\nPort 443 traffic by process. A reply does not prove TLS, login or purchase.\n"
-                        + "TCP pending (Darwin 36) is a normal nonblocking start.\n"
-                        + "\nLatest kernel log (up to 16 MiB)\n" + latest
-                        + "\nPrevious boot (last 64 KiB)\n" + previous);
+                if (full) {
+                    text(out, "guest-store-status.txt", checks + "\n" + StoreFiles.report(fwprep, new File(home, "root"))
+                            + "\nPort 443 traffic by process. A reply does not prove TLS, login or purchase.\n"
+                            + "TCP pending (Darwin 36) is a normal nonblocking start.\n"
+                            + "\nLatest kernel log (up to 16 MiB)\n" + latest
+                            + "\nPrevious boot (last 64 KiB)\n" + previous);
+                }
                 guestLogs(out, new File(home, "root"));
             }
-            for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
+            if (full) for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
     }
 

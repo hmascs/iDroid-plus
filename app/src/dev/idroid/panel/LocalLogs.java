@@ -29,7 +29,9 @@ final class LocalLogs {
     static final String PREF = "localLogs";
     static final String DIRECTORY = "iDroidLogs";
     private static final long MAX_LOGCAT = 8L << 20;
-    private static final long SNAPSHOT_MS = 30_000;
+    // A full log collection runs a helper process and reads megabytes of logs. Five
+    // minutes is enough to preserve a failure while leaving the guest undisturbed.
+    private static final long SNAPSHOT_MS = 300_000;
     private static final int KEEP_SNAPSHOTS = 3;
 
     private static volatile Thread worker;
@@ -170,7 +172,10 @@ final class LocalLogs {
                 continue;
             }
             try {
-                File zip = LogShare.collect(c);
+                long started = System.currentTimeMillis();
+                File zip = LogShare.collectForLocalSnapshot(c);
+                Log.i("iDroidLocalLogs", "snapshot took "
+                        + (System.currentTimeMillis() - started) + " ms");
                 File dest = new File(dir(), "snapshot-"
                         + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date())
                         + ".zip");
