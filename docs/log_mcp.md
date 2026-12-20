@@ -18,7 +18,7 @@ injects text.
 The listener is loopback-only.  It shuts down when the iDroid activity is
 destroyed; if the Android process is killed, reopen iDroid.
 
-## 1307 login-diagnostic coverage
+## 1306 login-diagnostic coverage
 
 The 1305 diagnostic build keeps the same MCP reader and these probes in
 `store_console.log` so one login click leaves the whole trail:
@@ -41,10 +41,6 @@ The 1305 diagnostic build keeps the same MCP reader and these probes in
   `X-MMe-Nas-E` are present.
 - `idroid-anisetted` now launches the bundled loopback SAP signer
   `idroid-sapd` (`127.0.0.1:8099`); its log is exposed as `sapd`.
-- the `accountsd` `/auth/v1/native` request now asks the manual NAC/NQ
-  signer for `X-MMe-Nas-E` and `X-MMe-Nas-Qualify` before creating the
-  AMSURLSession task, so the auth header line can distinguish a
-  signature problem from a missing-UI problem.
 
 The 1303 build also wrapped `UIViewController` lifecycle/presentation and
 `NSURLSession` completions.  That combination crashed App Store on open
