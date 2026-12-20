@@ -3800,7 +3800,7 @@ rw_log(const char *fmt, ...)
 	 * share already collects so a dismissed sheet leaves the real failure.
 	 */
 	if (g_is_appstored || g_is_appstore || g_is_akd || g_is_accountsd ||
-	    g_is_appleaccountd || g_is_store_ui || strcmp(g_proc, "amsaccountsd") == 0) {
+	    g_is_appleaccountd || g_is_store_proc || g_is_store_ui) {
 		rw_log_tee_store(line, (size_t)n);
 	}
 }
@@ -5853,9 +5853,10 @@ rw_log_auth_header_presence(NSURLRequest *req)
 		"X-Apple-I-MD", "X-Apple-I-MD-M", "X-Apple-I-MD-RINFO",
 		"X-Apple-I-MD-LU", "X-Apple-GS-Token", "X-MMe-Client-Info",
 		"X-Mme-Device-Id", "X-Apple-I-Client-Time", "X-Apple-I-Request-UUID",
-		"X-Apple-I-Provisioning-Device-Id",
+		"X-Apple-I-Provisioning-Device-Id", "X-MMe-Nas-Qualify",
+		"X-MMe-Nas-E",
 	};
-	char buf[512];
+	char buf[768];
 	size_t pos = 0u;
 	buf[0] = '\0';
 	for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -16407,6 +16408,9 @@ redwood_store26_init(void)
 	    strcmp(g_proc, "jetpackassetd") == 0 ||
 	    strcmp(g_proc, "itunesstored") == 0 ||
 	    g_is_store_ui;
+	if (g_is_store_proc) {
+		g_store_verbose = true;
+	}
 	if (rw_store_proc_needs_storefront(g_is_store_proc)) {
 		rw_load_storefront();
 	}
