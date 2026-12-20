@@ -33,6 +33,7 @@ final class Kernel {
     private static final String DEFAULT_PAD_SERIAL = "F2LXJ0NN0J31";
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
+    private static final String IDENTITY_RESET_PREF = "identity_reset_1296";
     static final int MAX_SERIAL_LENGTH = 32;
     private static final String SERIAL_LETTERS = "CDFGHJKLMNPQRTVWXYZ";
     private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
@@ -128,6 +129,7 @@ final class Kernel {
         stats = boot;
         File home = home(c);
         Device device = Device.current(c);
+        resetDeviceIdentityOnce(c, home, device);
         java.util.List<String> extra = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.args"));
         if (device != Device.PHONE) extra = BootStats.withoutPhonePackageFlags(extra);
         java.util.List<String> decoders = takeDecoderOptions(extra, device == Device.MAC);
@@ -969,6 +971,40 @@ final class Kernel {
     static String effectiveSerial(Context c) {
         String s = serial(c);
         return s != null ? s : defaultSerial(c);
+    }
+
+    /**
+     * One-time full device-identity rebuild for the 1296 test. The old identity and
+     * Anisette/ADI state are kept beside their live paths as .old-<stamp> backups;
+     * the next kernel boot creates a fresh serial/ECID/UDID/MAC and the next
+     * Anisette provisioning creates a fresh ADI identity. Only the phone guest is
+     * touched, and only while the guest is stopped.
+     */
+    private static void resetDeviceIdentityOnce(Context c, File home, Device device) {
+        if (device != Device.PHONE) return;
+        android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        if (prefs.getBoolean(IDENTITY_RESET_PREF, false)) return;
+        File root = new File(home, "root");
+        String stamp = Long.toString(System.currentTimeMillis());
+        boolean ok = true;
+        ok &= retire(new File(root, "private/var/db/idroid/device-identity"), stamp);
+        ok &= retire(new File(root, "private/var/db/idroid/device-identity.applied"), stamp);
+        ok &= retire(new File(home, "serial"), stamp);
+        ok &= retire(new File(home, "serial.applied"), stamp);
+        ok &= retire(new File(root, "private/var/idroid/sapd/adi"), stamp);
+        clearMobileGestaltCache(root);
+        if (ok) prefs.edit().putBoolean(IDENTITY_RESET_PREF, true).commit();
+        Log.i(TAG, "device identity rebuild " + (ok ? "done" : "incomplete")
+                + " (backup suffix " + stamp + ")");
+    }
+
+    private static boolean retire(File source, String stamp) {
+        if (!source.exists()) return true;
+        File backup = new File(source.getParentFile(), source.getName() + ".old-" + stamp);
+        if (backup.exists()) return false;
+        if (source.renameTo(backup)) return true;
+        Log.w(TAG, "cannot back up " + source);
+        return false;
     }
 
     /**
