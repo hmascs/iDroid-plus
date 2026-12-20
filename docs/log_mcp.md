@@ -18,7 +18,7 @@ injects text.
 The listener is loopback-only.  It shuts down when the iDroid activity is
 destroyed; if the Android process is killed, reopen iDroid.
 
-## 1309 login-diagnostic coverage
+## 1310 login-diagnostic coverage
 
 The 1305 diagnostic build keeps the same MCP reader and these probes in
 `store_console.log` so one login click leaves the whole trail:
@@ -49,6 +49,10 @@ that change and keeps the SAP signer only.
 
 1309 makes sapd fetch Apple's SAP setup certificate over HTTP/1.0, so the
 CDN's chunked HTTP/1.1 response no longer makes signer setup fail.
+
+1310 logs which `UIViewController` is presented and puts `viewWillAppear:`
+traces only on `AAUISignInController` and `AKTapToSignInViewController`;
+it does not hook every UIViewController lifecycle method.
 
 The 1303 build also wrapped `UIViewController` lifecycle/presentation and
 `NSURLSession` completions.  That combination crashed App Store on open

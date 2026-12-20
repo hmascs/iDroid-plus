@@ -6297,6 +6297,31 @@ hook_vc_present(id self, SEL _cmd, id presented, BOOL animated, id completion)
 	if (orig_vc_present != NULL) orig_vc_present(self, _cmd, presented, animated, completion);
 }
 
+/* AuthKit/AppleAccountUI sign-in controllers are in-process in App Store on
+ * this build; log their appearance without touching every UIViewController. */
+static void (*orig_aaui_will_appear)(id, SEL, BOOL);
+static void (*orig_aktap_will_appear)(id, SEL, BOOL);
+
+static void
+hook_aaui_will_appear(id self, SEL _cmd, BOOL animated)
+{
+	if (g_is_appstore || g_is_store_ui) {
+		rw_log("redwood_store[%s]: AuthKit viewWillAppear %s\n", g_proc,
+		    object_getClassName(self));
+	}
+	if (orig_aaui_will_appear != NULL) orig_aaui_will_appear(self, _cmd, animated);
+}
+
+static void
+hook_aktap_will_appear(id self, SEL _cmd, BOOL animated)
+{
+	if (g_is_appstore || g_is_store_ui) {
+		rw_log("redwood_store[%s]: AuthKitTap viewWillAppear %s\n", g_proc,
+		    object_getClassName(self));
+	}
+	if (orig_aktap_will_appear != NULL) orig_aktap_will_appear(self, _cmd, animated);
+}
+
 /* Catch direct NSURLSession users as well as AMSURLSession.  URL and status
  * only; the body and query are never read by this trace. */
 static id (*orig_nsurl_data_task)(id, SEL, id, id);
@@ -6338,6 +6363,7 @@ install_store_hooks(void)
 	static bool done_shim = false;
 	static bool done_amsui = false;
 	static bool done_method_dump = false;
+	static bool done_ui_sheet_trace = false;
 
 	if (g_is_accountsd && !done_acd) {
 		if (rw_hook_method("ACDDatabaseConnection", "managedObjectContext", false,
@@ -6442,10 +6468,30 @@ install_store_hooks(void)
 			"AMSAuthenticationViewService",
 			"AMSUIAuthenticationViewService",
 			"StoreKitUIService",
+			"AAUISignInController",
+			"AKTapToSignInViewController",
+			"AKAppleIDAuthenticationController",
+			"AKAppleIDAuthenticationContext",
 		};
 		for (size_t i = 0u; i < sizeof(names) / sizeof(names[0]); i++) {
 			rw_dump_class_methods(names[i], true);
 			rw_dump_class_methods(names[i], false);
+		}
+	}
+	if (!done_ui_sheet_trace && (g_is_appstore || g_is_store_ui)) {
+		int cnt = 0;
+		cnt += rw_hook_method("UIViewController", "presentViewController:animated:completion:", false,
+		    (IMP)hook_vc_present, (IMP *)&orig_vc_present) ? 1 : 0;
+		cnt += rw_hook_method("AAUISignInController", "viewWillAppear:", false,
+		    (IMP)hook_aaui_will_appear, (IMP *)&orig_aaui_will_appear) ? 1 : 0;
+		cnt += rw_hook_method("AKTapToSignInViewController", "viewWillAppear:", false,
+		    (IMP)hook_aktap_will_appear, (IMP *)&orig_aktap_will_appear) ? 1 : 0;
+		if (cnt > 0) {
+			done_ui_sheet_trace = true;
+			rw_record_boot_hooks(RW_GRP_AMS, cnt);
+			if (g_store_verbose) {
+				rw_log("redwood_store[%s]: sign-in UI trace hooks=%d\n", g_proc, cnt);
+			}
 		}
 	}
 	if (!g_is_accountsd && !done_asd && objc_getClass("ASDPurchaseManager") != Nil) {
