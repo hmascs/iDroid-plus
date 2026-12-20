@@ -10037,6 +10037,50 @@ rw_fresh_nas_sig_take(void)
 	return out;
 }
 
+/*
+ * iOS 27's AKAbsintheSigner produces the long X-MMe-Nas-Qualify device
+ * validation stamp, while AAAbsintheSigner produces the shorter Absinthe
+ * signature used by X-MMe-Nas-E.  Keep them in separate short-lived slots:
+ * the final header merge used to take only the 689-byte value and overwrite
+ * Nas-Qualify, discarding the fresh NQ stamp entirely.
+ */
+static pthread_mutex_t g_fresh_nq_sig_mu = PTHREAD_MUTEX_INITIALIZER;
+static NSString *g_fresh_nq_sig_b64 = nil;
+static int64_t g_fresh_nq_sig_ts_ms = 0LL;
+
+static void
+rw_fresh_nq_sig_store(NSData *sig)
+{
+	if (![sig isKindOfClass:[NSData class]] || sig.length == 0u) {
+		return;
+	}
+	NSString *b64 = [sig base64EncodedStringWithOptions:0];
+	if (b64.length == 0u) {
+		return;
+	}
+	int64_t now_ms = rw_monotonic_ms();
+	pthread_mutex_lock(&g_fresh_nq_sig_mu);
+	g_fresh_nq_sig_b64 = b64;
+	g_fresh_nq_sig_ts_ms = now_ms;
+	pthread_mutex_unlock(&g_fresh_nq_sig_mu);
+}
+
+static NSString *
+rw_fresh_nq_sig_take(void)
+{
+	NSString *out = nil;
+	int64_t now_ms = rw_monotonic_ms();
+	pthread_mutex_lock(&g_fresh_nq_sig_mu);
+	if (g_fresh_nq_sig_b64 != nil && g_fresh_nq_sig_ts_ms > 0LL &&
+	    now_ms >= g_fresh_nq_sig_ts_ms && (now_ms - g_fresh_nq_sig_ts_ms) < 30000LL) {
+		out = g_fresh_nq_sig_b64;
+	}
+	g_fresh_nq_sig_b64 = nil;
+	g_fresh_nq_sig_ts_ms = 0LL;
+	pthread_mutex_unlock(&g_fresh_nq_sig_mu);
+	return out;
+}
+
 static void (*orig_aa_absinthe_signer_sig)(id, SEL, NSData *, void (^)(NSData *, NSError *));
 static uint32_t g_aa_absinthe_entry_log_cnt = 0;
 static void
@@ -10238,6 +10282,9 @@ rw_ak_absinthe_sign_request(id req, const char *entry)
 	}
 	NSError *err = nil;
 	NSData *sig = rw_nq_manual_wait(payload, &err);
+	if (sig != nil) {
+		rw_fresh_nq_sig_store(sig);
+	}
 	char b[192];
 	snprintf(b, sizeof(b), "%s class=%s payload=1 sig_len=%lu err=%ld",
 	    entry, object_getClassName(req), [sig isKindOfClass:[NSData class]]
@@ -10258,6 +10305,9 @@ hook_ak_absinthe_url_cb(id self, SEL _cmd, id req, void (^completion)(id, NSErro
 {
 	void (*orig_fn)(id, SEL, id, void (^)(id, NSError *)) =
 	    __atomic_load_n(&orig_ak_absinthe_url_cb, __ATOMIC_ACQUIRE);
+	if (!g_ak_manual_relay_enabled && rw_nac_manual_enabled()) {
+		g_ak_manual_relay_enabled = 1;
+	}
 	if (t_in_ak_absinthe_hook || !g_ak_manual_relay_enabled ||
 	    completion == nil || !rw_nac_manual_enabled() ||
 	    !rw_proc_wants_nac_signer_hooks(g_proc)) {
@@ -10306,6 +10356,9 @@ hook_ak_absinthe_gen_cb(id self, SEL _cmd, id req, void (^completion)(id, NSErro
 {
 	void (*orig_fn)(id, SEL, id, void (^)(id, NSError *)) =
 	    __atomic_load_n(&orig_ak_absinthe_gen_cb, __ATOMIC_ACQUIRE);
+	if (!g_ak_manual_relay_enabled && rw_nac_manual_enabled()) {
+		g_ak_manual_relay_enabled = 1;
+	}
 	if (t_in_ak_absinthe_hook || !g_ak_manual_relay_enabled ||
 	    completion == nil || !rw_nac_manual_enabled() ||
 	    !rw_proc_wants_nac_signer_hooks(g_proc)) {
@@ -10353,6 +10406,9 @@ static id
 hook_ak_absinthe_url_sync(id self, SEL _cmd, id req)
 {
 	id (*orig_fn)(id, SEL, id) = __atomic_load_n(&orig_ak_absinthe_url_sync, __ATOMIC_ACQUIRE);
+	if (!g_ak_manual_relay_enabled && rw_nac_manual_enabled()) {
+		g_ak_manual_relay_enabled = 1;
+	}
 	if (t_in_ak_absinthe_hook || !g_ak_manual_relay_enabled ||
 	    !rw_nac_manual_enabled() ||
 	    !rw_proc_wants_nac_signer_hooks(g_proc)) {
@@ -10865,6 +10921,36 @@ hook_aa_ctx_appleid_hdrs(id self, SEL _cmd, id session, id task, id response,
 				if (nasObj != nil && rw_nac_manual_enabled() &&
 				    rw_proc_wants_nac_signer_hooks(g_proc) &&
 				    [task respondsToSelector:@selector(currentRequest)]) {
+					/*
+					 * Keep the fresh NQ device-validation stamp.  The old
+					 * merge took the 689-byte Absinthe value first and wrote
+					 * it into both headers, discarding NQ; if that slot was
+					 * empty, copy_nas_e preserved the stale value.  Variant A:
+					 * Nas-Qualify gets this request's NQ stamp and Nas-E keeps
+					 * the fresh Absinthe stamp when one is available.
+					 */
+					NSString *freshNq = rw_fresh_nq_sig_take();
+					if (freshNq.length > 0u) {
+						NSString *freshAa = rw_fresh_nas_sig_take();
+						NSMutableDictionary *out = [m mutableCopy];
+						if (freshAa.length > 0u) {
+							rw_dict_set_key_ci(out, @"X-MMe-Nas-E", freshAa);
+						}
+						rw_dict_set_key_ci(out, @"X-MMe-Nas-Qualify", freshNq);
+						uint32_t nqh = rw_diag_fnv24(freshNq.UTF8String,
+						    strlen(freshNq.UTF8String));
+						uint32_t aah = freshAa.length > 0u
+						    ? rw_diag_fnv24(freshAa.UTF8String,
+						          strlen(freshAa.UTF8String)) : 0u;
+						char fbuf[192];
+						snprintf(fbuf, sizeof(fbuf),
+						    "state=fresh_nq nq_h6=%06x nq_len=%lu aa_h6=%06x aa_len=%lu",
+						    nqh, (unsigned long)freshNq.length,
+						    aah, (unsigned long)freshAa.length);
+						rw_aa_raw_diag_append("NQFallback", fbuf);
+						cb(shouldRetry, [out copy]);
+						return;
+					}
 					if (urlCopy != nil && rw_url_is_aa_signin_login(urlCopy.UTF8String)) {
 						NSString *freshSig = rw_fresh_nas_sig_take();
 						if (freshSig.length > 0u) {
