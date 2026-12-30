@@ -24,7 +24,8 @@ that waited for it, at
 
 Keep each listener in a shared pointer and hand those out. An event that
 goes also let go of another of its port under the ports' lock, which the
-other's end takes: let go of it after the lock.
+other's end takes: let go of it after the lock, with a precise lifetime,
+as ARC may otherwise let go of a local once it is last used.
 
 The new test counts the copies a signal makes of its listeners.
 
@@ -145,7 +146,7 @@ index b199565b17f0d39d31a54be04dc201126658824e..ef7910cdbca1ccaa8f5363f57e760ba3
  	/// Once stopped: adds to `calls` each expected completion's failure (stop), in seqno order,
  	/// and lets the scheduled and submitted handlers go; true. False where not stopped.
 diff --git a/guest/bundle/src/RgfxSharedEvent.mm b/guest/bundle/src/RgfxSharedEvent.mm
-index e9fe811bd875e4a42413eb6d9a9e53e2a1402294..832f609d8ae42327454a10a3e36d48c930dcd537 100644
+index e9fe811bd875e4a42413eb6d9a9e53e2a1402294..4cba980b095f67ccc06396eb2df9ee8e98e439de 100644
 --- a/guest/bundle/src/RgfxSharedEvent.mm
 +++ b/guest/bundle/src/RgfxSharedEvent.mm
 @@ -74,8 +74,10 @@ void rgfxNamePort(mach_port_t port, RgfxSharedEvent *event)
@@ -153,7 +154,7 @@ index e9fe811bd875e4a42413eb6d9a9e53e2a1402294..832f609d8ae42327454a10a3e36d48c9
  void rgfxForgetPort(mach_port_t port, RgfxSharedEvent *event)
  {
 +	// Let go of outside the lock, which the end of an event takes: it may be another one's last hold.
-+	RgfxSharedEvent *named = nil;
++	__attribute__((objc_precise_lifetime)) RgfxSharedEvent *named = nil;
  	std::lock_guard<std::mutex> hold(gPortsLock);
 -	RgfxSharedEvent *named = [gPorts objectForKey:@(port)];
 +	named = [gPorts objectForKey:@(port)];
