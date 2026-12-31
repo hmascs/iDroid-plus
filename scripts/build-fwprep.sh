@@ -46,7 +46,7 @@ build() {
 }
 if [ "${1:-android}" = android ]; then
   SDK="${ANDROID_HOME:-$HOME/dev/env/android-sdk}"
-  NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
+  NDK="${ANDROID_NDK:-$SDK/ndk/30.0.16248370}"
   CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
   # The cgo link produces libfwprep.so for the APK. Keep the host build independent, and
   # align it to the 16 KiB pages the APK's other direct links use.
