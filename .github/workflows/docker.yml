@@ -177,7 +177,15 @@ jobs:
           run_panel -e IDROID_WEB_PANEL_IMPL=python -e IDROID_WEB_PORT=18081 \
             --entrypoint /opt/idroid/docker/entrypoint.sh idroid:ci | tee /tmp/pyfallback.log
           grep -q 'running the Python fallback' /tmp/pyfallback.log
-          grep -q 'listening on http://0.0.0.0:18081' /tmp/pyfallback.log
+
+          # The old panel must still serve inside this image, not just be selected:
+          # run it directly, since the entrypoint hands the container to ikernel.
+          docker run -d --name pyfallback --network host --entrypoint python3 idroid:ci \
+            /opt/idroid/docker/web-panel.py --panel-port 27042 --listen-host 0.0.0.0 \
+            --listen-port 18081
+          trap 'docker rm -f pyfallback >/dev/null 2>&1 || true' EXIT
+          timeout 30 sh -c 'until curl -fsS http://127.0.0.1:18081/api/status; do sleep 0.3; done'
+          docker rm -f pyfallback >/dev/null
 
           run_panel -e IDROID_WEB_PORT=18082 --entrypoint sh idroid:ci -c \
             'mv /usr/local/bin/web-panel /tmp/hidden-panel && exec /opt/idroid/docker/entrypoint.sh' \

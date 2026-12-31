@@ -102,7 +102,10 @@ COPY tools/panel.py /opt/idroid/tools/panel.py
 COPY docker/ /opt/idroid/docker/
 RUN chmod +x /opt/idroid/docker/entrypoint.sh /opt/idroid/docker/fetch-firmware.py /opt/idroid/docker/web-panel.py /opt/idroid/tools/panel.py
 
-ENV IDROID_DATA=/data \
+# The Python fallback prints its startup lines; without this they stay in a pipe
+# buffer and are lost when the container stops early.
+ENV PYTHONUNBUFFERED=1 \
+    IDROID_DATA=/data \
     IDROID_DEVICE=iPhone14,7 \
     IDROID_PANEL_BIND=0.0.0.0 \
     IDROID_PANEL_PORT=27042 \
