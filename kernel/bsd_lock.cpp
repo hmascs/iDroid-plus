@@ -48,6 +48,7 @@ Sys do_fcntl_lock(int fd, int cmd, uint64_t arg) {
     Hold guard(g_open_lock);
     g_record_locked = true;
   }
+  if ((cmd == 90 || cmd == 91 || cmd == 93) && lf.l_type != F_UNLCK) note_description_lock(fd);
   if (cmd == 10 || cmd == 93) {
     // struct flocktimeout: the flock, then a timespec. Linux has no timed lock wait:
     // cap each sleep at 5 ms and count actual elapsed time since the first conflict.

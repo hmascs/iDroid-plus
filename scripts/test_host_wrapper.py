@@ -67,6 +67,7 @@ EXPECTED_HOST_ORDER = [
     "semtest",
     "mutexslottest",
     "chroottest",
+    "sysvmsgtest",
     "sysvsemtest",
     "sysvshmtest",
     "codesigntest",
@@ -134,6 +135,7 @@ EXPECTED_HOST_ORDER = [
     "clonecuttest",
     "semopentest",
     "freadlinktest",
+    "fsynctest",
     "displayrefreshtest",
     "displaygatetest",
     "displayeventstest",
@@ -164,6 +166,7 @@ EXPECTED_HOST_ORDER = [
     "stacklayouttest",
     "writenofollowtest",
     "disknodeopentest",
+    "openbyidtest",
     "workqtest",
     "locktest",
 ]

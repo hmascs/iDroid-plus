@@ -29,6 +29,7 @@ PREBUILT_TESTS="
   displayreleasetest
   displayrelaytest
   statusmemtest
+  fsynctest
   gpuperftest
   iokittest
   isacompattest
@@ -42,6 +43,7 @@ PREBUILT_TESTS="
   mutexslottest
   chroottest
   objectlisttest
+  openbyidtest
   pathtest
   protectedreadtest
   proclifecycle
@@ -55,6 +57,7 @@ PREBUILT_TESTS="
   scalertransfertest
   semtest
   startorderexectest
+  sysvmsgtest
   sysvsemtest
   sysvshmtest
   stattest
@@ -118,6 +121,7 @@ HOST_TESTS="
   semtest
   mutexslottest
   chroottest
+  sysvmsgtest
   sysvsemtest
   sysvshmtest
   codesigntest
@@ -185,6 +189,7 @@ HOST_TESTS="
   clonecuttest
   semopentest
   freadlinktest
+  fsynctest
   displayrefreshtest
   displaygatetest
   displayeventstest
@@ -215,6 +220,7 @@ HOST_TESTS="
   stacklayouttest
   writenofollowtest
   disknodeopentest
+  openbyidtest
 "
 
 have_prebuilt_tests() {
@@ -277,7 +283,7 @@ if [ -x "$CXX" ]; then
   KFLAGS="--target=aarch64-linux-android33 -std=gnu++20 -O2 -fno-exceptions -fno-rtti -ffunction-sections -fdata-sections -pthread"
   for k in bsd_aio bsd_fd bsd_fs bsd_lock bsd_net bsd_proc cellular commpage counter cred darwin device_id diskimage fileport fsevents hostlink \
            identity iokit iosurface ipc kcdata kevent log memobj mig path proc rlimit sandbox scaler sem sensors shm signals start_order \
-           sysv_sem sysv_shm torch vm wifi \
+           sysv_msg sysv_sem sysv_shm torch vm wifi \
            avc battery bluetooth bluetooth_audio bsd bsd_if bsd_misc bsd_sysctl codesign gpu isa_compat loader mach \
            pacga threads trap; do
     # shellcheck disable=SC2086
@@ -294,7 +300,7 @@ if [ -x "$CXX" ]; then
   link_test locktest       -Wl,--wrap=kill,--wrap=syscall,--wrap=clock_gettime tests/host/locktest.cpp "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/bsd_lock.o" "$OBJ/proc.o" "$OBJ/darwin.o"
   link_test bsdlocktest    tests/host/bsdlocktest.cpp "$OBJ/bsd_lock.o" "$OBJ/darwin.o"
   link_test bsdmisctest    tests/host/bsdmisctest.cpp kernel/bsd_misc.cpp "$OBJ/darwin.o"
-  link_test proclifecycle  -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/proclifecycle.cpp "$OBJ/path.o" "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_sem.o" "$OBJ/sysv_shm.o"
+  link_test proclifecycle  -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/proclifecycle.cpp "$OBJ/path.o" "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_msg.o" "$OBJ/sysv_sem.o" "$OBJ/sysv_shm.o"
   link_test procsignaltest -Wl,--wrap=kill,--wrap=fopen,--wrap=clock_gettime tests/host/procsignaltest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o"
   link_test airdropenvtest tests/host/airdropenvtest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/commpage.o"
   link_test lockreusetest  tests/host/lockreusetest.cpp "$OBJ/counter.o"
@@ -305,6 +311,8 @@ if [ -x "$CXX" ]; then
   link_syscall_test chroottest -Wl,--wrap=_ZN6idroid9diskimage9plan_execEPKcPKS2_RNS0_11ExecRequestE
   link_syscall_test writenofollowtest
   link_syscall_test disknodeopentest -Wl,--wrap=_ZN6idroid5iokit9disk_nodeEPKcPbPj
+  link_test sysvmsgtest    tests/host/sysvmsgtest.cpp "$OBJ/sysv_msg.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
+  link_syscall_test openbyidtest
   link_test sysvsemtest    tests/host/sysvsemtest.cpp "$OBJ/sysv_sem.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test sysvshmtest    tests/host/sysvshmtest.cpp "$OBJ/sysv_shm.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o"
   link_test bsdproctest    tests/host/bsdproctest.cpp "$OBJ/bsd_proc.o"
@@ -328,7 +336,7 @@ if [ -x "$CXX" ]; then
   link_test xattrtest      tests/host/xattrtest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
   link_test pkgspawntest  tests/host/pkgspawntest.cpp
   link_test bundletest     tests/host/bundletest.cpp "$OBJ/darwin.o" "$OBJ/path.o" "$OBJ/log.o"
-  link_test fileporttest   -Wl,-z,separate-code tests/host/fileporttest.cpp "$OBJ/fileport.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
+  link_test fileporttest   -Wl,-z,separate-code -Wl,--wrap=open,--wrap=getpid tests/host/fileporttest.cpp "$OBJ/fileport.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test audiolinktest  tests/host/audiolinktest.cpp "$OBJ/hostlink.o"
   link_test torchtest      -Wl,-z,separate-code tests/host/torchtest.cpp "$OBJ/torch.o" "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
   link_test wifitest       -Wl,-z,separate-code tests/host/wifitest.cpp "$OBJ/wifi.o" "$OBJ/hostlink.o" "$OBJ/shm.o" "$OBJ/counter.o"
@@ -384,7 +392,7 @@ if [ -x "$CXX" ]; then
   link_syscall_test startorderexectest -Wl,--wrap=_ZN6idroid9diskimage9plan_execEPKcPKS2_RNS0_11ExecRequestE \
     -Wl,--wrap=sched_getaffinity,--wrap=sched_setaffinity,--wrap=nanosleep
   link_test iosurfacetest  tests/host/iosurfacetest.cpp "$OBJ/iosurface.o"
-  link_test surfaceexittest -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/surfaceexittest.cpp "$OBJ/iosurface.o" "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_sem.o" "$OBJ/sysv_shm.o"
+  link_test surfaceexittest -Wl,--wrap=waitid -Wl,--wrap=waitpid -Wl,--wrap=wait4 tests/host/surfaceexittest.cpp "$OBJ/iosurface.o" "$OBJ/fileport.o" "$OBJ/kevent.o" "$OBJ/commpage.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/darwin.o" "$OBJ/log.o" "$OBJ/sysv_msg.o" "$OBJ/sysv_sem.o" "$OBJ/sysv_shm.o"
   link_test avcseektest     tests/host/avcseektest.cpp
   link_test avctest         tests/host/avctest.cpp
   link_test carplaytouchtest tests/host/carplaytouchtest.cpp
@@ -419,6 +427,7 @@ if [ -x "$CXX" ]; then
   link_test clonecuttest   -Wl,--wrap=lseek,--wrap=ioctl tests/host/clonecuttest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test semopentest    tests/host/semopentest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
   link_test freadlinktest  tests/host/freadlinktest.cpp "$OBJ/bsd_fs.o" "$OBJ/path.o" "$OBJ/darwin.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/proc.o" "$OBJ/cred.o" "$OBJ/commpage.o"
+  link_syscall_test fsynctest -Wl,--wrap=fsync,--wrap=fdatasync
   link_test displayrefreshtest tests/host/displayrefreshtest.cpp
   link_test statusmemtest tests/host/statusmemtest.cpp
   link_test displaygatetest tests/host/displaygatetest.cpp
@@ -505,7 +514,7 @@ if [ "$TARGET" = local ] && [ ! -x build/host/bsdifmibtest ]; then
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/fileporttest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti -pthread \
-    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=open,--wrap=getpid \
     tests/host/fileporttest.cpp kernel/fileport.cpp kernel/ipc.cpp kernel/shm.cpp kernel/counter.cpp kernel/log.cpp -o build/host/fileporttest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/loaderheadertest ]; then

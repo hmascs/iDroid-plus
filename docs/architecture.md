@@ -260,7 +260,8 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   over a running iOS.
 - **What stands over a running system.** Views and not Compose, whose start would cost the picture
   below it frames; `Views.kt` has their part of the kit. `GuestQuickActions.kt` is the quick panel,
-  which the floating `QuickButton.java` and the settings open, `BootHelp.java` the button of a slow boot,
+  which the floating `QuickButton.java` (on unless turned off; once tapped, it rests as a bar at the
+  edge) and the settings open, `BootHelp.java` the button of a slow boot,
   `MacControls.java`, `TvControls.java` and `VisionKeyboard.java` what those systems need besides
   touch. Buttons that float are dark in both themes (`Floating`).
 - **The setup guide (`SetupActivity.kt`, `Setup.java`).** Five pages: which system, the check of

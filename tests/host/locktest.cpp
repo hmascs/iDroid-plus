@@ -93,6 +93,7 @@ void logf(const char* fmt, ...) {
   abort();
 }
 namespace trap {
+void note_description_lock(int) {}
 bool copy_in(void* dst, uint64_t src, size_t n) {
   if (!vm::range_in_guest(src, n)) return false;
   iovec local{dst, n}, remote{reinterpret_cast<void*>(src), n};
