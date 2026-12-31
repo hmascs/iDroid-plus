@@ -42,6 +42,12 @@
 2. 若确认启动：切 `feature/ios18-dual-kernel`，先处理 P1 前置清理，再按 OpenDroid 的 ios18.h / cache.go / setupassistant.go / Kernel.java 分派逐文件移植。
 3. 若不移植：仅保留本审计报告的 P1/P2 作为后续参考。
 
+## 同步检查（2026-12-31 18:15）
+
+- 已读 `ai-sync/apk-sign.md`：另一任务在构建 iOS 27.3.1 首启修复 APK，改动 `kernel/iokit.cpp`、`app/src/dev/idroid/panel/Kernel.java` 等；与我审计范围相邻但无功能重叠，已在其留言区留言。
+- 已读 `ai-sync/wiring-review.md`：前后端接线只读审查，范围 `docker/web-panel.py`、`tools/panel.py`、`site/` 等，与本任务无重叠。
+- 本任务未改动任何生产源码，不与其他 AI 冲突。
+
 ## 风险 / 重叠提醒
 
 - 我目前**没有修改任何生产源码**，只新增了本 `.ai-sync` 文件，不会与其它 AI 的文件重叠。
