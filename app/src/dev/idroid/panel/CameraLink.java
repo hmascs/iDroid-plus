@@ -878,8 +878,8 @@ final class CameraLink implements Closeable {
                 float[] f = manager.getCameraCharacteristics(id)
                         .get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
                 if (f != null && f.length > 0 && f[0] > own * 1.5f && f[0] > longest) longest = f[0];
-            } catch (CameraAccessException | IllegalArgumentException e) {
-                // not readable: not this one
+            } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
+                // A vendor can list a physical sensor that the app cannot read.
             }
         }
         if (longest == 0) return null;
@@ -925,9 +925,11 @@ final class CameraLink implements Closeable {
             int shorter = plain.get(p), longer = plain.get(p + 1);
             float ratio = focalOf(rears.get(shorter).info) / focalOf(rears.get(longer).info);
             if (ratio < 0.45f) {
-                if (roles[longer] == ROLE_BACK) roles[longer] = ROLE_TELE;
+                if (roles[longer] == ROLE_BACK && Double.isNaN(horizontalFov(rears.get(longer).info)))
+                    roles[longer] = ROLE_TELE;
             } else if (ratio <= 0.65f) {
-                if (roles[shorter] == ROLE_BACK) roles[shorter] = ROLE_WIDE;
+                if (roles[shorter] == ROLE_BACK && Double.isNaN(horizontalFov(rears.get(shorter).info)))
+                    roles[shorter] = ROLE_WIDE;
             }
         }
     }
@@ -989,10 +991,12 @@ final class CameraLink implements Closeable {
             Source rear = rears.get(i);
             roles[i] = rearRoles(horizontalFov(rear.info), widestZoom(rear.info),
                     teleZoom(manager, rear.info));
-            if (request == Request.INVENTORY)
-                Log.i("iDroidCamera", "camera " + rear.id + " roles=" + roles[i]);
         }
         guessRoles(rears, roles);
+        if (request == Request.INVENTORY) {
+            for (int i = 0; i < rears.size(); i++)
+                Log.i("iDroidCamera", "camera " + rears.get(i).id + " roles=" + roles[i]);
+        }
         if (front != null && cameras.needs(true, false, false, false))
             cameras.add(front, true, false, false, false);
         // Prefer a dedicated lens for a role over a logical camera that merely offers it at a
@@ -1005,8 +1009,12 @@ final class CameraLink implements Closeable {
         // lens, because iOS Camera expects that combination. Live requests use the dedicated
         // wide source below so they do not open the logical camera at 0.6x, which goes black on
         // this vivo. The profile and the live source are deliberately separate.
-        if (request != Request.INVENTORY)
-            order.sort((a, b) -> Integer.compare(Integer.bitCount(roles[a]), Integer.bitCount(roles[b])));
+        // For 1x, keep Android's main camera first, even if it supports several roles.
+        // A macro sensor can be a single-role rear without being a better 1x camera.
+        if (request == Request.WIDE || request == Request.PREFER_WIDE || request == Request.TELEPHOTO) {
+            int preferred = request == Request.TELEPHOTO ? ROLE_TELE : ROLE_WIDE;
+            order.sort(java.util.Comparator.comparingInt(i -> roles[i] == preferred ? 0 : 1));
+        }
         for (int i : order) {
             boolean back = (roles[i] & ROLE_BACK) != 0, wide = (roles[i] & ROLE_WIDE) != 0,
                     tele = (roles[i] & ROLE_TELE) != 0;
@@ -1071,22 +1079,35 @@ final class CameraLink implements Closeable {
         CameraManager manager = context.getSystemService(CameraManager.class);
         if (manager == null) return;
         List<String> listed = engineIds(manager);
-        java.util.Set<String> working = new java.util.LinkedHashSet<>();
-        long end = android.os.SystemClock.elapsedRealtime() + 5000;
+        android.content.SharedPreferences prefs = context.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        java.util.Set<String> working = new java.util.LinkedHashSet<>(
+                prefs.getStringSet(AUXILIARY_IDS, java.util.Collections.emptySet()));
+        List<String> candidates = new ArrayList<>();
         for (int n = 0; n < 64; n++) {
-            if (Thread.currentThread().isInterrupted()) return;
-            if (android.os.SystemClock.elapsedRealtime() >= end) {
-                working.addAll(context.getSharedPreferences("panel", Context.MODE_PRIVATE)
-                        .getStringSet(AUXILIARY_IDS, java.util.Collections.emptySet()));
-                break;
-            }
             String id = Integer.toString(n);
-            if (listed.contains(id)) continue;
-            Source source = readSource(context, manager, id, Request.INVENTORY);
-            if (source != null && !source.front && frames(context, manager, id, source.info)) working.add(id);
+            if (!listed.contains(id)) candidates.add(id);
         }
-        context.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
-                .putStringSet(AUXILIARY_IDS, working).apply();
+        // Recheck cached IDs first. A timeout may keep an untested lens but must
+        // never put a lens that just failed back into the live camera list.
+        working.retainAll(candidates);
+        candidates.sort(java.util.Comparator.comparingInt(id -> working.contains(id) ? 0 : 1));
+        long end = android.os.SystemClock.elapsedRealtime() + 5000;
+        for (String id : candidates) {
+            if (Thread.currentThread().isInterrupted()) return;
+            if (android.os.SystemClock.elapsedRealtime() >= end) break;
+            Source source = readSource(context, manager, id, Request.INVENTORY);
+            if (android.os.SystemClock.elapsedRealtime() >= end) break;
+            if (source != null && !source.front && frames(context, manager, id, source.info, end))
+                working.add(id);
+            else
+                working.remove(id);
+        }
+        if (!Thread.currentThread().isInterrupted()) prefs.edit().putStringSet(AUXILIARY_IDS, working).apply();
+    }
+
+    private static boolean awaitProbe(CountDownLatch latch, long end) throws InterruptedException {
+        long remaining = end - android.os.SystemClock.elapsedRealtime();
+        return latch.await(Math.max(0, Math.min(2000, remaining)), TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -1095,7 +1116,7 @@ final class CameraLink implements Closeable {
      * iOS because its preview switch would revert to the back camera.
      */
     private static boolean frames(Context context, CameraManager manager, String id,
-            CameraCharacteristics info) {
+            CameraCharacteristics info, long end) {
         Size[] sizes = yuvSizes(info);
         Size preview = sizes == null ? null : previewSize(context, sizes);
         if (preview == null) return false;
@@ -1106,7 +1127,8 @@ final class CameraLink implements Closeable {
         final CameraDevice[] deviceRef = new CameraDevice[1];
         final boolean[] expired = {false};
         ImageReader reader = null;
-        CameraCaptureSession session = null;
+        final CameraCaptureSession[] sessionRef = new CameraCaptureSession[1];
+        final boolean[] submitted = {false};
         try {
             manager.openCamera(id, new CameraDevice.StateCallback() {
                 @Override public void onOpened(CameraDevice device) {
@@ -1125,7 +1147,7 @@ final class CameraLink implements Closeable {
                     opened.countDown();
                 }
             }, callbacks);
-            if (!opened.await(2, TimeUnit.SECONDS)) return false;
+            if (!awaitProbe(opened, end)) return false;
             CameraDevice device;
             synchronized (deviceRef) {
                 device = deviceRef[0];
@@ -1146,7 +1168,6 @@ final class CameraLink implements Closeable {
                     frame.countDown();
                 }
             }, callbacks);
-            final CameraCaptureSession[] sessionRef = new CameraCaptureSession[1];
             device.createCaptureSession(java.util.Collections.singletonList(frameReader.getSurface()),
                     new CameraCaptureSession.StateCallback() {
                         @Override public void onConfigured(CameraCaptureSession ready) {
@@ -1159,8 +1180,9 @@ final class CameraLink implements Closeable {
                                         device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                                 builder.addTarget(frameReader.getSurface());
                                 ready.setRepeatingRequest(builder.build(), null, callbacks);
+                                submitted[0] = true;
                             } catch (CameraAccessException | IllegalStateException |
-                                     IllegalArgumentException e) {
+                                     IllegalArgumentException | SecurityException e) {
                                 Log.i("iDroidCamera", "frame probe " + id + " rejected: " + e);
                             }
                             configured.countDown();
@@ -1170,13 +1192,8 @@ final class CameraLink implements Closeable {
                             configured.countDown();
                         }
                     }, callbacks);
-            boolean ok = configured.await(2, TimeUnit.SECONDS)
-                    && frame.await(2, TimeUnit.SECONDS);
-            synchronized (deviceRef) {
-                session = sessionRef[0];
-            }
-            return ok;
-        } catch (CameraAccessException | SecurityException | IllegalArgumentException e) {
+            return awaitProbe(configured, end) && submitted[0] && awaitProbe(frame, end);
+        } catch (CameraAccessException | SecurityException | IllegalArgumentException | IllegalStateException e) {
             Log.i("iDroidCamera", "frame probe " + id + " failed: " + e);
             return false;
         } catch (InterruptedException e) {
@@ -1184,9 +1201,11 @@ final class CameraLink implements Closeable {
             return false;
         } finally {
             CameraDevice device;
+            CameraCaptureSession session;
             synchronized (deviceRef) {
                 expired[0] = true;
                 device = deviceRef[0];
+                session = sessionRef[0];
             }
             if (session != null) session.close();
             if (reader != null) reader.close();
@@ -1429,8 +1448,8 @@ final class CameraLink implements Closeable {
                     best = f[0];
                     longest = c;
                 }
-            } catch (CameraAccessException | IllegalArgumentException e) {
-                // not readable: not this one
+            } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
+                // A vendor can list a physical sensor that the app cannot read.
             }
         }
         return longest;

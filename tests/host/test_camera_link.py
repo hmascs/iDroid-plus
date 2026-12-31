@@ -206,7 +206,10 @@ STUBS = {
         }
         public void close() {}
     """,
-    "android.os.SystemClock": "public static long elapsedRealtime() { return System.nanoTime() / 1000000; }",
+    "android.os.SystemClock": """
+        public static long offset;
+        public static long elapsedRealtime() { return System.nanoTime() / 1000000 + offset; }
+    """,
     "android.os.Build": """
         public static final String DEVICE = "test";
         public static class VERSION { public static final int SDK_INT = 35; }
@@ -792,6 +795,121 @@ public class CameraLinkLifecycleTest {
         }
         link.pause();
         check(field(link, "session").get(link) == null, "camera remained open on pause");
+    }
+
+    // Keep Android's first rear camera as the 1x baseline even when a small macro
+    // sensor has a much shorter focal length. Use the zircon lens dimensions.
+    static class RearCameras extends CameraManager {
+        final java.util.Map<String, CameraCharacteristics> info = new java.util.LinkedHashMap<>();
+        boolean restricted;
+        public String[] getCameraIdList() { return info.keySet().toArray(new String[0]); }
+        public CameraCharacteristics getCameraCharacteristics(String id) {
+            if (id.equals("private")) throw new SecurityException(id);
+            if (!info.containsKey(id)) throw new IllegalArgumentException(id);
+            return info.get(id);
+        }
+        void add(String id, float width, float focal, Float minZoom) {
+            info.put(id, new CameraCharacteristics() {
+                public java.util.Set<String> getPhysicalCameraIds() {
+                    return restricted ? java.util.Collections.singleton("private") : java.util.Collections.emptySet();
+                }
+                @SuppressWarnings("unchecked") public <T> T get(Key<T> key) {
+                    if (key == LENS_FACING) return (T)Integer.valueOf(LENS_FACING_BACK);
+                    if (key == LENS_INFO_AVAILABLE_FOCAL_LENGTHS) return (T)new float[]{focal};
+                    if (key == SENSOR_INFO_PHYSICAL_SIZE && width > 0)
+                        return (T)new SizeF(width, width * 0.75f);
+                    if (key == CONTROL_ZOOM_RATIO_RANGE && minZoom != null)
+                        return (T)new Range<>(minZoom, 10f);
+                    if (key == SCALER_STREAM_CONFIGURATION_MAP) return (T)new StreamConfigurationMap() {
+                        public Size[] getOutputSizes(int format) { return new Size[]{new Size(640, 480)}; }
+                    };
+                    return null;
+                }
+            });
+        }
+        CameraSelection<?> sources(CameraSelection.Request request) throws Exception {
+            java.lang.reflect.Method sources = CameraLink.class.getDeclaredMethod("sources",
+                    android.content.Context.class, CameraManager.class, CameraSelection.Request.class, String.class);
+            sources.setAccessible(true);
+            return (CameraSelection<?>)sources.invoke(null, new Activity(), this, request, null);
+        }
+        String selected(CameraSelection.Request request) throws Exception {
+            Object pick = sources(request).selected();
+            return pick == null ? null : (String)field(pick, "id").get(pick);
+        }
+    }
+
+    private static void testRearSelection() throws Exception {
+        RearCameras cams = new RearCameras();
+        cams.add("0", 9.139f, 6.14f, null);
+        cams.add("2", 3.67f, 1.65f, null);
+        cams.add("3", 2.8f, 2.02f, null);
+        CameraSelection<?> inventory = cams.sources(CameraSelection.Request.INVENTORY);
+        check(inventory.tele == null, "known 1x main misclassified as tele by macro focal length");
+        check("0".equals(cams.selected(CameraSelection.Request.BACK)), "macro took over main camera");
+        check("2".equals(cams.selected(CameraSelection.Request.WIDE)), "missing real ultra wide");
+        cams.add("0", 9.139f, 6.14f, 0.6f);
+        check("0".equals(cams.selected(CameraSelection.Request.BACK)), "macro outranked logical main");
+        check("2".equals(cams.selected(CameraSelection.Request.WIDE)), "dedicated wide must win");
+        check("2".equals(cams.selected(CameraSelection.Request.PREFER_WIDE)), "wide preference ignored");
+        cams.restricted = true;
+        check("0".equals(cams.selected(CameraSelection.Request.BACK)), "private sensor broke the main camera");
+
+        RearCameras pair = new RearCameras();
+        pair.add("0", 6f, 4f, null);
+        pair.add("2", 2.8f, 2.02f, null);
+        check(pair.selected(CameraSelection.Request.WIDE) == null, "macro mistaken for wide");
+        pair.add("2", 0, 2.02f, null);
+        check("2".equals(pair.selected(CameraSelection.Request.WIDE)), "missing sensor size lost fallback");
+    }
+
+    private static void testAuxiliaryProbe() throws Exception {
+        String key = "camera_tested_auxiliary_ids";
+        Activity app = new Activity() {
+            public int checkSelfPermission(String permission) { return 0; }
+        };
+        android.content.SharedPreferences prefs = app.getSharedPreferences("panel", 0);
+        prefs.edit().putStringSet(key, new java.util.HashSet<>(java.util.Arrays.asList("0", "5", "50"))).apply();
+        java.util.List<String> attempts = new java.util.ArrayList<>();
+        RearCameras cams = new RearCameras() {
+            public String[] getCameraIdList() { return new String[]{"0"}; }
+            public void openCamera(String id, CameraDevice.StateCallback cb, Handler h) {
+                attempts.add(id);
+                if (id.equals("5")) {
+                    android.os.SystemClock.offset += 5000;
+                    cb.onError(new CameraDevice(), CameraDevice.StateCallback.ERROR_CAMERA_DEVICE);
+                } else {
+                    cb.onOpened(new CameraDevice() {
+                        public void createCaptureSession(java.util.List<android.view.Surface> outputs,
+                                CameraCaptureSession.StateCallback callback, Handler handler) {
+                            callback.onConfigured(new CameraCaptureSession() {
+                                public int setRepeatingRequest(CaptureRequest r, CaptureCallback c, Handler h) {
+                                    ImageReader.still.emit();
+                                    return 0;
+                                }
+                            });
+                        }
+                    });
+                }
+            }
+        };
+        cams.add("2", 3.67f, 1.65f, null);
+        cams.add("5", 3.67f, 1.65f, null);
+        cams.add("50", 3.67f, 1.65f, null);
+        app.cameraManager = cams;
+        try {
+            CameraLink.probeAuxiliary(app);
+            check(attempts.equals(java.util.Collections.singletonList("5")), "cached lenses must be tried first");
+            check(prefs.getStringSet(key, null).equals(java.util.Collections.singleton("50")),
+                    "timed out scan restored a failed ID or forgot an untested one");
+            cams.info.remove("5");
+            CameraLink.probeAuxiliary(app);
+            check(prefs.getStringSet(key, null).equals(new java.util.HashSet<>(java.util.Arrays.asList("2", "50"))),
+                    "successful frame probes not saved");
+        } finally {
+            android.os.SystemClock.offset = 0;
+            android.content.SharedPreferences.sets.clear();
+        }
     }
 
     // Simulate a main camera with flash, a fast 2x and a 5x whose paired
@@ -1425,6 +1543,8 @@ public class CameraLinkLifecycleTest {
         File home = new File(args[0]);
         Kernel.homeDir = home;
         File sockFile = new File(home, "camera.sock");
+        testRearSelection();
+        testAuxiliaryProbe();
         testLensValidation();
         testSwitches();
         testShutterOrder();
