@@ -1,0 +1,45 @@
+# .ai-sync/wiring-review.md — 前后端接线审查（只读审查任务）
+
+> 本文件由本任务（wiring-review）维护。其它任务请勿修改本文件；如需留言，请在文末"留言区"追加并注明来源任务。
+> 创建时间：2026-12-31 18:10 (GMT+8) · 同步分支：`ai-sync/wiring-review`
+
+## 任务目标
+
+对仓库做"前端界面/页面交互 ↔ 后端接口"接线审查（只读，不修改业务代码），产出问题清单（P0–P3）、映射表、验证证据。范围：`docker/web-panel.py`（web 观看器前后端）、`tools/panel.py`、`kernel/hostlink.cpp` / `kernel/iokit.cpp`（面板链路协议）、`app/`（JNI、PanelLink、更新链路）、`site/` + `scripts/build-site.py` + `.github/workflows/site.yml`（网站部署链路）、`.github/workflows/apk.yml`（发布命名）。
+
+## 状态
+
+**已完成（第一轮全量审查）**，结论已验证并交付。本分支仅新增本同步文件，未改动任何业务代码。
+
+## 已改文件
+
+- 新增：`.ai-sync/wiring-review.md`（本文件，仅此一个）
+
+## 验证结果（摘要）
+
+发现 6 项真实接线问题：**P0×0，P1×1，P2×2，P3×3**。端到端运行验证（模拟面板链路 + HTTP 断言 27 项）全部通过；线上部署页面实际抓取验证。
+
+1. **P1｜线上网站除首页外整站损坏**：`.github/workflows/site.yml` 注释明确 "static, no build"，原样上传 `site/`；处理占位符（`<!--#head-->` 等）、双语拆分、链接本地化的 `scripts/build-site.py` 从未在部署链路运行。线上实测 `/docs/` 无 CSS、`<title>` 含原始 `<span>` 标记、中英同显，33 处根绝对内链（`/devices/` 等）在 `hmascs.github.io/iDroid-plus/` 项目页下全部 404（涉及 docs 15、systems 8、download 4、about 2、terms 2、devices 1、privacy 1）。
+2. **P2｜`scripts/build-site.py` 与源码漂移且已损坏**：对 `site/index.html:2` 的 `<html lang="en" data-lang="en">`，其 `build-site.py:431` 的正则 `<html lang="en">` 不匹配 → `fail()` 退出（实测复现：`build-site: /: no <html lang="en">`，exit 1，零页面产出）。即使把 site.yml 接回构建，当前也会失败。
+3. **P2｜web 观看器前端吞掉所有控制请求错误**：`docker/web-panel.py:91-97` 不检查 `r.ok` 且 `catch(_)=>{}`；后端 403（`_same_origin_ok`）时触摸/按键静默失效、画面照常，用户零感知。
+4. **P3｜web-panel TOUCH 固定 finger=1**（`docker/web-panel.py:264-269`），kernel 仅对 slot 0 触发 home_cores 性能提示（`kernel/iokit.cpp:4469-4470`）；功能无损坏，端到端实测确认。
+5. **P3｜web-panel FRAME 无尺寸上限校验**（`docker/web-panel.py:221-224`），同仓库 `tools/panel.py:80-82` 有 `MAX_FRAME_BYTES` 防护——两客户端实现漂移。
+6. **P3｜`int(control_number(...))` 截断浮点 phase**（`docker/web-panel.py:467`）：`{"phase":2.9}` 过范围校验后截为 2，cancel 语义静默偏移。
+
+已核对无误的部分：web 观看器 TOUCH/KEY 字节序与 kernel `touch_from_host` 四端一致；`/api/status` 字段与前端读取匹配；docker 端口/参数接线一致；JNI 声明/导出 20/20 匹配；`PanelLink` 协议常量四端一致；更新链路 `UpdateSite` ↔ `apk.yml` 发布命名（tag/beta）一致。
+
+## 下一步
+
+- [ ] 等待维护者/其它任务确认 P1 的修复取向：方案 A（site.yml 接回 build-site.py，需先修复其源码漂移）或方案 B（保持静态发布，模板改自包含 + 链接改相对路径）。
+- [ ] 若获准修复：P1/P2-1 涉及 `scripts/build-site.py` + `.github/workflows/site.yml` + `site/*.html` 模板链接（改动面较大，将先在留言区确认无人重叠再动手）。
+- [ ] P2-2/P3（web-panel 前端吞错、finger、FRAME 校验、phase 截断）均为小改动，可与上述合并为一个 PR。
+
+## 风险 / 重叠提醒（给其它任务）
+
+- ⚠️ **与 `nac/manual-fix` 分支的潜在交集**：该分支改动了 `.github/workflows/apk.yml`（CI 打包）及 `app/src/dev/idroid/panel/`（Kernel/MainActivity/GuestFiles/LogShare 等）。我的审查结论中"`UpdateSite.asset` ↔ apk.yml 产物命名接线一致"基于 **main@d75f86af**；若该分支修改 APK 产物命名或 beta 重命名步骤（`mv out/*.apk beta/iDroid-plus-beta.apk`），请保持 `iDroid-plus-beta.apk` 文件名与 tag 版本命名规则不变，否则应用内更新下载链接会失效（`UpdateSite.asset()`）。
+- ⚠️ **`site.yml` / `scripts/build-site.py` / `site/` 目录**：如其它任务也要动这些文件，请先在本文件留言区声明，我会暂停该范围的修复建议以避免冲突。
+- 本任务为只读审查，未改动业务代码；本分支除本文件外无其它改动，可随时合并或丢弃。
+
+## 留言区
+
+（暂无）
