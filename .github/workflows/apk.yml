@@ -67,6 +67,8 @@ jobs:
             scripts/build-audio.sh scripts/build-gamepad.sh scripts/build-installer.sh scripts/build-dns.sh \
             scripts/build-location.sh scripts/build-hooks.sh scripts/build-daemon.sh scripts/build-stopwatch.sh \
             scripts/test-ftvc.sh tests/host/FtvcEncoderTest.m tests/host/ftvctimingtest.c \
+            scripts/build-anisette.sh scripts/build-anisette-deps.sh scripts/build-storehooks.sh \
+            scripts/build-fpdec.sh patches/apple-auth-store-v1-md.patch \
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -81,9 +83,13 @@ jobs:
     needs: ios-kept
     if: needs.ios-kept.outputs.hit != 'true'
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - name: Build tools
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
       - name: Xcode
         run: |
           DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
@@ -101,6 +107,16 @@ jobs:
             build/gpu/bundle-mac/reims-graphics.bundle
           key: bundle-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
 
+      # apple-auth and MbedTLS for the local Anisette daemon; kept between runs so a change
+      # to other guest sources does not compile them again.
+      - uses: actions/cache@v6
+        id: anisette-deps
+        with:
+          path: |
+            build/anisette-deps/arm64e
+            build/anisette-deps/src
+          key: anisette-deps-${{ hashFiles('scripts/build-anisette-deps.sh', 'patches/apple-auth-store-v1-md.patch') }}
+
       - name: Guest hooks, unified daemon, camera provider, mirroring encoder, speaker driver, and helpers
         run: |
           scripts/build-camera.sh
@@ -112,6 +128,9 @@ jobs:
           scripts/build-location.sh
           scripts/build-hooks.sh
           scripts/build-daemon.sh
+          scripts/build-anisette.sh
+          scripts/build-storehooks.sh
+          scripts/build-fpdec.sh
       - name: CarPlay display encoder tests
         run: scripts/test-ftvc.sh
       - name: Metal bundles
@@ -126,6 +145,7 @@ jobs:
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-airplay guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
             guest-location guest-hooks guest-daemon guest-stopwatch \
+            guest-anisette guest-storehooks guest-fpdec \
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios
