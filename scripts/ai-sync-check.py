@@ -109,6 +109,20 @@ def content_differs(base, branch, path):
     return proc.returncode == 1
 
 
+def stale_notes(base, branch, stale):
+    """Split duplicated commits into harmful and content-neutral ones."""
+    harmful = neutral = 0
+    for sha in stale:
+        touched = [line.strip() for line in git(
+            "show", "--format=", "--name-only", sha).stdout.splitlines()
+            if line.strip()]
+        if any(content_differs(base, branch, path) for path in touched):
+            harmful += 1
+        else:
+            neutral += 1
+    return harmful, neutral
+
+
 def last_update(branch):
     return git("log", "-1", "--format=%ci", branch).stdout.strip()
 
@@ -168,6 +182,7 @@ def audit(base, with_dry_merge):
                               "%s..%s" % (branch, base)).stdout.strip() or 0),
             "files": files,
             "stale": stale,
+            "stale_neutral": stale_notes(base, branch, stale) if stale else (0, 0),
             "boundary": boundary,
             "updated": last_update(branch),
             "conflicts": [],
@@ -207,7 +222,13 @@ def print_report(rows, pending, overlaps, markdown, base, dry):
             if r["ahead"]:
                 notes = []
                 if r["stale"]:
-                    notes.append("含 %d 个已落后于 main 的重复提交" % len(r["stale"]))
+                    harmful, neutral = r["stale_neutral"]
+                    if harmful:
+                        notes.append("含 %d 个已落后于 main 的重复提交（会改内容）"
+                                     % harmful)
+                    if neutral:
+                        notes.append("%d 个重复提交内容中性（合并后不改变内容）"
+                                     % neutral)
                 if r["boundary"]:
                     notes.append("越界改 %s" % "、".join(
                         "`%s`" % f for f in r["boundary"]))
