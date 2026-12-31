@@ -5,7 +5,6 @@ package dev.idroid.panel;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
-import android.widget.Toast;
 
 /**
  * The second half of a system's deletion: the files that Kernel.deleteSystem moved aside go in the
@@ -35,7 +34,7 @@ final class SystemDeletion {
                 String said = failed != null ? failed
                         : gone ? app.getString(R.string.settings_delete_system_done, Setup.bytes(freed))
                         : app.getString(R.string.settings_delete_system_failed);
-                Toast.makeText(app, said, Toast.LENGTH_LONG).show();
+                Notices.show(app, said);
             });
         }, "delete system files").start();
     }

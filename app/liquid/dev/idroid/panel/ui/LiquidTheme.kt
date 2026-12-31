@@ -3,16 +3,16 @@
 package dev.idroid.panel.ui
 
 import android.content.Context
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.GlassAppearance
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.ui.GlasmioToastHost
 import io.github.neoruaa.glasmio.ui.GlasmioToastHostState
 
@@ -31,7 +31,8 @@ internal fun PlatformTheme(dark: Boolean, content: @Composable () -> Unit) {
             glassDiffusion = 1f - LocalGlassStrength.current / 100f,
         ),
     ) {
-        GlasmioBackdropHost(
+        if (LocalEmbedded.current) GlasmioBackdropProvider(emptyBackdrop(), content)
+        else GlasmioBackdropHost(
             modifier = Modifier.fillMaxSize(),
             sampledContent = { if (!LocalDialogWindow.current) ScreenBackground() else Box(Modifier.fillMaxSize()) },
             overlayContent = { content() },

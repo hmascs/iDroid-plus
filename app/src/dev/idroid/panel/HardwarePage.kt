@@ -5,8 +5,10 @@ package dev.idroid.panel
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
-import android.widget.CheckBox
-import android.widget.LinearLayout
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.idroid.panel.ui.SectionCard
 import dev.idroid.panel.ui.Mark
 import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
@@ -110,24 +112,18 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
     }
 
     private fun showLenses(found: Set<String>) {
-        val selected = CameraLink.enabledLenses(a, found).toMutableSet()
-        val choices = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
-        for (lens in CameraLink.LENS_ORDER) {
-            if (lens !in found) continue
-            choices.addView(CheckBox(a).apply {
-                text = a.getString(lensLabel(lens))
-                isChecked = lens in selected
-                setOnCheckedChangeListener { button, checked ->
-                    if (checked) selected.add(lens)
-                    else if (lens != CameraLink.FRONT && selected.none { it != lens && it != CameraLink.FRONT }) {
-                        button.isChecked = true
-                        a.say(R.string.camera_lenses_need_rear)
-                    } else selected.remove(lens)
-                }
-            })
-        }
+        var selected by mutableStateOf(CameraLink.enabledLenses(a, found).toSet())
+        var needsRear by mutableStateOf(false)
         Dialogs.builder(a).setTitle(R.string.camera_lenses).setMessage(R.string.camera_lenses_detail)
-            .setView(choices).setNegativeButton(android.R.string.cancel, null)
+            .setContent {
+                SectionCard(Section(CameraLink.LENS_ORDER.filter { it in found }.map { lens ->
+                    SwitchItem(a.getString(lensLabel(lens)), lens in selected) { checked ->
+                        needsRear = !checked && lens != CameraLink.FRONT &&
+                            selected.none { it != lens && it != CameraLink.FRONT }
+                        if (!needsRear) selected = if (checked) selected + lens else selected - lens
+                    }
+                }, footer = if (needsRear) a.getString(R.string.camera_lenses_need_rear) else null))
+            }.setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 panel.edit().putStringSet(CameraLink.LENSES, selected)
                     .putBoolean(CameraLink.HAS_WIDE, CameraLink.ULTRA_WIDE in selected).apply()

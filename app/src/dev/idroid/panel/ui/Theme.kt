@@ -116,6 +116,7 @@ object Hue {
     val Red = Color(0xFFC9001A)
 }
 
+internal val LocalEmbedded = staticCompositionLocalOf { false }
 val LocalPalette = staticCompositionLocalOf { Palette.Light }
 
 /** Inter for a view that is not Compose; before Android 10 the system's font. See [Fonts]. */

@@ -2,7 +2,9 @@
 
 package dev.idroid.panel
 
-import android.app.Dialog
+import androidx.activity.ComponentDialog
+import androidx.compose.ui.platform.ComposeView
+import dev.idroid.panel.ui.IdroidTheme
 import android.content.Context
 import android.content.DialogInterface
 import android.content.res.ColorStateList
@@ -35,7 +37,7 @@ import dev.idroid.panel.ui.shape
 import dev.idroid.panel.ui.typeface
 
 open class PlatformDialog internal constructor(context: Context, b: Builder) :
-    Dialog(context, R.style.Idroid_Dialog_Transparent) {
+    ComponentDialog(context, R.style.Idroid_Dialog_Transparent) {
     // The activity's own context: the dialog's has the dialog theme's colours.
     private val from = context
     private val palette = Dialogs.palette(context)
@@ -79,6 +81,11 @@ open class PlatformDialog internal constructor(context: Context, b: Builder) :
             },
         )
         body.addView(messageView, below(dp(8), dp(8)))
+        b.content?.let { content ->
+            body.addView(ComposeView(context).apply {
+                setContent { IdroidTheme(palette.dark, content) }
+            }, below(dp(14), dp(8)))
+        }
         b.view?.let {
             (it.parent as? ViewGroup)?.removeView(it)
             dress(it)

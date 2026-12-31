@@ -8,7 +8,6 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -41,7 +40,7 @@ public final class SendActivity extends Activity {
             return;
         }
         if (Setup.needed(this)) {
-            Toast.makeText(this, R.string.ipa_no_ios, Toast.LENGTH_LONG).show();
+            Notices.show(this, R.string.ipa_no_ios);
             finish();
             return;
         }
@@ -54,7 +53,7 @@ public final class SendActivity extends Activity {
         Device device = Device.current(this);
         File storage = IosFiles.localStorage(this, device);
         if (storage == null) {
-            Toast.makeText(this, R.string.send_no_files_app, Toast.LENGTH_LONG).show();
+            Notices.show(this, R.string.send_no_files_app);
             finish();
             return;
         }
@@ -71,8 +70,7 @@ public final class SendActivity extends Activity {
             for (Uri u : files) if (copy(u, parts, dir)) done++;
             int n = done;
             main.post(() -> {
-                Toast.makeText(this, getResources().getQuantityString(R.plurals.send_files_done, n, n, files.size()),
-                        Toast.LENGTH_LONG).show();
+                Notices.show(this, getResources().getQuantityString(R.plurals.send_files_done, n, n, files.size()));
                 finish();
             });
         }, "send").start();

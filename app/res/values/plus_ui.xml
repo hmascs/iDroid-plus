@@ -27,4 +27,5 @@
     <string name="phone_compatibility_detail">Pending firmware support for %1$s.</string>
     <string name="phone_models_detail">Each iPhone model keeps its own system, downloads and user data.</string>
     <string name="phone_switch_failed">Could not switch devices</string>
+    <string name="ui_restarting">Restarting the system…</string>
 </resources>

@@ -33,7 +33,6 @@ import android.widget.ImageButton;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import dev.idroid.panel.ui.Floating;
 
@@ -492,7 +491,7 @@ final class MacControls extends FrameLayout {
         inputSource = new MacInputSource();
         inputSource.start(Device.MAC.home(getContext()), ready -> {
             if (!ready) {
-                if (!unicode) Toast.makeText(getContext(), R.string.mac_unicode_unavailable, Toast.LENGTH_SHORT).show();
+                if (!unicode) Notices.show(getContext(), R.string.mac_unicode_unavailable);
                 stopUnicode();
                 return;
             }
@@ -943,18 +942,18 @@ final class MacControls extends FrameLayout {
     private boolean typeText(CharSequence text) {
         boolean supported = unicode ? MacKeyMap.canTypeText(text) : MacKeyMap.canTypeKeys(text);
         if (!supported) {
-            Toast.makeText(getContext(), R.string.mac_unicode_unsupported, Toast.LENGTH_LONG).show();
+            Notices.show(getContext(), R.string.mac_unicode_unsupported);
             return false;
         }
         if (unicode) {
             if (latched.size() == 0 && !pressedKeys.hasModifier()) {
                 PanelLink link = linkSupplier.get();
                 if (link != null && link.macText(text.toString())) return true;
-                Toast.makeText(getContext(), R.string.mac_unicode_retry, Toast.LENGTH_SHORT).show();
+                Notices.show(getContext(), R.string.mac_unicode_retry);
                 return false;
             }
             if (!MacKeyMap.canTypeShortcut(text)) {
-                Toast.makeText(getContext(), R.string.mac_unicode_modifier, Toast.LENGTH_LONG).show();
+                Notices.show(getContext(), R.string.mac_unicode_modifier);
                 return false;
             }
         }

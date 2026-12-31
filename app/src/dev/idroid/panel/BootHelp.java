@@ -7,33 +7,22 @@ import android.content.Context;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
-import android.widget.Button;
 import android.widget.FrameLayout;
-
-import dev.idroid.panel.ui.Floating;
-import dev.idroid.panel.ui.ThemeKt;
 
 /** A quiet way to inspect a slow phone boot. Only an explicit confirmation can restart it. */
 final class BootHelp {
     private final Activity activity;
-    private final Button button;
+    private final GuestButton button;
     private BootStats shown;
     private Dialogs.Modal dialog;
     private boolean confirming;
 
     BootHelp(Activity a) {
         activity = a;
-        button = new Button(a);
+        button = new GuestButton(a, "", () -> inspect(shown));
         button.setVisibility(View.GONE);
-        button.setAllCaps(false);
-        button.setTextColor(Floating.INK);
-        button.setTypeface(ThemeKt.typeface(a, 500));
-        button.setStateListAnimator(null);
-        button.setBackground(Floating.button(a, 24));
-        button.setOnClickListener(v -> inspect(shown));
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         int inset = Math.round(16 * a.getResources().getDisplayMetrics().density);
-        button.setPadding(inset, inset / 2, inset, inset / 2);
         p.setMargins(inset, 0, inset, 3 * inset);
         a.addContentView(button, p);
     }

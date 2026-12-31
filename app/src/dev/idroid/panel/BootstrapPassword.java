@@ -10,7 +10,6 @@ import android.text.InputType;
 import android.util.Log;
 import android.widget.EditText;
 import android.widget.LinearLayout;
-import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
 
@@ -91,7 +90,7 @@ final class BootstrapPassword {
             String said = message;
             Runnable then = next;
             activity.runOnUiThread(() -> {
-                Toast.makeText(activity.getApplicationContext(), said, Toast.LENGTH_LONG).show();
+                Notices.show(activity.getApplicationContext(), said);
                 if (!dismissed && !activity.isFinishing() && !activity.isDestroyed()) then.run();
             });
         }, "bootstrap-password").start();

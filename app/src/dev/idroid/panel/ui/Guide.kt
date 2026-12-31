@@ -12,7 +12,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,18 +39,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
@@ -126,14 +122,7 @@ fun Guide(page: GuidePage, back: String, overlay: Overlay) {
                         }
                         shown.sections.forEach { SectionCard(it) }
                         shown.other?.let {
-                            Text(
-                                it.label,
-                                Modifier.align(Alignment.CenterHorizontally).clip(CAPSULE)
-                                    .clickable(it.enabled, role = Role.Button, onClick = it.onClick)
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                Type.subhead.copy(textDecoration = TextDecoration.Underline),
-                                LocalPalette.current.secondary, TextAlign.Center,
-                            )
+                            QuietButton(it.label, Modifier.fillMaxWidth(), it.enabled, it.onClick)
                         }
                     }
                 }
@@ -182,7 +171,6 @@ private fun Foot(page: GuidePage, modifier: Modifier) {
     }
 }
 
-private val CAPSULE = RoundedCornerShape(27.dp)
 private val FOOT_FADE = 26.dp
 
 /** A step of something long. [detail]: how it goes or what to do, below its title. */

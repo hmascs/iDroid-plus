@@ -25,7 +25,8 @@ import dev.idroid.panel.ui.Floating;
  * of this one's, with its sound. The Android volume keys are the phone's volume keys; there
  * is no side button (iOS is set not to lock: tools/fwprep/data.go).
  */
-public class MainActivity extends Activity {
+public class MainActivity extends androidx.activity.ComponentActivity {
+    final GuestNotices guestNotices = new GuestNotices();
     static final String ACTION_GUEST_SETUP = "dev.idroid.panel.OPEN_GUEST_SETUP";
     static final String ACTION_GUEST_RESTARTED = "dev.idroid.panel.MAC_RESTARTED";
     /** Wait before re-hiding unexpectedly visible bars so transient swipe peeks are not fought. */
@@ -757,8 +758,7 @@ public class MainActivity extends Activity {
                     if (visionKeyboard.close() || !panel.showsIos()) return;
                     panel.cancelTouches();
                     if (!visionKeyboard.open(link.keyboard))
-                        android.widget.Toast.makeText(this, R.string.vision_keys_busy,
-                                android.widget.Toast.LENGTH_SHORT).show();
+                        Notices.show(this, R.string.vision_keys_busy);
                 });
             }
             android.widget.LinearLayout.LayoutParams row = new android.widget.LinearLayout.LayoutParams(size, size);
@@ -1202,8 +1202,7 @@ public class MainActivity extends Activity {
             startLockTask();
         } catch (IllegalArgumentException | IllegalStateException | SecurityException e) {
             android.util.Log.w("iDroid", "startLockTask unavailable", e);
-            android.widget.Toast.makeText(this, R.string.nav_pin_unavailable,
-                    android.widget.Toast.LENGTH_LONG).show();
+            Notices.show(this, R.string.nav_pin_unavailable);
         }
     }
 
@@ -1970,7 +1969,7 @@ public class MainActivity extends Activity {
     private void openSetup(PanelLink startLink, int generation) {
         if (!bootCallbackCurrent(startLink, generation)) return;
         if (WatchActivity.companion) {
-            android.widget.Toast.makeText(this, R.string.companion_failed, android.widget.Toast.LENGTH_LONG).show();
+            Notices.show(this, R.string.companion_failed);
             finish();
             return;
         }
@@ -1985,7 +1984,7 @@ public class MainActivity extends Activity {
         if (!bootCallbackCurrent(startLink, generation)) return;
         dismissBootMovie();
         if (WatchActivity.companion) {
-            android.widget.Toast.makeText(this, R.string.companion_failed, android.widget.Toast.LENGTH_LONG).show();
+            Notices.show(this, R.string.companion_failed);
             finish();
             return;
         }

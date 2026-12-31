@@ -13,6 +13,7 @@ import android.util.TypedValue
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import dev.idroid.panel.ui.Palette
@@ -99,6 +100,7 @@ object Dialogs {
 
         internal var title: CharSequence? = null
         internal var message: CharSequence? = null
+        internal var content: (@Composable () -> Unit)? = null
         internal var view: View? = null
         internal var items: List<Item>? = null
         internal var chosen: Int? = null
@@ -113,6 +115,7 @@ object Dialogs {
         fun setTitle(text: CharSequence?) = apply { title = text }
         fun setMessage(text: Int) = setMessage(context.getString(text))
         fun setMessage(text: CharSequence?) = apply { message = text }
+        internal fun setContent(block: @Composable () -> Unit) = apply { content = block }
         fun setView(content: View) = apply { view = content }
         fun setCancelable(can: Boolean) = apply { cancelable = can }
         fun setOnCancelListener(listener: DialogInterface.OnCancelListener) = apply { onCancel = listener }

@@ -562,8 +562,7 @@ final class CameraLink implements Closeable {
         if (allowed) handler.post(() -> open(client));
         // A denial must not cut the guest socket. The user can grant access in Android
         // settings and return to the same preview without relaunching Camera.
-        else if (!paused) android.widget.Toast.makeText(activity, R.string.camera_permission_off,
-                android.widget.Toast.LENGTH_LONG).show();
+        else if (!paused) Notices.show(activity, R.string.camera_permission_off);
     }
 
     private void open(Client client) {

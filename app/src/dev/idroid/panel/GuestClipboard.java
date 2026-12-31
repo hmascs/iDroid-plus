@@ -11,7 +11,6 @@ import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
-import android.widget.Toast;
 
 import java.io.DataInputStream;
 import java.io.File;
@@ -119,7 +118,7 @@ final class GuestClipboard {
             if (clip != null && clip.getItemCount() > 0) content = clip.getItemAt(0).getText();
             if (content == null || content.length() == 0) {
                 busy = false;
-                Toast.makeText(a, R.string.clip_failed, Toast.LENGTH_SHORT).show();
+                Notices.show(a, R.string.clip_failed);
                 return;
             }
         }
@@ -139,7 +138,7 @@ final class GuestClipboard {
                         panel.getSystemService(ClipboardManager.class).setPrimaryClip(
                                 ClipData.newPlainText(mac ? "macOS" : "iOS", new String(reply, HEADER,
                                         count - HEADER, StandardCharsets.UTF_8)));
-                        Toast.makeText(panel, R.string.clip_ok, Toast.LENGTH_SHORT).show();
+                        Notices.show(panel, R.string.clip_ok);
                     });
                     if (a.hasWindowFocus()) onPanelFocus((MainActivity) a);
                     return;
@@ -147,8 +146,8 @@ final class GuestClipboard {
                 busy = false;
                 if (a.isDestroyed() || a.isFinishing() || !a.hasWindowFocus()) return;
                 int tooLong = mac ? R.string.clip_long_mac : R.string.clip_long;
-                Toast.makeText(a, count < 0 ? tooLong : count == 0 ? R.string.clip_failed :
-                        R.string.clip_ok, Toast.LENGTH_SHORT).show();
+                Notices.show(a, count < 0 ? tooLong : count == 0 ? R.string.clip_failed :
+                        R.string.clip_ok);
             });
         }, "Clipboard transfer").start();
     }

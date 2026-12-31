@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.util.Log;
-import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -58,7 +57,7 @@ final class MacApps {
 
     static void choose(Activity a) {
         if (extracting()) {
-            Toast.makeText(a, R.string.mac_dmg_busy, Toast.LENGTH_SHORT).show();
+            Notices.show(a, R.string.mac_dmg_busy);
             return;
         }
         new Thread(() -> {
@@ -90,7 +89,7 @@ final class MacApps {
 
     private static void extract(Activity a, String name) {
         if (!busy.compareAndSet(false, true)) {
-            Toast.makeText(a, R.string.mac_dmg_busy, Toast.LENGTH_SHORT).show();
+            Notices.show(a, R.string.mac_dmg_busy);
             return;
         }
         Dialogs.Modal progress = Dialogs.builder(a).setTitle(R.string.mac_dmg)
@@ -114,7 +113,7 @@ final class MacApps {
             String body = a.getString(result, name.substring(0, name.length() - 4));
             a.runOnUiThread(() -> {
                 if (a.isFinishing() || a.isDestroyed()) {
-                    Toast.makeText(a.getApplicationContext(), body, Toast.LENGTH_LONG).show();
+                    Notices.show(a.getApplicationContext(), body);
                     return;
                 }
                 progress.dismiss();

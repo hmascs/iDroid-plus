@@ -19,7 +19,6 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.util.Log;
-import android.widget.Toast;
 
 import java.io.IOException;
 
@@ -54,7 +53,7 @@ public final class DownloadService extends Service {
             Log.w("iDroid", "Could not request unfinished install cleanup", e);
         }
         cleanupRequestedUntil = 0;
-        Toast.makeText(c, R.string.staging_failed, Toast.LENGTH_LONG).show();
+        Notices.show(c, R.string.staging_failed);
     }
     static boolean localRunning() { return localRun; }
     // Started from the guide on screen, so a plain start is allowed; the service then puts itself
@@ -178,7 +177,7 @@ public final class DownloadService extends Service {
                     job.run(this, d);
                 } else if (cleanup) {
                     int notice = clearStaging(intent.getStringExtra("model"));
-                    main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
+                    main.post(() -> Notices.show(this, notice));
                 } else if (local != null) {
                     installing = new FirmwareInstall(this, d.device, d.release, local);
                     if (!cancelled && !d.device.installed(this)) installing.run();

@@ -124,6 +124,7 @@ dependencies {
         implementation("io.github.kyant0:backdrop:2.0.2")
     } else {
         val glasmio = "0.1.8"
+        implementation("io.github.neoruaa.glasmio:glasmio-core:$glasmio")
         implementation("io.github.neoruaa.glasmio:glasmio-ui:$glasmio")
         implementation("io.github.neoruaa.glasmio:glasmio-scaffold:$glasmio")
         implementation("io.github.neoruaa.glasmio:glasmio-glass:$glasmio")

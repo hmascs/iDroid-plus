@@ -27,4 +27,5 @@
     <string name="phone_compatibility_detail">%1$s 的固件尚未适配。</string>
     <string name="phone_models_detail">每款 iPhone 单独保存系统、下载进度和用户数据。</string>
     <string name="phone_switch_failed">无法切换机型</string>
+    <string name="ui_restarting">正在重新启动系统…</string>
 </resources>

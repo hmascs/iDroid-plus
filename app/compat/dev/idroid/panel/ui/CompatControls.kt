@@ -13,6 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
@@ -260,4 +261,11 @@ internal fun DeviceCardSurface(modifier: Modifier, selected: Boolean, content: @
     Box(modifier.clip(shape)
         .border(1.dp, if (selected) palette.tint else palette.separator, shape)
         .glass(shape, thick = true)) { content() }
+}
+
+@Composable
+internal fun QuickIcon(selected: Boolean, click: () -> Unit, hold: (() -> Unit)?, content: @Composable () -> Unit) {
+    Box(Modifier.size(48.dp).clip(CircleShape)
+        .background(if (selected) Palette.Action else LocalPalette.current.fill)
+        .combinedClickable(onClick = click, onLongClick = hold), contentAlignment = Alignment.Center) { content() }
 }

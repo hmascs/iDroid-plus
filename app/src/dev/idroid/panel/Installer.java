@@ -16,7 +16,6 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
-import android.widget.Toast;
 
 import java.io.BufferedInputStream;
 import java.io.File;
@@ -742,6 +741,6 @@ final class Installer {
 
     private static void toast(Context c, String text) {
         Log.w(TAG, text);
-        new Handler(Looper.getMainLooper()).post(() -> Toast.makeText(c, text, Toast.LENGTH_LONG).show());
+        new Handler(Looper.getMainLooper()).post(() -> Notices.show(c, text));
     }
 }

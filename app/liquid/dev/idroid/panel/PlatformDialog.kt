@@ -66,12 +66,20 @@ open class PlatformDialog internal constructor(context: Context, private val b: 
     // for existing clients. The visible Glasmio actions own focus and accessibility.
     private class Handle(context: Context, val which: Int) : Button(context) {
         private var onEnabled: ((Boolean) -> Unit)? = null
+        var label by mutableStateOf("")
         var available by mutableStateOf(isEnabled)
         var destructive by mutableStateOf(false)
 
         init {
             visibility = GONE
             onEnabled = { available = it }
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    label = s?.toString().orEmpty()
+                }
+                override fun afterTextChanged(s: android.text.Editable?) = Unit
+            })
         }
 
         override fun setEnabled(enabled: Boolean) {
@@ -176,6 +184,7 @@ open class PlatformDialog internal constructor(context: Context, private val b: 
                 RichText(it, Modifier.fillMaxWidth().padding(if (sheet) 16.dp else 8.dp), Type.subhead)
             }
         }
+        b.content?.invoke()
         b.view?.let { view ->
             AndroidView(
                 factory = {
@@ -197,7 +206,7 @@ open class PlatformDialog internal constructor(context: Context, private val b: 
                 else -> GlasmioAlertButtonRole.Cancel
             }
             GlasmioAlertButton(
-                text = button.text.toString(), modifier = Modifier.fillMaxWidth()
+                text = button.label, modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = if (sheet) 10.dp else 0.dp, vertical = if (sheet) 6.dp else 0.dp),
                 role = role, enabled = button.available,
                 onClick = { if (isShowing && button.isEnabled) button.performClick() },

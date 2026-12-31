@@ -441,7 +441,7 @@ final class UpdateCheck {
         try {
             c.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (RuntimeException e) {
-            android.widget.Toast.makeText(c, url, android.widget.Toast.LENGTH_LONG).show();
+            Notices.show(c, url);
         }
     }
 

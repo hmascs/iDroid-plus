@@ -7,7 +7,6 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
-import android.widget.Toast;
 
 import java.util.ArrayList;
 
@@ -28,7 +27,7 @@ public final class InstallActivity extends Activity {
         try {
             source.startActivityForResult(pick, PICK_IPA);
         } catch (android.content.ActivityNotFoundException e) {
-            Toast.makeText(source, R.string.ipa_no_picker, Toast.LENGTH_LONG).show();
+            Notices.show(source, R.string.ipa_no_picker);
         }
     }
 
@@ -41,7 +40,7 @@ public final class InstallActivity extends Activity {
             selected.add(data.getData());
         }
         if (selected.isEmpty()) {
-            Toast.makeText(source, R.string.ipa_invalid_selection, Toast.LENGTH_LONG).show();
+            Notices.show(source, R.string.ipa_invalid_selection);
             return;
         }
         Intent open = new Intent(source, InstallActivity.class)
@@ -53,7 +52,7 @@ public final class InstallActivity extends Activity {
         try {
             source.startActivity(open);
         } catch (SecurityException e) {
-            Toast.makeText(source, R.string.ipa_invalid_selection, Toast.LENGTH_LONG).show();
+            Notices.show(source, R.string.ipa_invalid_selection);
         }
     }
 
@@ -67,12 +66,12 @@ public final class InstallActivity extends Activity {
         super.onCreate(savedInstanceState);
         finish();
         if (Setup.needed(this)) {
-            Toast.makeText(this, R.string.ipa_no_ios, Toast.LENGTH_LONG).show();
+            Notices.show(this, R.string.ipa_no_ios);
             return;
         }
         // Apps are installed on iPhone, iPad, and Apple TV through idroid-installd.
         if (!Device.current(this).supportsIpa()) {
-            Toast.makeText(this, R.string.ipa_phone_only, Toast.LENGTH_LONG).show();
+            Notices.show(this, R.string.ipa_phone_only);
             return;
         }
         ClipData clip = null;
@@ -80,7 +79,7 @@ public final class InstallActivity extends Activity {
             String name = Installer.displayName(this, u);
             // A provider that does not say the name: the contents decide (Installer).
             if (name != null && !InstallJobs.packageName(name)) {
-                Toast.makeText(this, getString(R.string.ipa_not_ipa, name), Toast.LENGTH_LONG).show();
+                Notices.show(this, getString(R.string.ipa_not_ipa, name));
                 continue;
             }
             if (clip == null) clip = ClipData.newRawUri(null, u);
@@ -97,7 +96,7 @@ public final class InstallActivity extends Activity {
         try {
             startActivity(i);
         } catch (SecurityException e) {  // the sender did not let iDroid read them
-            Toast.makeText(this, getString(R.string.ipa_read_failed, clip.getItemAt(0).getUri()), Toast.LENGTH_LONG).show();
+            Notices.show(this, getString(R.string.ipa_read_failed, clip.getItemAt(0).getUri()));
         }
     }
 

@@ -14,7 +14,6 @@ import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.provider.DocumentsContract.Document;
 import android.util.Log;
-import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -69,7 +68,7 @@ final class AndroidFolder {
                     try {
                         a.startActivityForResult(pick, request);
                     } catch (android.content.ActivityNotFoundException e) {
-                        Toast.makeText(a, R.string.ipa_no_picker, Toast.LENGTH_LONG).show();
+                        Notices.show(a, R.string.ipa_no_picker);
                     }
                 }).setNegativeButton(android.R.string.cancel, null);
         if (saved != null) dialog.setNeutralButton(R.string.folder_stop, (d, i) -> set(a, device, null));
@@ -99,9 +98,9 @@ final class AndroidFolder {
         try {
             a.getContentResolver().takePersistableUriPermission(tree, READ);
             set(a, device, tree.toString());
-            Toast.makeText(a, R.string.folder_ready, Toast.LENGTH_LONG).show();
+            Notices.show(a, R.string.folder_ready);
         } catch (SecurityException e) {
-            Toast.makeText(a, R.string.folder_failed, Toast.LENGTH_LONG).show();
+            Notices.show(a, R.string.folder_failed);
         }
     }
 

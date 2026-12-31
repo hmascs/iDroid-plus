@@ -168,3 +168,9 @@ internal fun DeviceCardSurface(modifier: Modifier, selected: Boolean, content: @
         frostRadius = (5 + LocalGlassStrength.current / 8).dp,
     ) { content() }
 }
+
+@Composable
+internal fun QuickIcon(selected: Boolean, click: () -> Unit, hold: (() -> Unit)?, content: @Composable () -> Unit) {
+    GlasmioIconButton(onClick = click, onLongClick = hold, size = 48.dp,
+        emphasis = if (selected) GlassEmphasis.Prominent else GlassEmphasis.Regular) { content() }
+}
