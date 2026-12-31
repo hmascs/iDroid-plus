@@ -416,9 +416,10 @@ Sys open_camera_zoom(int flags) {
 }
 
 // The screen iOS sends to an AirPlay receiver (guest/airplay): the video conference daemon
-// encodes it, and the app's MediaCodec does that for it.
+// encodes it, and the app's MediaCodec does that for it. An iPhone's alone: the cache patch HEVC
+// needs is its cache's (tools/fwprep/cache.go). Refused elsewhere, the plug-in declines the session.
 Sys open_screen_encoder(int flags) {
-  if (strcmp(g_exe_path, "/usr/libexec/avconferenced") || (flags & O_ACCMODE) != O_RDWR)
+  if (!identity::phone() || strcmp(g_exe_path, "/usr/libexec/avconferenced") || (flags & O_ACCMODE) != O_RDWR)
     return Sys::fail(d::EACCES_);
   return open_bridge(flags, "camera.sock", 9);
 }
@@ -426,7 +427,7 @@ Sys open_screen_encoder(int flags) {
 // The ftvc (H.264) encoder that guest/carplay registers in airplayd: CarPlay's display, and the
 // screen mirrored to an AirPlay receiver that airplayd encodes for itself. Not only with --carplay.
 bool carplay_encoder_allowed() {
-  return identity::phone() && !strcmp(g_exe_path, "/usr/libexec/airplayd");
+  return identity::ios() && !strcmp(g_exe_path, "/usr/libexec/airplayd");
 }
 
 // The actuator (guest/audio): the waveform of iOS's haptics, to the app that has a motor to

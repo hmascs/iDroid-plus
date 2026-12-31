@@ -34,4 +34,5 @@
     <string name="companion_switch">Chuyển hệ thống sẽ tắt cả iPhone và Apple Watch. Hãy lưu công việc trên cả hai thiết bị trước. Hệ thống chưa có firmware sẽ tự tải về.</string>
     <string name="companion_unavailable">Chưa kết nối. Hãy mở cả hai hệ thống trước.</string>
     <string name="companion_unconfirmed">Chưa xác nhận được lệnh bấm nút. Hãy kiểm tra thiết bị kia trước khi thử lại.</string>
+    <string name="nav_assist">AssistiveTouch</string>
 </resources>

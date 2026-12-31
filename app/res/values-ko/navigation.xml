@@ -13,6 +13,7 @@
     <string name="nav_pin">화면 고정</string>
     <string name="nav_unpin">화면 고정 해제</string>
     <string name="nav_pin_unavailable">먼저 Android 보안 설정에서 앱 고정을 켜세요</string>
+    <string name="nav_assist">AssistiveTouch</string>
     <string name="companion_alarms">새 Apple Watch 알람 동기화</string>
     <string name="companion_alarms_detail">둘이 연결된 동안 새로운 일회성 알람이 서로 맞춰집니다. 다시 시작한 뒤에는 먼저 각각의 알람 목록을 여세요. 울린 뒤 첫 1분 안에 한쪽을 끄면 양쪽이 꺼질 수 있습니다.</string>
     <string name="companion_auto_float">iPhone과 함께 Apple Watch 열기</string>

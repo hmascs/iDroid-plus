@@ -3,6 +3,7 @@
 ## iDroid+ continuity
 
 Read [ENGINEERING.md](ENGINEERING.md) before continuing Plus work. Keep its goals, verified results, blockers and next steps current at each milestone.
+
 Guidance for coding agents working in the iDroid repository. Read this file first; load the
 deeper references under `docs/` and `gpu/` only when your task touches those areas.
 
