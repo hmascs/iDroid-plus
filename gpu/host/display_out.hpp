@@ -98,6 +98,9 @@ class DisplayOut {
   static constexpr int32_t kImages = 8;
   static constexpr int32_t kLowRamImages = 4;
   static constexpr uint64_t kLowRamBytes = 13ULL << 29;  // 6.5 GiB
+  // How long a full image queue waits for the app's release acknowledgement
+  // before the oldest frame is retired anyway (display_out.hpp, image_available).
+  static constexpr int kReleaseStallMs = 500;
   static constexpr int32_t ring_images_for_ram(uint64_t total_bytes) {
     return (total_bytes > 0 && total_bytes <= kLowRamBytes) ? kLowRamImages : kImages;
   }
@@ -680,7 +683,25 @@ class DisplayOut {
     if (source == reader_ && held_.size() == limit) {
       // SurfaceFlinger may still be scanning out the oldest image.
       ++waited_;
-      image_released_.wait(hold, [&] { return held_.size() < limit || retired_ || source != reader_; });
+      const bool drained =
+          image_released_.wait_for(hold, std::chrono::milliseconds(kReleaseStallMs), [&] {
+            return held_.size() < limit || retired_ || source != reader_;
+          });
+      if (!drained && held_.size() == limit && !retired_ && source == reader_) {
+        // The app holds every slot and has stopped acknowledging frames for
+        // kReleaseStallMs: waiting for ever would freeze the display with no
+        // way back (a wedged app, an ANR, or release feedback that never
+        // comes). Return the oldest image to the queue instead, so later
+        // frames keep flowing; the panel may tear one frame, which the next
+        // present replaces, against a freeze nothing recovers.
+        const auto oldest = held_.front();
+        held_.erase(held_.begin());
+        AImage_deleteAsync(oldest.second, -1);
+        ++dropped_;
+        if (++failures_ <= 5)
+          say_("the display: no release in %d ms; retiring frame %u to keep the queue flowing",
+               kReleaseStallMs, oldest.first);
+      }
     }
     // The new producer may draw before the replacement call returns. Drain its
     // frames while there is no link. Never acquire from the retired reader.
