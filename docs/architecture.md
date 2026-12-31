@@ -704,6 +704,7 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/audio/` | speaker and actuator driver loaded by iOS's audio server (built with the iOS SDK, `arm64e`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns`) for libc and `Network.framework` (`scripts/build-dns.sh`) |
 | `guest/anisette/` | optional local Anisette daemon and its Apple-auth/MbedTLS notices (`scripts/build-anisette.sh`) |
+| `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
 | `guest/fpdec/` | offline FairPlay decryptor library/CLI (MPL-2.0) |
 | `guest/storehooks/` | optional App Store and install-injection dylibs (`scripts/build-storehooks.sh`) |

@@ -303,15 +303,41 @@ final class GuestFiles {
         }
     }
 
+    // A transient Camera2 failure leaves the installed ISP usable. Rebuild its profile
+    // with the last lens inventory so a microphone setting change still takes effect.
+    static ProcessBuilder cameraCommand(File fwprep, File root, File provider, File inventory,
+                                        org.json.JSONObject lenses, boolean microphone) throws IOException {
+        android.util.AtomicFile file = new android.util.AtomicFile(inventory);
+        if (lenses != null && lenses.length() != 0) {
+            FileOutputStream out = file.startWrite();
+            try {
+                out.write(lenses.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                file.finishWrite(out);
+            } catch (IOException e) {
+                file.failWrite(out);
+                throw e;
+            }
+        } else if (!new File(root, "System/Library/MediaCapture/ISP.mediacapture").isFile()
+                || !inventory.isFile()) {
+            return null;
+        }
+        ProcessBuilder camera = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
+                provider.getPath(), inventory.getPath());
+        if (microphone) camera.command().add("-microphone");
+        return camera;
+    }
+
     private static void camera(Context c, File root) {
         File staging = new File(c.getFilesDir(), "camera-provider");
         if (copyCached(c, "assets/camera/", staging) == 0) return;
+        // "Back Ultra Wide Camera" is the back camera at its widest zoom (0.6x on a Galaxy
+        // S24 Ultra) or a dedicated sensor; the telephoto is always the longer sensor, which
+        // is its own camera id or the logical camera's zoom ratio. The selection only
+        // advertises the lenses Android detected and the user left enabled.
+        CameraLink.writeDiagnostic(c);
+        File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
+        org.json.JSONObject selected = new org.json.JSONObject();
         try {
-            // "Back Ultra Wide Camera" is the back camera at its widest zoom (0.6x on a Galaxy
-            // S24 Ultra) or a dedicated sensor; the telephoto is always the longer sensor, which
-            // is its own camera id or the logical camera's zoom ratio. The selection only
-            // advertises the lenses Android detected and the user left enabled.
-            CameraLink.writeDiagnostic(c);
             org.json.JSONObject lenses = CameraLink.capabilities(c);
             Set<String> detected = CameraLink.detectedLenses(lenses);
             Set<String> active = CameraLink.enabledLenses(c, detected);
@@ -320,7 +346,6 @@ final class GuestFiles {
             prefs.putStringSet(CameraLink.DETECTED_LENSES, new HashSet<>(detected));
             prefs.putBoolean(CameraLink.HAS_WIDE, active.contains(CameraLink.ULTRA_WIDE));
             prefs.apply();
-            org.json.JSONObject selected = new org.json.JSONObject();
             // iOS always needs a "Back Camera" device. If the user turned that lens off,
             // the enabled rear lens with the widest role takes over that device, so a
             // preference such as "ultra wide only" still leaves iPhone a working back camera.
@@ -343,21 +368,17 @@ final class GuestFiles {
                 // so it is omitted from the Settings lens list but given to the guest.
                 selected.put(CameraLink.TELEPHOTO, syntheticTele);
             }
-            File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
-            android.util.AtomicFile file = new android.util.AtomicFile(inventory);
-            FileOutputStream out = file.startWrite();
-            try {
-                out.write(selected.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                file.finishWrite(out);
-            } catch (IOException e) {
-                file.failWrite(out);
-                throw e;
-            }
-            if (selected.length() == 0) return;
-            File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-            Process p = new ProcessBuilder(fwprep.getPath(), "camera", root.getPath(),
-                    new File(staging, "ISP.mediacapture").getPath(), inventory.getPath())
-                    .redirectErrorStream(true)
+        } catch (android.hardware.camera2.CameraAccessException | org.json.JSONException
+                | SecurityException e) {
+            Log.w(TAG, "Cannot refresh camera inventory", e);
+        }
+        try {
+            ProcessBuilder camera = cameraCommand(
+                    new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so"),
+                    root, new File(staging, "ISP.mediacapture"), inventory, selected,
+                    MicLink.available(c));
+            if (camera == null) return;
+            Process p = camera.redirectErrorStream(true)
                     .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
             if (!BootWait.exited(p, 30)) {
                 p.destroyForcibly();
@@ -369,7 +390,8 @@ final class GuestFiles {
                     "camera-profile-diagnostics.plist");
             CameraLink.writePublicFile(c, new File(c.getFilesDir(), "fwprep-camera.log"),
                     "fwprep-camera.log");
-        } catch (IOException | android.hardware.camera2.CameraAccessException | org.json.JSONException | SecurityException e) {
+        } catch (IOException | android.hardware.camera2.CameraAccessException
+                | org.json.JSONException | SecurityException e) {
             Log.w(TAG, "Cannot prepare camera", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
