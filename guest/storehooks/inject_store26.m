@@ -50,6 +50,7 @@
 #include <unistd.h>
 
 #include "redwood_anisette_util.h"
+#include "arm64_hook_pc.h"
 
 #define SAPD_SIGN_URL "http://127.0.0.1:8099/sign"
 #define DEFAULT_STOREFRONT "143465-19,29"
@@ -2040,78 +2041,6 @@ rw_store_compat_i64_override(const char *key, int64_t *out_val)
 	return false;
 }
 
-static inline __attribute__((unused)) bool
-rw_arm64_is_branch_or_ret(uint32_t insn)
-{
-	if ((insn & 0xfc000000u) == 0x14000000u) {
-		return true; /* B <imm26> */
-	}
-	if ((insn & 0xfffffc1fu) == 0xd61f0000u || (insn & 0xfffffc1fu) == 0xd65f0000u) {
-		return true; /* BR / RET Xn */
-	}
-	if (insn == 0xd65f0fffu || insn == 0xd65f0bffu) {
-		return true; /* RETAA / RETAB */
-	}
-	return false;
-}
-
-static inline __attribute__((unused)) bool
-rw_arm64_decode_b(uint64_t pc, uint32_t insn, uint64_t *out_target)
-{
-	if ((insn & 0xfc000000u) != 0x14000000u || out_target == NULL) {
-		return false;
-	}
-	int32_t imm26 = (int32_t)(insn & 0x03ffffffu);
-	if ((imm26 & 0x02000000) != 0) {
-		imm26 |= (int32_t)0xfc000000u;
-	}
-	*out_target = pc + (uint64_t)((int64_t)imm26 << 2);
-	return true;
-}
-
-static inline __attribute__((unused)) bool
-rw_arm64_safe_for_mshook(const uint32_t *insns, size_t count)
-{
-	if (insns == NULL || count < 4u) {
-		return false;
-	}
-	for (size_t i = 0u; i < 4u; i++) {
-		if (rw_arm64_is_branch_or_ret(insns[i])) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static inline __attribute__((unused)) bool
-rw_mg_pick_hook_pc(
-    uint64_t sym_pc,
-    const uint32_t *sym_insns,
-    size_t sym_count,
-    uint64_t *out_pc,
-    bool *out_followed_thunk)
-{
-	if (out_followed_thunk != NULL) {
-		*out_followed_thunk = false;
-	}
-	if (sym_pc == 0ULL || sym_insns == NULL || out_pc == NULL) {
-		return false;
-	}
-	if (sym_count >= 4u && rw_arm64_safe_for_mshook(sym_insns, sym_count)) {
-		*out_pc = sym_pc;
-		return true;
-	}
-	/* MGCopyAnswer on iOS 26 is an 8-byte thunk: mov x1, #0; b <MGCopyAnswer_internal> */
-	if (sym_count >= 2u && sym_insns[0] == 0xd2800001u &&
-	    rw_arm64_decode_b(sym_pc + 4ULL, sym_insns[1], out_pc)) {
-		if (out_followed_thunk != NULL) {
-			*out_followed_thunk = true;
-		}
-		return true;
-	}
-	return false;
-}
-
 /*
  * Stage 1 non-SEP iCloud auth helpers:
  *   - Process scoping for BAA exclusion/fill (akd/Preferences/appleaccountd/accountsd)
@@ -3913,9 +3842,18 @@ static int g_mshook_tried = 0;
  * CydiaSubstrate stand-in.  Hooking a short arm64e function with it can make the
  * original trampoline jump back into the patched entry: the daemon then loops
  * between the hook and the function until the stack overflows (seen as signal 11
- * in accountsd, amsaccountsd, amsengagementd, appstored, itunesstored and akd).
- * Those hooks are therefore opt-in through this marker file, which the app never
- * creates; ObjC swizzling, guarded by rw_hook_method, keeps working without it.
+ * in accountsd, amsaccountsd, amsengagementd, appstored, itunesstored and akd in
+ * build 2498).
+ *
+ * 2499 therefore made every inline hook opt-in through a marker file, which also
+ * switched off the akd SecItem protection-class mapping and the other C hooks the
+ * App Store sign-in needs.  Every target now goes through rw_mshook_safe_ptr()
+ * first: a symbol whose entry is a short stub or a branch is skipped (and logged)
+ * instead of patched, which is the condition 2498 tripped on.  Inline hooks are
+ * on again by default; two sandbox files can still decide for a boot without a
+ * new build (the app creates neither):
+ *   /private/var/idroid/sapd/inline_hooks.txt      -- force on (the 2499 diagnostic marker)
+ *   /private/var/idroid/sapd/inline_hooks_off.txt  -- force off (back to 2499 behaviour)
  */
 static bool
 rw_inline_hooks_enabled(void)
@@ -3926,8 +3864,12 @@ rw_inline_hooks_enabled(void)
 		return value == 1;
 	}
 	struct stat st;
-	value = (stat("/private/var/idroid/sapd/inline_hooks.txt", &st) == 0 &&
-	         S_ISREG(st.st_mode)) ? 1 : 0;
+	bool forced_on = stat("/private/var/idroid/sapd/inline_hooks.txt", &st) == 0 &&
+	    S_ISREG(st.st_mode);
+	bool forced_off = !forced_on &&
+	    stat("/private/var/idroid/sapd/inline_hooks_off.txt", &st) == 0 &&
+	    S_ISREG(st.st_mode);
+	value = forced_off ? 0 : 1;
 	__atomic_store_n(&cached, value, __ATOMIC_RELEASE);
 	return value == 1;
 }
@@ -3955,6 +3897,48 @@ rw_resolve_mshook(void)
 	rw_mshook_fn_t res = __atomic_load_n(&g_mshook_fn, __ATOMIC_ACQUIRE);
 	pthread_mutex_unlock(&g_mshook_mu);
 	return res;
+}
+
+/*
+ * Turn a C symbol into the address MSHookFunction may patch, or NULL when it is
+ * not safe to hook.  A straight entry (four instructions with no B/BR/RET) is used
+ * as it is; a thin thunk -- `b <target>` or `mov x1, #0; b <target>` -- is followed
+ * once and the target checked instead (on arm64e the followed address is signed
+ * again here).  Anything else is skipped with a log line: that is the shape 2498
+ * crashed on (short stub -> hook/trampoline loop -> signal 11 in akd, accountsd,
+ * amsaccountsd, amsengagementd, appstored, itunesstored).
+ * name is only used for the log; NULL keeps it quiet.
+ */
+static void *
+rw_mshook_safe_ptr(void *fn, const char *name)
+{
+	if (fn == NULL) {
+		return NULL;
+	}
+	uint64_t raw_pc = (uint64_t)(uintptr_t)ptrauth_strip(fn, ptrauth_key_function_pointer);
+	const uint32_t *insns = (const uint32_t *)(uintptr_t)raw_pc;
+	uint64_t target_pc = 0ULL;
+	bool followed = false;
+	if (!rw_arm64_pick_hook_pc(raw_pc, insns, 4u, &target_pc, &followed)) {
+		if (name != NULL) {
+			rw_log("redwood_store[%s]: skipping inline hook %s: entry is a short/branchy arm64e stub\n",
+			    g_proc, name);
+		}
+		return NULL;
+	}
+	if (!followed) {
+		return fn;
+	}
+	const uint32_t *tinsns = (const uint32_t *)(uintptr_t)target_pc;
+	if (!rw_arm64_safe_for_mshook(tinsns, 4u)) {
+		if (name != NULL) {
+			rw_log("redwood_store[%s]: skipping inline hook %s: thunk target is not hook-safe\n",
+			    g_proc, name);
+		}
+		return NULL;
+	}
+	return ptrauth_sign_unauthenticated((void *)(uintptr_t)target_pc,
+	    ptrauth_key_function_pointer, 0);
 }
 
 static bool
@@ -4878,14 +4862,21 @@ install_fp_ipc_hooks(void)
 		return;
 	}
 	int cnt = 0;
-	void *sym_bs1 = dlsym(RTLD_DEFAULT, "bootstrap_look_up");
-	void *sym_bs2 = dlsym(RTLD_DEFAULT, "bootstrap_look_up2");
-	void *sym_xpc = dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
+	void *raw_bs1 = dlsym(RTLD_DEFAULT, "bootstrap_look_up");
+	void *raw_bs2 = dlsym(RTLD_DEFAULT, "bootstrap_look_up2");
+	void *raw_xpc = dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
+	void *sym_bs1 = rw_mshook_safe_ptr(raw_bs1, "bootstrap_look_up");
+	void *sym_bs2 = (raw_bs2 != NULL && raw_bs2 != raw_bs1)
+	    ? rw_mshook_safe_ptr(raw_bs2, "bootstrap_look_up2") : NULL;
+	void *sym_xpc = rw_mshook_safe_ptr(raw_xpc, "xpc_connection_create_mach_service");
 	if (sym_bs1 != NULL) {
 		mshook(sym_bs1, (void *)hook_fp_bootstrap_look_up, (void **)&orig_fp_bootstrap_look_up);
 		cnt++;
 	}
-	if (sym_bs2 != NULL && sym_bs2 != sym_bs1) {
+	if (sym_bs2 != NULL &&
+	    (sym_bs1 == NULL ||
+	     (uint64_t)(uintptr_t)ptrauth_strip(sym_bs2, ptrauth_key_function_pointer) !=
+	         (uint64_t)(uintptr_t)ptrauth_strip(sym_bs1, ptrauth_key_function_pointer))) {
 		mshook(sym_bs2, (void *)hook_fp_bootstrap_look_up2, (void **)&orig_fp_bootstrap_look_up2);
 		cnt++;
 	}
@@ -6331,13 +6322,26 @@ install_akd_kc_hooks(void)
 		rw_log("redwood_store[%s]: libsubstrate not present, skipping inline SecItem hook\n", g_proc);
 		return;
 	}
-	mshook((void *)SecItemAdd, (void *)hook_SecItemAdd, (void **)&orig_SecItemAdd);
-	mshook((void *)SecItemUpdate, (void *)hook_SecItemUpdate, (void **)&orig_SecItemUpdate);
+	void *add = rw_mshook_safe_ptr((void *)SecItemAdd, "SecItemAdd");
+	void *upd = rw_mshook_safe_ptr((void *)SecItemUpdate, "SecItemUpdate");
+	int hooked = 0;
+	if (add != NULL) {
+		mshook(add, (void *)hook_SecItemAdd, (void **)&orig_SecItemAdd);
+		hooked++;
+	}
+	if (upd != NULL &&
+	    (add == NULL ||
+	     (uint64_t)(uintptr_t)ptrauth_strip(upd, ptrauth_key_function_pointer) !=
+	         (uint64_t)(uintptr_t)ptrauth_strip(add, ptrauth_key_function_pointer))) {
+		mshook(upd, (void *)hook_SecItemUpdate, (void **)&orig_SecItemUpdate);
+		hooked++;
+	}
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	pthread_mutex_unlock(&g_kc_hook_mu);
-	rw_record_boot_hooks(RW_GRP_KC, 2);
-	if (g_store_verbose) {
-		rw_log("redwood_store[%s]: installed SecItemAdd/SecItemUpdate protection-class mapping\n", g_proc);
+	rw_record_boot_hooks(RW_GRP_KC, hooked);
+	if (g_store_verbose || hooked < 2) {
+		rw_log("redwood_store[%s]: installed SecItemAdd/SecItemUpdate protection-class mapping (%d/2)\n",
+		    g_proc, hooked);
 	}
 }
 
@@ -6494,25 +6498,7 @@ hook_MGGetSInt64Answer(CFStringRef key, SInt64 defaultVal)
 static void *
 rw_mg_safe_hook_ptr(void *fn)
 {
-	if (fn == NULL) {
-		return NULL;
-	}
-	uint64_t raw_pc = (uint64_t)(uintptr_t)ptrauth_strip(fn, ptrauth_key_function_pointer);
-	const uint32_t *insns = (const uint32_t *)(uintptr_t)raw_pc;
-	uint64_t target_pc = 0ULL;
-	bool followed = false;
-	if (!rw_mg_pick_hook_pc(raw_pc, insns, 4u, &target_pc, &followed)) {
-		return NULL;
-	}
-	if (followed) {
-		const uint32_t *tinsns = (const uint32_t *)(uintptr_t)target_pc;
-		if (!rw_arm64_safe_for_mshook(tinsns, 4u)) {
-			return NULL;
-		}
-		return ptrauth_sign_unauthenticated((void *)(uintptr_t)target_pc,
-		    ptrauth_key_function_pointer, 0);
-	}
-	return fn;
+	return rw_mshook_safe_ptr(fn, NULL);
 }
 
 static CFDictionaryRef (*orig_MICheckCapabilitiesMatch)(CFTypeRef, CFDictionaryRef);
