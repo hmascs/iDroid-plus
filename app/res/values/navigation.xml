@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <string name="nav_assist">AssistiveTouch</string>
     <string name="nav_restart">Hold to restart iOS</string>
     <string name="nav_unavailable">Shortcut unavailable</string>
     <string name="nav_control_hint">Tap for Control Center, hold for Notification Center</string>
