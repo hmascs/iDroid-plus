@@ -271,7 +271,6 @@ final class LogShare {
             "private/var/tmp/idroid-appstore.log",
             "private/var/tmp/idroid-account.log",
             "private/var/tmp/akd_gsa_diag.log",
-
             "private/var/tmp/idroid-nac-request.json",
             "private/var/tmp/idroid-nac-signature.json",
         };
@@ -279,9 +278,13 @@ final class LogShare {
         for (String[] group : new String[][] {paths, GUEST_LOGS}) for (String path : group) {
             File f = new File(root, path);
             s.append("- ").append(path).append(": ");
-            if (!java.nio.file.Files.isRegularFile(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                    || !f.getAbsoluteFile().equals(f.getCanonicalFile())) s.append("missing\n");
-            else s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
+            try {
+                if (!java.nio.file.Files.isRegularFile(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        || !f.getAbsoluteFile().equals(f.getCanonicalFile())) s.append("missing\n");
+                else s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
+            } catch (IOException | SecurityException e) {
+                s.append("unavailable\n");
+            }
         }
         text(out, "guest-store-path.txt", s.toString());
     }

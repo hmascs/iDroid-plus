@@ -8984,21 +8984,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             if (inband_out < 21) { out.ret = kIOReturnBadArgument; return true; }
             inband_out = 21;
             obytes.assign(21, 0);
-            if (identity::mac()) {
-              if (getrandom(obytes.data(), 16, 0) != 16) { out.ret = kIOReturnNoResources; return true; }
-              uint8_t seed[acm::kSeedSize];
-              if (getrandom(seed, sizeof seed, 0) != sizeof seed) { out.ret = kIOReturnNoResources; return true; }
-              MacCredentials& mac = mac_credentials();
-              std::lock_guard<std::mutex> hold(mac.lock);
-              mac.contexts.add(obytes.data(), seed);
-            } else {
-              shm::Hold hold(g_acm->lock);
-              if (!aks::default_random(obytes.data(), 16) ||
-                  !g_acm->contexts.create(obytes.data(), proc::self_pid())) {
-                out.ret = kIOReturnNoResources;
-                return true;
-              }
-            }
+            if (getrandom(obytes.data(), 16, 0) != 16) { out.ret = kIOReturnNoResources; return true; }
+            uint8_t seed[acm::kSeedSize];
+            if (getrandom(seed, sizeof seed, 0) != sizeof seed) { out.ret = kIOReturnNoResources; return true; }
+            MacCredentials& mac = mac_credentials();
+            std::lock_guard<std::mutex> hold(mac.lock);
+            mac.contexts.add(obytes.data(), seed);
           } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
             // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
             // library's own code says which reply it reads). No passcode is set, so no
@@ -9019,25 +9010,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             //   0x0b ContextVerifyAclConstraint and 0x20 ...ForOperation -> verdict (u32)
             //   and serialized requirement (acm.h).
             switch (static_cast<uint8_t>(inband[4])) {
-              case 0x02: {
-                if (!identity::mac()) {
-                  shm::Hold hold(g_acm->lock);
-                  g_acm->contexts.remove(inband.data(), inband.size(), proc::self_pid());
-                }
-                inband_out = 0;
-                break;
-              }
-              case 0x13: {
-                if (!identity::mac()) {
-                  shm::Hold hold(g_acm->lock);
-                  if (!g_acm->contexts.export_id(inband.data(), inband.size(), proc::self_pid())) {
-                    out.ret = kIOReturnNotFound;
-                    return true;
-                  }
-                }
-                inband_out = 0;
-                break;
-              }
+              case 0x02: case 0x13:
               case 0x05: case 0x06: case 0x09:
                 inband_out = 0;
                 break;
@@ -9063,45 +9036,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 }
                 break;
               }
-              case 0x28: case 0x29: {
-                const bool write = inband[4] == 0x28;
-                if (identity::mac()) {
-                  if (write) { out.ret = kIOReturnUnsupported; return true; }
-                  if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
-                  inband_out = 4;
-                  obytes.assign(4, 0);
-                  break;
-                }
-                acm::DataReply result;
-                {
-                  shm::Hold hold(g_acm->lock);
-                  const int32_t pid = proc::self_pid();
-                  result = write ? g_acm->contexts.set_empty(inband.data(), inband.size(), pid)
-                                 : g_acm->contexts.read(inband.data(), inband.size(), obytes.data(),
-                                                        inband_out, aks::default_random, pid);
-                }
-                switch (result) {
-                  case acm::DataReply::kInvalid: out.ret = kIOReturnBadArgument; return true;
-                  case acm::DataReply::kMissing: out.ret = kIOReturnNotFound; return true;
-                  case acm::DataReply::kNoSpace: out.ret = kIOReturnNoSpace; return true;
-                  case acm::DataReply::kRandomError: out.ret = kIOReturnNoResources; return true;
-                  case acm::DataReply::kOk:
-                    if (write) {
-                      inband_out = 0;
-                      break;
-                    }
-                    method_reply(obytes.data(), inband_out, oscal);
-                    aks::crypto::secure_zero(obytes.data(), inband_out);
-                    return true;
-                  case acm::DataReply::kOther:
-                    if (write) { out.ret = kIOReturnUnsupported; return true; }
-                    if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
-                    inband_out = 4;
-                    obytes.assign(4, 0);
-                    break;
-                }
+              case 0x28: out.ret = kIOReturnUnsupported; return true;
+              case 0x29:
+                if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
+                inband_out = 4;
+                obytes.assign(4, 0);
                 break;
-              }
               case 0x19:
                 if (acm::absent_env_variable(inband.data(), inband.size())) {
                   out.ret = kIOReturnNotFound;
@@ -9189,6 +9129,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
               out.ret = kIOReturnNoMemory;
               return true;
             }
+            // The guest uses the same opaque identifier for the software SEP
+            // and PreBoard's per-process context data. Neither authenticates the caller.
+            bool registered;
+            {
+              shm::Hold hold(g_acm->lock);
+              registered = g_acm->contexts.create(scrd_out.data(), proc::self_pid());
+            }
+            if (!registered) {
+              std::vector<uint8_t> ignored;
+              sep_transact(sep::kEndpointScrd, sep::kScrdDelete, scrd_out.data(), scrd_out.size(), ignored);
+              out.ret = kIOReturnNoResources;
+              return true;
+            }
             memcpy(obytes.data(), scrd_out.data(), sep::kCredentialIdSize);  // 标识来自 SEP
           } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
             // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
@@ -9232,6 +9185,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                   sep_transact(sep::kEndpointScrd, sep::kScrdDelete,
                                reinterpret_cast<const uint8_t*>(inband.data() + 8),
                                sep::kCredentialIdSize, scrd_out);
+                }
+                {
+                  shm::Hold hold(g_acm->lock);
+                  g_acm->contexts.remove(inband.data(), inband.size(), proc::self_pid());
                 }
                 inband_out = 0;
                 break;
@@ -9293,23 +9250,6 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 inband_out = 0;
                 break;
               }
-              case 0x12: {
-                // ContextCreateWithExternalForm（旧版）：valid=1(u32) + flags(u8) → 5 字节。
-                if (inband.size() < 24) { out.ret = kIOReturnBadArgument; return true; }
-                bool ok = false;
-                {
-                  std::vector<uint8_t> scrd_out;
-                  ok = sep_transact(sep::kEndpointScrd, sep::kScrdExists,
-                                    reinterpret_cast<const uint8_t*>(inband.data() + 8),
-                                    sep::kCredentialIdSize, scrd_out) == sep::kOk;
-                }
-                if (!ok) { out.ret = kIOReturnNotFound; return true; }
-                if (inband_out < 5) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = 5;
-                obytes.assign(5, 0);
-                obytes[0] = 1;
-                break;
-              }
               case 0x13: {
                 // ContextActivate(handle)：上下文存在则成功。
                 if (inband.size() >= 24) {
@@ -9322,26 +9262,33 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                   }
                   if (!ok) { out.ret = kIOReturnNotFound; return true; }
                 }
+                {
+                  shm::Hold hold(g_acm->lock);
+                  g_acm->contexts.export_id(inband.data(), inband.size(), proc::self_pid());
+                }
                 inband_out = 0;
                 break;
               }
-              case 0x25: {
-                // ContextCreateWithExternalForm：valid=1(u32) + flags + info=1(u32) → 9 字节。
-                if (inband.size() < 24) { out.ret = kIOReturnBadArgument; return true; }
-                bool ok = false;
-                {
-                  std::vector<uint8_t> scrd_out;
-                  ok = sep_transact(sep::kEndpointScrd, sep::kScrdExists,
-                                    reinterpret_cast<const uint8_t*>(inband.data() + 8),
-                                    sep::kCredentialIdSize, scrd_out) == sep::kOk;
+              case 0x12: case 0x25: {
+                bool non_zero;
+                if (!acm::external_form_request(inband.data(), inband.size(), non_zero)) {
+                  out.ret = kIOReturnBadArgument;
+                  return true;
                 }
-                if (!ok) { out.ret = kIOReturnNotFound; return true; }
-                if (inband_out < 9) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = 9;
-                obytes.assign(9, 0);
-                const uint32_t valid = 1;
-                memcpy(obytes.data(), &valid, 4);
-                obytes[5] = 1;
+                const uint32_t need = inband[4] == 0x25 ? 9 : 5;
+                if (inband_out < need) { out.ret = kIOReturnNoSpace; return true; }
+                inband_out = need;
+                obytes.assign(need, 0);
+                if (!non_zero) break;
+                std::vector<uint8_t> reply;
+                if (sep_transact(sep::kEndpointScrd, sep::kScrdExists,
+                                 reinterpret_cast<const uint8_t*>(inband.data() + 8),
+                                 sep::kCredentialIdSize, reply) != sep::kOk) {
+                  out.ret = kIOReturnNotFound;
+                  return true;
+                }
+                obytes[0] = 1;
+                if (need == 9) obytes[5] = 1;
                 break;
               }
               case 0x28: {
@@ -9353,6 +9300,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 if (len > sep::kCredentialMaxBytes || inband.size() < 32 + len) {
                   out.ret = kIOReturnBadArgument;
                   return true;
+                }
+                if ((type == 5 || type == 7) && !len && inband.size() != 32) {
+                  shm::Hold hold(g_acm->lock);
+                  auto result = g_acm->contexts.set_empty(inband.data(), inband.size(), proc::self_pid());
+                  if (result == acm::DataReply::kMissing) { out.ret = kIOReturnNotFound; return true; }
+                  if (result != acm::DataReply::kOk) { out.ret = kIOReturnBadArgument; return true; }
                 }
                 std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + len);
                 memcpy(req.data(), inband.data() + 8, sep::kCredentialIdSize);
@@ -9449,6 +9402,22 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                   if (inband.size() >= 28) memcpy(&raw_type, inband.data() + 24, 4);
                   type = raw_type & 0xffffu;  // 低 16 位 dataType，高 16 位属性号
                   if (inband.size() >= 29) size_only = inband[28] != 0;
+                  if (raw_type == 13) {
+                    acm::DataReply result;
+                    {
+                      shm::Hold hold(g_acm->lock);
+                      result = g_acm->contexts.read(inband.data(), inband.size(), obytes.data(),
+                                                    inband_out, aks::default_random, proc::self_pid());
+                    }
+                    if (result == acm::DataReply::kOk) {
+                      method_reply(obytes.data(), inband_out, oscal);
+                      aks::crypto::secure_zero(obytes.data(), inband_out);
+                    } else if (result == acm::DataReply::kMissing) out.ret = kIOReturnNotFound;
+                    else if (result == acm::DataReply::kNoSpace) out.ret = kIOReturnNoSpace;
+                    else if (result == acm::DataReply::kRandomError) out.ret = kIOReturnNoResources;
+                    else out.ret = kIOReturnBadArgument;
+                    return true;
+                  }
                   if ((raw_type >> 16) != 0) {
                     // 属性查询保持 fail-closed：返回 0 长度。
                     found = false;

@@ -2251,6 +2251,10 @@ static void test_package_service(const char* root) {
       expect("guest memory for a large structure", -1, 0);
     }
 
+    // Later fault tests need the same guest-address hints.
+    if (in) munmap(in, big);
+    if (out) munmap(out, big);
+
     expect("the daemon's own error", call_method(conn, 2, {}, nullptr, 0, 0).ret, kPackageError);
     expect("an asynchronous method is not passed on",
            call_method(conn, 1, {}, nullptr, 0, 0, 0, 0, 0, true).ret, kUnsupported);
@@ -2801,11 +2805,18 @@ static void test_credential_manager() {
 
     std::string nz_req = zero_req;
     nz_req[12] = 0x5a;
+    expect("ACM rejects an unknown nonzero id", acm_call(conn, nz_req, 32, reply, logged),
+           static_cast<int32_t>(0xe00002f0));
+    expect("ACM create for external form", acm_call(conn, command(0x24), 21, reply, logged), 0);
+    const std::string id = inbandFrom(reply).substr(0, 16);
+    expect("ACM export for external form", acm_call(conn, command(0x13) + id, 0, reply, logged), 0);
+    nz_req = command(op) + id;
     expect("ACM external form non-zero id succeeds",
            acm_call(conn, nz_req, 32, reply, logged), 0);
     body = inbandFrom(reply);
     expect("ACM external form non-zero id returns valid=1",
            body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
+    expect("ACM remove external context", acm_call(conn, command(0x02) + id, 0, reply, logged), 0);
   }
 
   // ACL constraint verification (0x0b and 0x20).
