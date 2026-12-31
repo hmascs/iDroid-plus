@@ -467,12 +467,33 @@ void make_dynamic_region(const char* guest_dir) {
   register_file(g_cache.dev, g_cache.ino, cache_guest_path());
 }
 
+// The two phone releases have different QuartzCore and audio layouts.
+// Compare the actual cache UUID, including when the root predates identity.
+enum class IOSCache { other, phone272, phone273, pad272 };
+
+IOSCache ios_cache() {
+  static constexpr uint8_t kPhone272[] = {
+      0x20, 0x31, 0xcc, 0x2c, 0xa3, 0x38, 0x37, 0x4f, 0xac, 0x86, 0xd0, 0x4d, 0x7e, 0x4b, 0x2b, 0x5c};
+  static constexpr uint8_t kPhone273[] = {
+      0x00, 0xbb, 0x62, 0x47, 0x29, 0x36, 0x3b, 0x1c, 0xa0, 0xfa, 0xbf, 0x66, 0x03, 0x31, 0x6e, 0xe8};
+  static constexpr uint8_t kPad272[] = {
+      0xa9, 0xb5, 0xc4, 0x9d, 0xec, 0x3a, 0x39, 0x07, 0x9f, 0x12, 0x6f, 0xb7, 0x34, 0xda, 0x05, 0xa1};
+  if (memcmp(g_cache.uuid, kPhone272, sizeof kPhone272) == 0) return IOSCache::phone272;
+  if (memcmp(g_cache.uuid, kPhone273, sizeof kPhone273) == 0) return IOSCache::phone273;
+  if (memcmp(g_cache.uuid, kPad272, sizeof kPad272) == 0) return IOSCache::pad272;
+  return IOSCache::other;
+}
+
 // Where there is a GPU, the window server composites with Metal as it does on a phone:
 // the two functions of QuartzCore that fwprep turned to the CPU renderer in the cache's
 // file (codePatches in tools/fwprep/cache.go) get their first instructions back, in this
 // process's copy of the pages. A word that is neither the patch's nor the original's is
 // another cache: left alone.
 void restore_metal_compositor() {
+  // 24C101 ships its software compositor in idroid-cpu only. Its Metal
+  // entry points on disk need no restoration, even after a CPU boot.
+  const IOSCache cache = ios_cache();
+  if (cache != IOSCache::phone272 && cache != IOSCache::pad272) return;
   struct Word { uint64_t addr; uint32_t patched, original; };
   static const Word kWords[] = {
       {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
@@ -575,39 +596,46 @@ void set_counter_rate() {
   constexpr double kPhoneRate = 24000000.0;
   const double rate = static_cast<double>(commpage::frequency());
   if (rate == kPhoneRate) return;
-  static const uint64_t kSecondsPerTick[] = {
-      0x19F1C62F0,  // AudioToolboxCore
-      0x1B2551B70,  // AudioToolbox (the haptic server and its synthesizer)
-      0x1C1260F88,  // AVFAudio
-      0x206EEF170,  // libAudioDSP
-      0x20DB734B0,  // PHASE
-      0x2265294A8,  // libEmbeddedSystemAUs
-      0x22BEA84B8,  // CoreAudio
-      0x22C2318F8,  // VoiceProcessor
-      0x22C306EC0,  // CoreHaptics
-      0x24BC61C90,  // CoreMIDI
-      0x2833A3D10,  // GameControllerServer
-      0x2C69B7320,  // libAudioDSPCore
+  const IOSCache cache = ios_cache();
+  if (cache != IOSCache::phone272 && cache != IOSCache::phone273) return;
+  // Paired literals in the corresponding audio images in 24B156 and 24C101.
+  struct ClockSite { uint64_t phone272, phone273; };
+  auto address = [cache](ClockSite s) {
+    return cache == IOSCache::phone273 ? s.phone273 : s.phone272;
   };
-  static const uint64_t kTicksPerSecond[] = {
-      0x19F1C5EF0,  // AudioToolboxCore
-      0x1B2551A20,  // AudioToolbox
-      0x1C1260F90,  // AVFAudio
-      0x206EEFDD0,  // libAudioDSP
-      0x2070822E8,  // AudioDSPGraph
-      0x20DB73500,  // PHASE
-      0x226528FE8,  // libEmbeddedSystemAUs
-      0x22BEA82F8,  // CoreAudio
-      0x22C231B98,  // VoiceProcessor
-      0x2C0DB7CD8,  // caulk
+  static constexpr ClockSite kSecondsPerTick[] = {
+      {0x19F1C62F0, 0x19F576ED8},  // AudioToolboxCore
+      {0x1B2551B70, 0x1B2D560D0},  // AudioToolbox (the haptic server and its synthesizer)
+      {0x1C1260F88, 0x1C20A0028},  // AVFAudio
+      {0x206EEF170, 0x2091AE780},  // libAudioDSP
+      {0x20DB734B0, 0x20F8A64B0},  // PHASE
+      {0x2265294A8, 0x229CB49E8},  // libEmbeddedSystemAUs
+      {0x22BEA84B8, 0x22F5849A8},  // CoreAudio
+      {0x22C2318F8, 0x22F90D8E8},  // VoiceProcessor
+      {0x22C306EC0, 0x22F9E2EC0},  // CoreHaptics
+      {0x24BC61C90, 0x250D37A20},  // CoreMIDI
+      {0x2833A3D10, 0x287A59D10},  // GameControllerServer
+      {0x2C69B7320, 0x2CD65E320},  // libAudioDSPCore
+  };
+  static constexpr ClockSite kTicksPerSecond[] = {
+      {0x19F1C5EF0, 0x19F576AD8},  // AudioToolboxCore
+      {0x1B2551A20, 0x1B2D55F80},  // AudioToolbox
+      {0x1C1260F90, 0x1C20A0030},  // AVFAudio
+      {0x206EEFDD0, 0x2091AF3F0},  // libAudioDSP
+      {0x2070822E8, 0x207FB72E8},  // AudioDSPGraph
+      {0x20DB73500, 0x20F8A6500},  // PHASE
+      {0x226528FE8, 0x229CB4528},  // libEmbeddedSystemAUs
+      {0x22BEA82F8, 0x22F5847E8},  // CoreAudio
+      {0x22C231B98, 0x22F90DB88},  // VoiceProcessor
+      {0x2C0DB7CD8, 0x2C755DCD8},  // caulk
   };
   auto holds = [](uint64_t addr, double v) {
     return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
            memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
   };
   bool known = true;
-  for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
-  for (uint64_t a : kTicksPerSecond) known = known && holds(a, kPhoneRate);
+  for (ClockSite a : kSecondsPerTick) known = known && holds(address(a), 1 / kPhoneRate);
+  for (ClockSite a : kTicksPerSecond) known = known && holds(address(a), kPhoneRate);
   if (!known) {
     logf("ikernel: the cache's audio libraries are not the ones known: their clock stays at 24 MHz");
     return;
@@ -616,8 +644,8 @@ void set_counter_rate() {
     if (!vm::write_code(addr, &v, sizeof v))
       fatal("cache constant at %#llx: %s", (unsigned long long)addr, strerror(errno));
   };
-  for (uint64_t a : kSecondsPerTick) put(a, 1 / rate);
-  for (uint64_t a : kTicksPerSecond) put(a, rate);
+  for (ClockSite a : kSecondsPerTick) put(address(a), 1 / rate);
+  for (ClockSite a : kTicksPerSecond) put(address(a), rate);
 }
 
 constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80

@@ -20,16 +20,18 @@ import (
 // The IPSW and the members of it the app downloads, with their sizes unpacked: as in
 // FirmwareDownload.java, which changes with them (it has the device tree's packed size).
 const (
-	phoneVersion   = "27.3.1"
-	phoneBuild     = "24C101"
-	ipswSize       = 11565832408
-	systemImage    = "141-80802-107.dmg.aea"
-	systemSize     = 8455716864
-	cryptexImage   = "141-81792-113.dmg.aea"
-	cryptexSize    = 2483027968
-	deviceTree     = "DeviceTree.d27ap.im4p"
-	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
-	deviceTreeSize = 51568
+	phone272Version = "27.2.1"
+	phone272Build   = "24B156"
+	phoneVersion    = "27.3.1"
+	phoneBuild      = "24C101"
+	ipswSize        = 11565832408
+	systemImage     = "141-80802-107.dmg.aea"
+	systemSize      = 8455716864
+	cryptexImage    = "141-81792-113.dmg.aea"
+	cryptexSize     = 2483027968
+	deviceTree      = "DeviceTree.d27ap.im4p"
+	deviceTreeDir   = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
+	deviceTreeSize  = 51568
 )
 
 // The App cryptex (Cryptex1,AppOS in the IPSW's BuildManifest): Safari's settings pane and
@@ -86,6 +88,35 @@ var firmwares = map[string]firmwareSet{
 		ota:        "e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea",
 		otaSize:    4966055936,
 	},
+}
+
+// The phone model stays the same when the user selects an earlier release.
+// Resolve the entire set before opening the IPSW or touching the staging root.
+// Only a fresh installation may select the earlier build.
+type phoneRelease struct {
+	version, uuid string
+	firmware      firmwareSet
+}
+
+var phoneReleases = map[string]phoneRelease{
+	phoneBuild: {phoneVersion, phone273CacheUUID, firmwares[phoneDevice]},
+	phone272Build: {phone272Version, phoneCacheUUID, firmwareSet{
+		ipswSize: 11435790353, systemImage: "141-10327-223.dmg.aea", systemSize: 8388608000,
+		cryptexImage: "141-09773-235.dmg.aea", cryptexSize: 2415919104,
+		appCryptexImage: "141-08824-252.dmg", appCryptexSize: 16777216,
+		deviceTree: deviceTree, deviceTreeSize: deviceTreeSize,
+	}},
+}
+
+func installFirmware(device, build string, upgrade bool) (firmwareSet, error) {
+	if device == phoneDevice {
+		if r, ok := phoneReleases[build]; ok && (!upgrade || build == phoneBuild) {
+			return r.firmware, nil
+		}
+	} else if fw, ok := firmwares[device]; ok && build == "" && !upgrade {
+		return fw, nil
+	}
+	return firmwareSet{}, fmt.Errorf("unsupported firmware for %s (build %q, upgrade %t)", device, build, upgrade)
 }
 
 // members are what install reads of the firmware's IPSW, the device tree first; the
@@ -207,16 +238,20 @@ func install(args []string) error {
 	upgrade := fl.Bool("upgrade", false, "copy the installed phone data into root.new")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
+	build := fl.String("build", "", "target iPhone build (24B156 or 24C101, defaults to 24C101)")
 	fl.Parse(args)
+	if *device == phoneDevice && *build == "" {
+		*build = phoneBuild
+	}
 	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
 		usage()
 	}
 	if *upgrade && (*device != phoneDevice || filepath.Base(*root) != "root.new") {
 		return fmt.Errorf("invalid upgrade destination")
 	}
-	fw, ok := firmwares[*device]
-	if !ok {
-		return fmt.Errorf("no firmware known for %s", *device)
+	fw, err := installFirmware(*device, *build, *upgrade)
+	if err != nil {
+		return err
 	}
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
@@ -368,8 +403,11 @@ func install(args []string) error {
 		if e != nil {
 			return fmt.Errorf("iOS version: %w", e)
 		}
-		if v != phoneVersion || b != phoneBuild {
-			return fmt.Errorf("unexpected iOS version %s (%s)", v, b)
+		if v != phoneReleases[*build].version || b != *build {
+			return fmt.Errorf("unexpected iOS version %s (%s), expected %s (%s)", v, b, phoneReleases[*build].version, *build)
+		}
+		if err := checkPhoneCache(cacheDir, b); err != nil {
+			return fmt.Errorf("shared cache: %w", err)
 		}
 	}
 	if *device == visionDevice || *device == phoneDevice {

@@ -369,6 +369,158 @@ var codePatches = []codePatch{
 		words: []uint32{branch(0x1A5F10D10, 0x1A5EA3D14) | 0x80000000}},
 }
 
+// 24C101 on iPhone14,7. Select only by the main cache UUID. Addresses were
+// checked against the public and local symbols, Objective-C metadata, call
+// destinations, register use and word hashes in this model's SystemOS image.
+// Only the two CPU-only compositor changes move out of the shared file.
+// GPU processes therefore do not need original instructions from this build.
+const phone273CacheUUID = "00bb624729363b1ca0fabf6603316ee8"
+
+func phone273CodePatches() []codePatch {
+	loadRef := func(pc, target uint64, base, reg uint32) (uint32, uint32) {
+		page, _ := adrpAdd(pc, base, target)
+		return page, 0xF9400000 | uint32((target&4095)/8)<<10 | base<<5 | reg
+	}
+	nuPage, nuClass := loadRef(0x1C0B14120, 0x1E16A2098, 8, 0)
+	keyPage, displayKey := loadRef(0x22A90DF8C, 0x26811D3A0, 11, 12)
+	_, originKey := loadRef(0x22A90DF8C, 0x26811D420, 11, 13)
+	queryPage, queryClass := loadRef(0x1C6F09A0C, 0x1E181A930, 8, 0)
+	loadPNG := func(pc uint64) []uint32 {
+		page, off := adrpAdd(pc, 8, 0x1E0BB8990)
+		return []uint32{page, off}
+	}
+	return []codePatch{
+		// QuartzCore software compositor. Leave both Metal entry points intact on disk.
+		{addr: 0x18433CDC4, cpuSubcache: ".01", sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+			words: []uint32{branch(0x18433CDC4, 0x1846AE5C4)}},
+		// QuartzCore display retry budget.
+		{addr: 0x184411A18, sum: "8b3b581f56412ca9ec38b6012a149fedef4e60d9e607670a29d4c888a4babdca",
+			words: []uint32{0x8B000E75}},
+		{addr: 0x1846FA02C, cpuSubcache: ".01", sum: "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4",
+			words: []uint32{0xD2800000, 0xD65F03C0}},
+		// PencilKit without a Metal device.
+		{addr: 0x1CC538FDC, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+			words: []uint32{cbz64(0x1CC538FDC, 1, 0x1CC571B94)}},
+		// QuartzCore surface tracking.
+		{addr: 0x18438ABD0, sum: "072d8bf104fb7a973824ad98a1297d36b92f4776f6044efeddc81dfea68dd40d",
+			words: []uint32{0xAA1503E0, 0xAA1403E1, branch(0x18438ABD8, 0x18443111C) | 0x80000000, branch(0x18438ABDC, 0x18438AC08)}},
+		// NeutrinoCore software renderer. The class superref and both call stubs moved.
+		{addr: 0x1C0B14120, sum: "75e60decce9b02cf5477f36eab08c8eeb6a93272ed691de0503035b5bf2801d7",
+			words: []uint32{nuPage, nuClass, branch(0x1C0B14128, 0x1C814F1C0) | 0x80000000, 0xAA1303E2, branch(0x1C0B14130, 0x1C801CCB0) | 0x80000000, branch(0x1C0B14134, 0x1C0B140FC)}},
+		// CoreImage software fallback.
+		{addr: 0x1A5DD7D6C, sum: "4c0d54625dce1aea8415f5130841cfedf77f40b634e83484e881b3f891b9c434",
+			words: []uint32{branch(0x1A5DD7D6C, 0x1A808C1E0) | 0x80000000}},
+		{addr: 0x1A5DD7BC4, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
+			words: []uint32{0xD503201F}},
+		// QuartzCore display gamut.
+		{addr: 0x18441526C, sum: "8714623e3f17da9f3d6fa1091a8f07e2f3e8afef6ea551aee478ea6ac0fe2ecb",
+			words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
+		// WebCore standard contents on a software compositor.
+		{addr: 0x1A0678BDC, cpuSubcache: ".09", sum: "3d086ff82ea1aca123d2ffba7a39a3b1fc80e502cc87552cc678999a2c44e7ec",
+			words: []uint32{0x52800020}},
+		// QuartzCore CPU layer and backing store formats.
+		{addr: 0x1843F61DC, cpuSubcache: ".01", sum: "2c8870d72f1e0a0cf3d194f6fa218f26f0f9a0ae77a8a335efc7aa752e52c153",
+			words: []uint32{0x52800005}},
+		{addr: 0x1843F61F8, cpuSubcache: ".01", sum: "147a04645f5a40bf4d5a84eebf022aa160ae1c5b325c7a1ef69493c6a130983a",
+			words: []uint32{0x52800005}},
+		{addr: 0x1846FC5BC, cpuSubcache: ".01", sum: "13aceca952f6f4e04032aff97fae374cadec753577c92bdbefabfd9faf545c24",
+			words: []uint32{0x52800014}},
+		{addr: 0x1846FC5D8, cpuSubcache: ".01", sum: "5a7693a0a597a8865b91806a3d6315e532018f70d18673d358bd13284013856f",
+			words: []uint32{0x52800014}},
+		{addr: 0x1843F6A14, cpuSubcache: ".01", sum: "9aced62970cf0b22c407ffc3d7d3d7cae3dc9a7f33e212cb786b86f782c2fc29",
+			words: []uint32{0x52800028, 0x52800029}},
+		{addr: 0x1843F6B00, cpuSubcache: ".01", sum: "48b2df7daa105fb300e957e3fc7ad60dd28e690cc64f62c7eac85f95f36a4ab5",
+			words: []uint32{0x52800029}},
+		{addr: 0x1843F6B14, cpuSubcache: ".01", sum: "c310696d87da492876d669b9837d4c6e29cdea31cd83fae21050e7500549db2c",
+			words: []uint32{0x52800028, 0x52800069}},
+		// QuartzCore CPU image uploads.
+		{addr: 0x1843F14C8, cpuSubcache: ".01", sum: "df7b8a9d1e3939df8e4d3d042a6c0b55b2066f213c11dff5a87192d24b538a10",
+			words: []uint32{0xD293E5E8, 0xF2AFFFA8}},
+		{addr: 0x1844A80FC, cpuSubcache: ".01", sum: "9c0bf977d029fcc97581d7f19e0fcce16ec55d24d4bb4905dacc55224adcb7cd",
+			words: []uint32{0x1A88C120}},
+		{addr: 0x1844430DC, cpuSubcache: ".01", sum: "c77d194655edf3b9173ac47e74a520696b69bb54a0dc9f54d435d1a3eefa5983",
+			words: []uint32{0x14000014}},
+		// PosterBoard CPU snapshot. This build already checks for a missing contentsURL.
+		{addr: 0x21F7971A0, cpuSubcache: ".34", sum: "8883fbed31b71ad8aa91da985b7f07089b2f5c572e0268f4e7a44347f9820dc3",
+			words: posterSnapshotAt(poster273)},
+		// FrontBoard snapshots in standard gamut.
+		{addr: 0x1A8D589FC, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+			words: []uint32{0x52800002}},
+		// PosterUI snapshots in PNG.
+		{addr: 0x1B48A8718, cpuSubcache: ".13", sum: "b865a869145b38bce273490037e4eccc06f62811df827899fccdcd55ea4fe5be",
+			words: []uint32{branch(0x1B48A8718, 0x1B4904548)}},
+		// PosterBoardServices and PhotosFormats use UTTypePNG.
+		{addr: 0x1C74D4620, cpuSubcache: ".17", always: true, sum: "be069f3183bbf4d665da31c84a473ed11642d1b8e00df7c355d520f0f4a89ec0",
+			words: loadPNG(0x1C74D4620)},
+		{addr: 0x1B4A0F5DC, cpuSubcache: ".13", always: true, sum: "f061b6b4e0276d4c61502824fad9f9ef46f755d531d0260f4c0a50c195e80914",
+			words: loadPNG(0x1B4A0F5DC)},
+		// PhotosFormats JPEG codec number, on the same page as the HEVC number.
+		{addr: 0x1B49DAA10, cpuSubcache: ".13", always: true, sum: "97b0163244843764a3fe28db53322a6c6ff7d76b53364da9c25910a8a556f7cb",
+			words: []uint32{0x91000108 | (0x5C0 << 10)}},
+		{addr: 0x1B49DA830, cpuSubcache: ".13", always: true, sum: "97b0163244843764a3fe28db53322a6c6ff7d76b53364da9c25910a8a556f7cb",
+			words: []uint32{0x91000108 | (0x5C0 << 10)}},
+		// AVFCore export without temporal layers.
+		{addr: 0x196C66A10, sum: "eaced27e24bcd1d78a7a75834650c7046bfad122d9a2194fb26bdd0530611df6",
+			words: []uint32{0x52800000, 0xD65F03C0}},
+		// H264SW repeated frame numbers.
+		{addr: 0x24B156C48, cpuSubcache: ".46", always: true, sum: "9b8402508b5fcaa482a2300aacc7bbe77762bd698de8c86b7de0ea0d67b7511c",
+			words: []uint32{0x34000068}},
+		// WeatherUI without Metal. Rejoin the empty queue and non-VFX paths.
+		{addr: 0x206BEBD1C, cpuSubcache: ".28", cpuApp: true, sum: "c693e1a59039b59acf290d351674b8d49d6a2a0bd8383f90ef41b2c1e19295e6",
+			words: []uint32{branch(0x206BEBD1C, 0x206BEBD34)}},
+		{addr: 0x206BB1A00, cpuSubcache: ".28", cpuApp: true, sum: "bfd48b2d90dbd0fff1319023f28f13d5894acd3a0bf8c6a262985dae41822395",
+			words: []uint32{branch(0x206BB1A00, 0x206BB2060)}},
+		{addr: 0x206F3AE0C, cpuSubcache: ".28", cpuApp: true, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+			words: []uint32{branch(0x206F3AE0C, 0x206F3EDC8)}},
+		{addr: 0x206F3AE88, cpuSubcache: ".28", cpuApp: true, sum: "c4c9aadc4c7d5b740f83cc724e7cc5b9d4c88695a29dd5d173c41e5a2f9aa4f2",
+			words: []uint32{cbz64(0x206F3AE88, 21, 0x206F3AEC0), 0xAA1303F4, 0xD63F02A0, branch(0x206F3AE94, 0x206F3AEC0)}},
+		// ChronoServices PNG icon store.
+		{addr: 0x18C1B6FCC, sum: "149d00acb1a8ab810e3dc36ee798d2d806179a6107fb48c3524cada2f352decd",
+			words: []uint32{branch(0x18C1B6FCC, 0x18C1B7020)}},
+		{addr: 0x18C239C1C, sum: "081d2d7226185a2c2cae462a82d5197c19ab6977f7db695a0c81d46897c05a09",
+			words: []uint32{branch(0x18C239C1C, 0x18C239C58)}},
+		// SpringBoard snapshot with a missing display name. Both dictionary keys share a page.
+		{addr: 0x22A90DF84, sum: "5eef7b09c028b30de384a3e8b91216229ae998a87b9116591b8285e0f5293578",
+			words: []uint32{0xA925ABA8, 0xA928DBA9, keyPage, displayKey, originKey, 0xF940018C, 0xF94001AD, 0xA926B7AC}},
+		{addr: 0x22A90DFC4, sum: "ed3f16931e092220a640e80d7dc24593b8f6909ff3a6f4bbf5888883d0b88ba8",
+			words: []uint32{0xB5000099, branch(0x22A90DFC8, 0x2301318A0) | 0x80000000, 0xAA1F03F7, branch(0x22A90DFD0, 0x22A90E094)}},
+		// SpringBoardHome local App Library query engine.
+		{addr: 0x1C6F09A0C, sum: "94337162369c22e5ce3d7686da1c9477b152c53eb644b1eb88fc2154ce94f4ca",
+			words: []uint32{queryPage, queryClass}},
+		// IconServices clock and calendar bases.
+		{addr: 0x1C30CAED8, sum: "48818fb25cc9fcef49e6bf2d56cd4d29c63abe8ee5195cec8b30e30b8eb7bf88",
+			words: layeredIconCacheAt(icon273)},
+		// CMCapture lazy camera shaders.
+		{addr: 0x1B10FC064, sum: "0c5825e6a2d28ff5a0950f788d54e955d6352bf5541c68fdc7a337a6100639c0",
+			words: []uint32{0xD503201F}},
+		// AirPlaySupport clock on host time.
+		{addr: 0x22C8C2EC8, sum: "85a7450e5e12bf331b5d0a91471dfa4c3c23e92b2a82319a8bf87a280d03b13f",
+			words: []uint32{branch(0x22C8C2EC8, 0x230163070) | 0x80000000, branch(0x22C8C2ECC, 0x23013C270) | 0x80000000, 0xF9000A80, 0x52800000, 0xD503201F, 0xD503201F}},
+		{addr: 0x22C8C2D18, sum: "91022e14e8c56f352a3a5ba7648def667b8febcce5b0d53e3f737029dabafc4e",
+			words: []uint32{0x910103E0}},
+		{addr: 0x22C8C2D38, sum: "9d71f71e13f499c511dd2f988c5225693e44f5a94907e9ec3513759260b2c4ed",
+			words: []uint32{branch(0x22C8C2D38, 0x230163350) | 0x80000000, 0x910103E0}},
+		{addr: 0x22C8C2D5C, sum: "ee48570c3149092145fa1d06abde9b235454f40d83b94345154aaf1588d57eb6",
+			words: []uint32{branch(0x22C8C2D5C, 0x230163350) | 0x80000000}},
+		// CameraUI 4K capabilities. 4K30 is generated from the inventory below.
+		{addr: 0x1C063DFA8, sum: "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4",
+			words: []uint32{0x52800000, 0xD65F03C0}},
+		{addr: 0x1C063E200, sum: "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4",
+			words: []uint32{0x52800000, 0xD65F03C0}},
+		{addr: 0x1C063E308, sum: "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4",
+			words: []uint32{0x52800000, 0xD65F03C0}},
+		// VideoProcessing with the host HEVC encoder.
+		{addr: 0x230435F28, sum: "5a376905b758f6550042c329a2377c53b247fdc62698ea494096e2a706df4359",
+			words: []uint32{branch(0x230435F28, 0x230435FA4)}},
+		// SpringBoard sizing on nonstandard displays.
+		{addr: 0x22A1DE2CC, sum: "5558414b37d3dc29eb15aab73b8412337faf0fc38eaf8d654e7e14e0c7dc7a2a",
+			words: fullScreenAt(0x22A1DE2CC, 0x22A1DE328, 0x2300CC640, 0x23006E1C0, 0x23006E1D0)},
+		// Vision foreground masks on the CPU.
+		{addr: 0x1A633E240, sum: "c88d15ecb8a625f5ccea3962513deed1d2392fbfe09e69c03a2d215659d2a902",
+			words: []uint32{branch(0x1A633E240, 0x1A62D0EC4) | 0x80000000}},
+	}
+}
+
 // CameraUI's lens capability getters are patched from the phone's camera inventory
 // (camera-capabilities.json beside the root, written by CameraLink.capabilities): the display
 // zoom factors follow the phone's lenses, and the telephoto/triple camera patches are made
@@ -441,10 +593,91 @@ func parseCameraInventory(path string) cameraPatchParams {
 	return p
 }
 
-// is4k30Supported is -[CAMCaptureCapabilities is4k30VideoSupportedForDevice:], which opens
-// like the other three 4K getters. Those always ask NO (codePatches); this one is of the
-// generated set, because 4K30 is the one the bridge can record.
-const is4k30Supported = 0x1BF3CAA3C
+// Each build has its own verified CameraUI sites. A position in the test
+// method, a capability ivar or a selector stub need not move with its caller.
+type cameraSite struct {
+	addr uint64
+	sum  string
+}
+
+type cameraLayout struct {
+	slot, wide, teleSupported, tele, dial, dualSwitch, dualStub     cameraSite
+	video, photo, videoStub, photoStub, mode, modeStub              cameraSite
+	format, formatStub, initial, menu, front4K, frontReno           cameraSite
+	filter, shouldSwitch, fourK                                     cameraSite
+	graph, configuration, epilogue, tripleSupported, videoSupported uint64
+	videoIvar, photoIvar, wideIvar                                  uint32
+}
+
+var camera272 = cameraLayout{
+	slot:            cameraSite{0x1BF2AA4DC, "ac6119d9de96283e19e3dd61266b837bc7ec317212b47ed137b8ad415eb8e5bc"},
+	wide:            cameraSite{0x1BF1E27F8, "18d470deca55f53a9f7139b3439516c4834bce1836ef43acfa7c1374f48f1800"},
+	teleSupported:   cameraSite{0x1BF3D1DA0, "8dfbefec539824f6c3360e7d4936644b988246091769912831eaf856d2117733"},
+	tele:            cameraSite{0x1BF3D1DB0, "86bb84e2c986791517474e4c9d66405c59e7d57fb66b00433d2d7792dac9ce55"},
+	dial:            cameraSite{0x1BF2E3868, "53530b415c05ba1c6e565b20977348669ecf8c6d1c4bb525d0e7bdd337244e15"},
+	dualSwitch:      cameraSite{0x1BF3D2140, "7e2b6d40dbb32d40d6f26e2cab9dc5e81728d7fea62e99687f2e519a2224b607"},
+	dualStub:        cameraSite{0x1BF2AA4FC, "d9deeed2ca1d749491f8ab009b5c79adf4fbcd0680e43bb855d8582c3db1b821"},
+	video:           cameraSite{0x1BF3CF278, "ca3369131999d248a6ec757e433afb7cab6122bca763ea66683d38057aded9d5"},
+	photo:           cameraSite{0x1BF3CF220, "ae98fc47dd9836b3381806f89df0bd883b51bcc149afac196eac280716929093"},
+	videoStub:       cameraSite{0x1BF2AA50C, "dda5cba4443e836212765eaf0cbf28136cbfd18c7bf23c7262148e1a3e81b1ac"},
+	photoStub:       cameraSite{0x1BF2AA52C, "4cdacac02b2a2736404f99146e9ba9b3f6062550c306e09aec4e066ed4214fd0"},
+	mode:            cameraSite{0x1BF2B3830, "74f90e19ffa09b86ffbacdde480d65abc8808b40cd187b1048118ced6bc958b5"},
+	modeStub:        cameraSite{0x1BF2AA54C, "20e7df5ffce9a785492b31673fb332b45a9be5db1e05e32b1a175d52b18cf792"},
+	format:          cameraSite{0x1BF2442DC, "6a92e302bf01299aaab7c1af0f02625340bedb918587ba0cc483888a9ffaebfa"},
+	formatStub:      cameraSite{0x1BF2AA560, "0f938c600f8003295c5fbb837cc6d982404713abf2f724c19a6ff2dca362e443"},
+	initial:         cameraSite{0x1BF3CF3D4, "33d616f9f5b8cb9d6a3bf723795ce65945796486185e48b3d8481b6024a710d6"},
+	menu:            cameraSite{0x1BF326BC8, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
+	front4K:         cameraSite{0x1BF3D1AB8, "535bcc2840f4eedca036faaf10134b2a32974230d03200984e2543a2c1fff5fc"},
+	frontReno:       cameraSite{0x1BF3D2404, "5bbeb73b40b72538b21d23daaa42b863e30f486836a30caaf3cec71a33c03530"},
+	filter:          cameraSite{0x1BF2AA580, "fa6300aa1040430cd106e397954ba77086c394cb1de4bcc718240e2d6090dfc9"},
+	shouldSwitch:    cameraSite{0x1BF326D84, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
+	fourK:           cameraSite{0x1BF3CAA3C, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
+	graph:           0x1C00C9F50,
+	configuration:   0x1C00F0780,
+	epilogue:        0x1BF326E18,
+	tripleSupported: 0x1C00E2D30,
+	videoSupported:  0x1C00E2AC0,
+	videoIvar:       0x3A0,
+	photoIvar:       0x390,
+	wideIvar:        0x428,
+}
+
+var camera273 = cameraLayout{
+	slot:            cameraSite{0x1C052167C, "ac6119d9de96283e19e3dd61266b837bc7ec317212b47ed137b8ad415eb8e5bc"},
+	wide:            cameraSite{0x1C0455508, "ea52d57cc8582170d9c569bad80d4ce8f63a519ba5e8f825030b3421fe492cd9"},
+	teleSupported:   cameraSite{0x1C0645564, "5e2e80c8520b683e07bc30bff611b439beb582ab7dc27fef2d0067e792976e54"},
+	tele:            cameraSite{0x1C0645574, "2e38a11bbce81240861c19349818d1680c4cdd26c2852c5b4f0e7a259f3ea7ac"},
+	dial:            cameraSite{0x1C055ACE4, "53530b415c05ba1c6e565b20977348669ecf8c6d1c4bb525d0e7bdd337244e15"},
+	dualSwitch:      cameraSite{0x1C0645954, "f1b296abd718a059e39b14ac65a0dc420cd064ab0c7d13ff99cd6dc23174b0a1"},
+	dualStub:        cameraSite{0x1C052169C, "cf327149965adb64dc552bc419ddf5acd7745a124e75f4f58bd38f1a44fc1e60"},
+	video:           cameraSite{0x1C06428A0, "cbec09025384f3638f4768a0ae4d008f3166f379e1c6438ef450a25e28391662"},
+	photo:           cameraSite{0x1C0642848, "260f7f3a5a7a65993ab23ada28c79ddf5a7d60181d787ebbf73b66ed826fa18b"},
+	videoStub:       cameraSite{0x1C05216AC, "db78190131b14c0989ef7770c8a1951931132799a6a347e1cffb4394032d6303"},
+	photoStub:       cameraSite{0x1C05216CC, "4b2b994fcf9d1a1d4d453bbcb0f0dcc9a5ee4002affb4768e390f7f37383a831"},
+	mode:            cameraSite{0x1C052AA84, "830812826a3e6ad04335dc0cf19d2240ee5dda5f99111e90048017b2e4a93233"},
+	modeStub:        cameraSite{0x1C05216EC, "1865b86c9d11d297263214f3fc111f8cebe5f9ec5660954070c6c2792894a480"},
+	format:          cameraSite{0x1C04B5300, "836e4d2de698957ce43bc1307d21d0d4631722f011ed93f52b30c4031b6d4839"},
+	formatStub:      cameraSite{0x1C0521700, "07ed016e2b55ce03508ff87e8a97b450915fd8df7be1edcbc8b58a5e75c879cf"},
+	initial:         cameraSite{0x1C06429FC, "33d616f9f5b8cb9d6a3bf723795ce65945796486185e48b3d8481b6024a710d6"},
+	menu:            cameraSite{0x1C0590C1C, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
+	front4K:         cameraSite{0x1C064527C, "a33cb409793fd02f49e855211168adf6683a1a7f696ba9b7cf82986156831304"},
+	frontReno:       cameraSite{0x1C0645C28, "f5edf695d284d85f0a83bc9ef3be3733c638700d096ec797bb431b97f8f90d5e"},
+	filter:          cameraSite{0x1C0521720, "a6bd9a4b0b23a8f165e6ab229cb7c3c5eb0a239cf360eeda538b089ce8848aa4"},
+	shouldSwitch:    cameraSite{0x1C0590DD8, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
+	fourK:           cameraSite{0x1C063E064, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
+	graph:           0x1C8004410,
+	configuration:   0x1C80314E0,
+	epilogue:        0x1C0590E6C,
+	tripleSupported: 0x1C80203F0,
+	videoSupported:  0x1C8020160,
+	videoIvar:       0x3B8,
+	photoIvar:       0x3A8,
+	wideIvar:        0x440,
+}
+
+func (t cameraSite) patch(words []uint32) codePatch {
+	return codePatch{addr: t.addr, sum: t.sum, words: words, camera: true}
+}
 
 // camera4kPatches offers 4K30 where the camera inventory has a real 3840x2160 Camera2
 // stream, and filters the format menu so 4K and 60 fps are never offered together.
@@ -453,11 +686,9 @@ const is4k30Supported = 0x1BF3CAA3C
 // generated patches it moves between NO and the firmware's words with the inventory, and
 // asks NO where there is no inventory at all. Every target is identified by the SHA-256 of
 // the bytes each patch replaces; the replacement words below are this repository's own.
-func camera4kPatches(p cameraPatchParams) []codePatch {
+func (t cameraLayout) camera4kPatches(p cameraPatchParams) []codePatch {
 	if !p.video4k30 {
-		return []codePatch{{addr: is4k30Supported,
-			sum:   "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4",
-			words: []uint32{0x52800000, 0xD65F03C0}, camera: true}}
+		return []codePatch{t.fourK.patch([]uint32{0x52800000, 0xD65F03C0})}
 	}
 	// CameraUI's format menu lists every resolution and frame rate found among the supported
 	// configurations, independent of the current selection. Filter the menu choices while
@@ -467,19 +698,15 @@ func camera4kPatches(p cameraPatchParams) []codePatch {
 	// unused UI-test entry point -[CAMApplication runSwitchCamerasTestWithTestPlan:options:]
 	// (after the zoom stubs), entered from shouldSwitchToVideoConfiguration:videoEncodingBehavior:
 	// after its own check succeeds.
-	const (
-		filterStub   = 0x1BF2AA580
-		shouldSwitch = 0x1BF326D84 // the test of its own check's result in shouldSwitchToVideoConfiguration:
-		epilogue     = 0x1BF326E18 // where a refusal leaves it
-		cont         = 0x1BF326D88 // where an acceptance continues
-	)
+	filterStub, shouldSwitch := t.filter.addr, t.shouldSwitch.addr
+	epilogue, cont := t.epilogue, shouldSwitch+4
 	stub := []uint32{
 		0x340003C0, // cbz w0, +0x78 (return_zero)
 		0xA9BF7BFD, // stp x29, x30, [sp, #-16]!
 		0xAA1703E0, // mov x0, x23 (self)
-		branch(filterStub+0x0C, 0x1C00C9F50) | 0x80000000, // bl _currentGraphConfiguration
+		branch(filterStub+0x0C, t.graph) | 0x80000000, // bl _currentGraphConfiguration
 		0xB40002E0, // cbz x0, +0x6c (allowed)
-		branch(filterStub+0x14, 0x1C00F0780) | 0x80000000, // bl videoConfiguration
+		branch(filterStub+0x14, t.configuration) | 0x80000000, // bl videoConfiguration
 		0xF100381F,                        // cmp x0, #14
 		0x54000288,                        // b.hi +0x6c (allowed)
 		0xF1003A9F,                        // cmp x20, #14
@@ -513,17 +740,11 @@ func camera4kPatches(p cameraPatchParams) []codePatch {
 		// getters answer from one flag of the model's capability set, which says YES:
 		// -[CAMCaptureCapabilities isFront4k30VideoSupported] and
 		// -[CAMCaptureCapabilities _isFrontReno4k30VideoSupported].
-		{addr: 0x1BF3D1AB8, sum: "535bcc2840f4eedca036faaf10134b2a32974230d03200984e2543a2c1fff5fc",
-			words: []uint32{0x52800000, 0xD65F03C0}},
-		{addr: 0x1BF3D2404, sum: "5bbeb73b40b72538b21d23daaa42b863e30f486836a30caaf3cec71a33c03530",
-			words: []uint32{0x52800000, 0xD65F03C0}},
+		t.front4K.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.frontReno.patch([]uint32{0x52800000, 0xD65F03C0}),
 		// The digest covers all 32 replaced words, not just the zoom stubs' first eight.
-		{addr: filterStub, sum: "fa6300aa1040430cd106e397954ba77086c394cb1de4bcc718240e2d6090dfc9", words: stub},
-		{addr: shouldSwitch, sum: "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993",
-			words: []uint32{branch(shouldSwitch, filterStub)}},
-	}
-	for i := range patches {
-		patches[i].camera = true
+		t.filter.patch(stub),
+		t.shouldSwitch.patch([]uint32{branch(shouldSwitch, filterStub)}),
 	}
 	return patches
 }
@@ -635,28 +856,20 @@ func writeCameraPatchState(dir string, state map[uint64]cameraPatchState) error 
 // and return the product, which puts the emulated set's maximum display at the single
 // telephoto device's own maximum. Every target is identified by the SHA-256 of the bytes
 // each patch replaces; the replacement words below are this repository's own.
-func cameraCapabilityPatches(p cameraPatchParams) []codePatch {
+func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 	if !p.present {
 		return nil
 	}
-	const (
-		slotAddr     = 0x1BF2AA4DC // -[CAMApplication runSwitchCamerasTestWithTestPlan:options:]
-		superWidePtr = 0x1BF1E27F8 // -[CAMCaptureCapabilities superWideDisplayZoomFactor]
-		telephotoPtr = 0x1BF3D1DB0 // -[CAMCaptureCapabilities telephotoDisplayZoomFactor]
-		backTelePtr  = 0x1BF3D1DA0 // -[CAMCaptureCapabilities isBackTelephotoSupported]
-		triplePtr    = 0x1BF20D6CC // -[CAMCaptureCapabilities isBackTripleCameraSupported]
-		defaultZoom  = 0x1BF3CF3D4 // -[CAMCaptureCapabilities defaultZoomFactorForMode:device:videoConfiguration:captureOrientation:videoStabilizationStrength:videoEncodingBehavior:customLens:outputToExternalStorage:isTrueVideo:frontRearSimultaneousVideoEnabled:prefersHDR10BitVideo:smartFramingFieldOfView:overrodeWithForcedZoomValue:]
-	)
 	stub := func(v float64) []uint32 {
 		bits := math.Float64bits(v)
 		return []uint32{0x5C000040, 0xD65F03C0, uint32(bits), uint32(bits >> 32)}
 	}
 	dead := []uint32{0xD65F03C0, 0xD503201F, 0xD503201F, 0xD503201F}
-	// tripleMaxStub: ldr d0,[x0,#rawOff]; ldr d1,[x0,#0x428]; fmul d0,d0,d1; ldr d1,literal;
+	// tripleMaxStub: ldr d0,[x0,#rawOff]; ldr d1,[x0,#wideIvar]; fmul d0,d0,d1; ldr d1,literal;
 	// fmul d0,d0,d1; ret; .quad p.teleDisplay
 	tripleMaxStub := func(rawOff uint32) []uint32 {
 		bits := math.Float64bits(p.teleDisplay)
-		return []uint32{0xFD400000 | (rawOff/8)<<10, 0xFD421401, 0x1E610800, 0x5C000061,
+		return []uint32{0xFD400000 | (rawOff/8)<<10, 0xFD400001 | (t.wideIvar/8)<<10, 0x1E610800, 0x5C000061,
 			0x1E610800, 0xD65F03C0, uint32(bits), uint32(bits >> 32)}
 	}
 	patches := []codePatch{}
@@ -672,27 +885,15 @@ func cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 		} else {
 			words = append(words, dead...)
 		}
-		patches = append(patches, codePatch{
-			addr:  slotAddr,
-			sum:   "ac6119d9de96283e19e3dd61266b837bc7ec317212b47ed137b8ad415eb8e5bc",
-			words: words,
-		})
+		patches = append(patches, t.slot.patch(words))
 	}
 	if p.ultra {
-		patches = append(patches, codePatch{
-			addr:  superWidePtr,
-			sum:   "18d470deca55f53a9f7139b3439516c4834bce1836ef43acfa7c1374f48f1800",
-			words: []uint32{branch(superWidePtr, slotAddr)},
-		})
+		patches = append(patches, t.wide.patch([]uint32{branch(t.wide.addr, t.slot.addr)}))
 	}
 	if p.tele {
 		patches = append(patches,
-			codePatch{addr: backTelePtr,
-				sum:   "8dfbefec539824f6c3360e7d4936644b988246091769912831eaf856d2117733",
-				words: []uint32{0x52800020, 0xD65F03C0}},
-			codePatch{addr: telephotoPtr,
-				sum:   "86bb84e2c986791517474e4c9d66405c59e7d57fb66b00433d2d7792dac9ce55",
-				words: []uint32{branch(telephotoPtr, slotAddr+16)}},
+			t.teleSupported.patch([]uint32{0x52800020, 0xD65F03C0}),
+			t.tele.patch([]uint32{branch(t.tele.addr, t.slot.addr+16)}),
 			// With the telephoto display zoom, video 60 fps resolves the wide-dual device and
 			// gets three significant zoom stops (0.6x, 1x, 3.2x), where every other video
 			// format has at most two. -[CAMZoomControl
@@ -704,9 +905,7 @@ func cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 			// 1 otherwise; video never asks for that button (w23 = 0). Follow w23 alone so
 			// the control mode is the single-button one whenever there is no max-zoom
 			// button: csinc w8, w23, wzr, ls -> mov w8, w23.
-			codePatch{addr: 0x1BF2E3868,
-				sum:   "53530b415c05ba1c6e565b20977348669ecf8c6d1c4bb525d0e7bdd337244e15",
-				words: []uint32{0x2A1703E8}},
+			t.dial.patch([]uint32{0x2A1703E8}),
 			// Video 60 fps resolves the wide-dual device and emulates the triple camera zoom
 			// (shouldEmulateTripleCameraZoomForMode:...): its zoom points are built from the
 			// telephoto and triple capability numbers, which the dual-camera iPhone14,7
@@ -719,61 +918,37 @@ func cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 			// display: -[CAMCaptureCapabilities _backDualCameraSwitchOverZoomFactor] goes to
 			// a stub (ldr d0,literal; ret, T), and maximumZoomFactorForMode's back-triple
 			// video and photo calls go to stubs that return the single camera's maximum
-			// video or photo zoom factor (ivars 0x3a0 and 0x390) times the wide-dual
-			// switch-over factor (0x428, S) times T. The emulated triple's zoom factors are
+			// video or photo zoom factor (videoIvar and photoIvar) times the wide-dual
+			// switch-over factor (wideIvar, S) times T. The emulated triple's zoom factors are
 			// superwide-relative, so M = raw*T*S puts its maximum display at M/S = raw*T,
 			// the same maximum the single telephoto device reaches.
-			codePatch{addr: 0x1BF3D2140,
-				sum:   "7e2b6d40dbb32d40d6f26e2cab9dc5e81728d7fea62e99687f2e519a2224b607",
-				words: []uint32{branch(0x1BF3D2140, 0x1BF2AA4FC), 0xD65F03C0}},
-			codePatch{addr: 0x1BF2AA4FC,
-				sum:   "d9deeed2ca1d749491f8ab009b5c79adf4fbcd0680e43bb855d8582c3db1b821",
-				words: stub(p.teleDisplay)},
-			codePatch{addr: 0x1BF3CF278,
-				sum:   "ca3369131999d248a6ec757e433afb7cab6122bca763ea66683d38057aded9d5",
-				words: []uint32{0x97FB6CA5}},
-			codePatch{addr: 0x1BF3CF220,
-				sum:   "ae98fc47dd9836b3381806f89df0bd883b51bcc149afac196eac280716929093",
-				words: []uint32{0x97FB6CC3}},
-			codePatch{addr: 0x1BF2AA50C,
-				sum:   "dda5cba4443e836212765eaf0cbf28136cbfd18c7bf23c7262148e1a3e81b1ac",
-				words: tripleMaxStub(0x3A0)},
-			codePatch{addr: 0x1BF2AA52C,
-				sum:   "4cdacac02b2a2736404f99146e9ba9b3f6062550c306e09aec4e066ed4214fd0",
-				words: tripleMaxStub(0x390)},
+			t.dualSwitch.patch([]uint32{branch(t.dualSwitch.addr, t.dualStub.addr), 0xD65F03C0}),
+			t.dualStub.patch(stub(p.teleDisplay)),
+			t.video.patch([]uint32{branch(t.video.addr, t.videoStub.addr) | 0x80000000}),
+			t.photo.patch([]uint32{branch(t.photo.addr, t.photoStub.addr) | 0x80000000}),
+			t.videoStub.patch(tripleMaxStub(t.videoIvar)),
+			t.photoStub.patch(tripleMaxStub(t.photoIvar)),
 			// Photo mode's dial stays inside one physical lens because the emulated
 			// triple-zoom check refuses early for a supported triple. Send the mode and
 			// camera-position test to a stub that answers "not triple" for Photo on the
 			// back camera only and tail calls the original check otherwise: Photo then
 			// takes the emulated-triple zoom points and switches lenses as the dial
 			// crosses the stops.
-			codePatch{addr: 0x1BF2B3830,
-				sum:   "74f90e19ffa09b86ffbacdde480d65abc8808b40cd187b1048118ced6bc958b5",
-				words: []uint32{0x97FFDB47}},
-			codePatch{addr: 0x1BF2AA54C,
-				sum:   "20e7df5ffce9a785492b31673fb332b45a9be5db1e05e32b1a175d52b18cf792",
-				words: []uint32{0x35000082, 0x35000063, 0x52800000, 0xD65F03C0, 0x1438E1F5}},
+			t.mode.patch([]uint32{branch(t.mode.addr, t.modeStub.addr) | 0x80000000}),
+			t.modeStub.patch([]uint32{0x35000082, 0x35000063, 0x52800000, 0xD65F03C0, branch(t.modeStub.addr+16, t.tripleSupported)}),
 			// Video 30 fps is considered triple-camera supported, so its check refuses
 			// earlier still. Answer "not triple" for Video on the back camera and tail
 			// call the original otherwise: 30/24 fps then take the emulated-triple path
 			// like 60 fps. Slo-mo and spatial (the other modes) keep the original check.
-			codePatch{addr: 0x1BF2442DC,
-				sum:   "6a92e302bf01299aaab7c1af0f02625340bedb918587ba0cc483888a9ffaebfa",
-				words: []uint32{0x140198A1}},
-			codePatch{addr: 0x1BF2AA560,
-				sum:   "0f938c600f8003295c5fbb837cc6d982404713abf2f724c19a6ff2dca362e443",
-				words: []uint32{0xF100047F, 0x54000061, 0x52800000, 0xD65F03C0, 0x1438E154}},
+			t.format.patch([]uint32{branch(t.format.addr, t.formatStub.addr)}),
+			t.formatStub.patch([]uint32{0xF100047F, 0x54000061, 0x52800000, 0xD65F03C0, branch(t.formatStub.addr+16, t.videoSupported)}),
 		)
 	}
 	if p.ultra && p.tele {
 		// This synthesized triple-camera capability set makes the default back-camera
 		// zoom fall on the wide-dual switch-over value (2x). Return 1.0, the wide
 		// camera's native factor, so the Camera app opens at 1x: fmov d0,#1.0; ret.
-		patches = append(patches, codePatch{
-			addr:  defaultZoom,
-			sum:   "33d616f9f5b8cb9d6a3bf723795ce65945796486185e48b3d8481b6024a710d6",
-			words: []uint32{0x1E6E1000, 0xD65F03C0},
-		})
+		patches = append(patches, t.initial.patch([]uint32{0x1E6E1000, 0xD65F03C0}))
 	}
 	// iOS 26 CameraUI drops 720p30 (raw video configuration 6) from the format menu when
 	// the device supports 4K30, unless the stored preference is already 720p30. The
@@ -781,14 +956,7 @@ func cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 	// option selectable so the menu offers 720p30, 1080p30 and 4K30 together:
 	// mov w25, #1; nop. Independent of the secondary lenses: a wide-only phone whose
 	// stream reaches 4K hits the same CameraUI behavior.
-	patches = append(patches, codePatch{
-		addr:  0x1BF326BC8,
-		sum:   "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960",
-		words: []uint32{0x52800039, 0xD503201F},
-	})
-	for i := range patches {
-		patches[i].camera = true
-	}
+	patches = append(patches, t.menu.patch([]uint32{0x52800039, 0xD503201F}))
 	return patches
 }
 
@@ -810,14 +978,14 @@ const fullScreenPC = 0x226A19290
 //
 // The method has the app in x0 and x19 here. The instruction after these is mov x19, #-1.
 func fullScreenApps() []uint32 {
-	const (
-		ownChoice           = 0x226A192E8
-		usesSplashBoard     = 0x2281192D0 // the stubs of objc_msgSend
-		typeOfThisScreen    = 0x2280C7630 // _supportedTypeForClassicModeNone: 0 for a size not known
-		supportsTypeInX2    = 0x2280C7640 // _supportsApplicationType:
-		allScreenIPhoneType = 0x40
-	)
-	at := func(i uint64) uint64 { return fullScreenPC + 4*i }
+	return fullScreenAt(fullScreenPC, 0x226A192E8, 0x2281192D0, 0x2280C7630, 0x2280C7640)
+}
+
+// The final three arguments are the objc_msgSend stubs for usesSplashBoard,
+// _supportedTypeForClassicModeNone and _supportsApplicationType:.
+func fullScreenAt(start, ownChoice, usesSplashBoard, typeOfThisScreen, supportsTypeInX2 uint64) []uint32 {
+	const allScreenIPhoneType = 0x40
+	at := func(i uint64) uint64 { return start + 4*i }
 	call := func(i, to uint64) uint32 { return branch(at(i), to) | 0x80000000 }
 	return []uint32{
 		// ldr x0, [x0, #0xb0]: its SBApplicationInfo, as in -[SBApplication bundleURL]
@@ -845,9 +1013,52 @@ const posterPC = 0x222D56470
 // d8 and its pixel dimensions in d9/d10. Draw its layer into a UIKit bitmap
 // at that scale. Hand the retained UIImage in x28 to the usual return path.
 // API names and calling conventions from UIKit, QuartzCore and the arm64 ABI.
-func posterSnapshot() []uint32 {
+func posterSnapshot() []uint32 { return posterSnapshotAt(poster272) }
+
+type posterLayout struct {
+	start   uint64
+	begin   uint64
+	context uint64
+	layer   uint64
+	render  uint64
+	send    uint64
+	image   uint64
+	claim   uint64
+	end     uint64
+	release uint64
+	tail    uint64
+}
+
+var poster272 = posterLayout{
+	start:   posterPC,
+	begin:   0x184AE2858,
+	context: 0x1847FD4B8,
+	layer:   0x228006900,
+	render:  0x1F54430A6,
+	send:    0x228000800,
+	image:   0x184AE2860,
+	claim:   0x22813F330,
+	end:     0x1849505FC,
+	release: 0x22813F3D0,
+	tail:    0x222D566B4,
+}
+var poster273 = posterLayout{
+	start:   0x21F7971A0,
+	begin:   0x184B2F188,
+	context: 0x18483E54C,
+	layer:   0x220001B40,
+	render:  0x1F636F1D0,
+	send:    0x220000800,
+	image:   0x184B2F190,
+	claim:   0x220101260,
+	end:     0x18499836C,
+	release: 0x2200F6BA0,
+	tail:    0x21F7973E4,
+}
+
+func posterSnapshotAt(t posterLayout) []uint32 {
 	var w []uint32
-	pc := func() uint64 { return posterPC + 4*uint64(len(w)) }
+	pc := func() uint64 { return t.start + 4*uint64(len(w)) }
 	emit := func(words ...uint32) { w = append(w, words...) }
 	addr := func(r uint32, a uint64) { emit(adrpAdd(pc(), r, a)) }
 	call := func(a uint64) {
@@ -859,19 +1070,19 @@ func posterSnapshot() []uint32 {
 		}
 	}
 	emit(0x1E681920, 0x1E681941, 0x1E604102, 0x52800000) // d9/d8, d10/d8, d8, NO
-	call(0x184AE2858)                                    // UIGraphicsBeginImageContextWithOptions
-	call(0x1847FD4B8)                                    // UIGraphicsGetCurrentContext
+	call(t.begin)                                        // UIGraphicsBeginImageContextWithOptions
+	call(t.context)                                      // UIGraphicsGetCurrentContext
 	emit(0xAA0003F3, 0xAA1803E0)                         // save context, view
-	call(0x228006900)                                    // layer
+	call(t.layer)                                        // layer
 	emit(0xAA1303E2)
-	addr(1, 0x1F54430A6) // renderInContext:
-	call(0x228000800)    // objc_msgSend
-	call(0x184AE2860)    // UIGraphicsGetImageFromCurrentImageContext
-	call(0x22813F330)    // objc_claimAutoreleasedReturnValue
+	addr(1, t.render) // renderInContext:
+	call(t.send)      // objc_msgSend
+	call(t.image)     // UIGraphicsGetImageFromCurrentImageContext
+	call(t.claim)     // objc_claimAutoreleasedReturnValue
 	emit(0xAA0003FC)
-	call(0x1849505FC) // UIGraphicsEndImageContext
-	call(0x22813F3D0) // objc_release_x24
-	emit(branch(pc(), 0x222D566B4))
+	call(t.end)     // UIGraphicsEndImageContext
+	call(t.release) // objc_release_x24
+	emit(branch(pc(), t.tail))
 	return w
 }
 
@@ -894,31 +1105,68 @@ const layeredIconPC = 0x1C2059ED8
 // the clock hands are drawn separately. Keep the existing exclusions for
 // Siri and other layered icons. Class, selector and type names are from
 // the iPhone cache's Objective-C metadata and constant strings.
-func layeredIconCache() []uint32 {
+func layeredIconCache() []uint32 { return layeredIconCacheAt(icon272) }
+
+type iconLayout struct {
+	start    uint64
+	classOf  uint64
+	class    uint64
+	typeID   uint64
+	send     uint64
+	claim    uint64
+	clock    uint64
+	calendar uint64
+	compare  uint64
+}
+
+var icon272 = iconLayout{
+	start:    layeredIconPC,
+	classOf:  0x1C81195B0,
+	class:    0x1EE7F8470,
+	typeID:   0x1F62AE070,
+	send:     0x1C8000800,
+	claim:    0x1C81194C0,
+	clock:    0x1E6F8A180,
+	calendar: 0x1E8640E68,
+	compare:  0x1C80023B0,
+}
+var icon273 = iconLayout{
+	start:    0x1C30CAED8,
+	classOf:  0x1C814F330,
+	class:    0x1EE8241C0,
+	typeID:   0x1F65EBCD0,
+	send:     0x1C8000800,
+	claim:    0x1C814F240,
+	clock:    0x1E70E64D0,
+	calendar: 0x1E87C83F0,
+	compare:  0x1C8016CA0,
+}
+
+func layeredIconCacheAt(t iconLayout) []uint32 {
 	var w []uint32
-	pc := func() uint64 { return layeredIconPC + 4*uint64(len(w)) }
+	pc := func() uint64 { return t.start + 4*uint64(len(w)) }
 	emit := func(words ...uint32) { w = append(w, words...) }
 	call := func(a uint64) { emit(branch(pc(), a) | 0x80000000) }
 
-	emit(0xAA1303E0)                                   // x19 holds the icon
-	call(0x1C81195B0)                                  // objc_opt_class
-	emit(adrpAdd(pc(), 8, 0x1EE7F8470))                // ISLayeredIcon
-	emit(0xEB08001F)                                   // cmp x0, x8
-	emit(0x54000001 | uint32((0x1C2059F38-pc())/4)<<5) // b.ne: use cache
+	emit(0xAA1303E0)                                    // x19 holds the icon
+	call(t.classOf)                                     // objc_opt_class
+	emit(adrpAdd(pc(), 8, t.class))                     // ISLayeredIcon
+	emit(0xEB08001F)                                    // cmp x0, x8
+	emit(0x54000001 | uint32((t.start+0x60-pc())/4)<<5) // b.ne: use cache
 	emit(0xAA1303E0)
-	emit(adrpAdd(pc(), 1, 0x1F62AE070)) // typeIdentifier
-	call(0x1C8000800)                   // objc_msgSend
-	call(0x1C81194C0)                   // objc_claimAutoreleasedReturnValue
+	emit(adrpAdd(pc(), 1, t.typeID))    // typeIdentifier
+	call(t.send)                        // objc_msgSend
+	call(t.claim)                       // objc_claimAutoreleasedReturnValue
 	emit(0xAA0003F4)                    // x20 is released by the existing tail
-	emit(cbz64(pc(), 20, 0x1C2059F40))  // no type: skip cache
-	emit(adrpAdd(pc(), 2, 0x1E6F8A180)) // com.apple.application-icon.clock.base
-	call(0x1C80023B0)                   // compare:
-	emit(cbz64(pc(), 0, 0x1C2059F2C))   // equal: skip the second comparison
+	emit(cbz64(pc(), 20, t.start+0x68)) // no type: skip cache
+	emit(adrpAdd(pc(), 2, t.clock))     // com.apple.application-icon.clock.base
+	call(t.compare)                     // compare:
+	emit(cbz64(pc(), 0, t.start+0x54))  // equal: skip the second comparison
 	emit(0xAA1403E0)
-	emit(adrpAdd(pc(), 2, 0x1E8640E68)) // com.apple.application-icon.calendar.base
-	call(0x1C80023B0)
+	emit(adrpAdd(pc(), 2, t.calendar)) // com.apple.application-icon.calendar.base
+	call(t.compare)
 	emit(0xF100001F, 0x1A9F07F5) // cmp x0, #0; cset w21, ne
-	emit(branch(pc(), 0x1C2059F44))
+	emit(branch(pc(), t.start+0x6C))
 	return w
 }
 
@@ -1445,7 +1693,8 @@ var visionDisplayPatches = []codePatch{
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
-	visionCacheUUID: visionCodePatches,
+	phone273CacheUUID: phone273CodePatches(),
+	visionCacheUUID:   visionCodePatches,
 	// Apple TV and HomeView use the GPU. Only generic cache preparation applies.
 	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
@@ -1463,6 +1712,22 @@ var restoreForGPUByCache = map[string]bool{
 // activeCacheUUID is the cache selectCodePatches last identified ("" where unknown): the
 // camera patch state is valid for that cache alone.
 var activeCacheUUID string
+
+func checkPhoneCache(dir, build string) error {
+	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var uuid [16]byte
+	if _, err = f.ReadAt(uuid[:], 0x58); err != nil {
+		return err
+	}
+	if r, ok := phoneReleases[build]; !ok || hex.EncodeToString(uuid[:]) != r.uuid {
+		return fmt.Errorf("unexpected shared cache %x for %s %s", uuid, phoneDevice, build)
+	}
+	return nil
+}
 
 func selectCodePatches(dir string) {
 	activeCameraPatchParams = cameraPatchParamsForCacheDir(dir)
@@ -1506,10 +1771,13 @@ func selectCodePatches(dir string) {
 				macBluetoothAudio = addrs[0]
 			}
 		}
-		if id == visionCacheUUID {
+		if id == visionCacheUUID || id == phone273CacheUUID {
 			replaced.Lock()
 			replaced.pending = make(map[uint64]bool, len(p))
 			for _, site := range p {
+				if site.cpuSubcache != "" {
+					continue // verified by saveCPUOverlay
+				}
 				replaced.pending[site.addr] = true
 			}
 			replaced.Unlock()
@@ -1521,10 +1789,16 @@ func selectCodePatches(dir string) {
 			replaced.Unlock()
 		}
 	}
-	// The CameraUI patches are the phone cache's alone, like the codePatches marked phone.
-	if id == phoneCacheUUID {
-		activePatches = append(activePatches, cameraCapabilityPatches(activeCameraPatchParams)...)
-		activePatches = append(activePatches, camera4kPatches(activeCameraPatchParams)...)
+	// Keep generated patches and static slices independent. prepareCache
+	// filters the active set in place before the inventory pass.
+	if id == phoneCacheUUID || id == phone273CacheUUID {
+		t := camera272
+		if id == phone273CacheUUID {
+			t = camera273
+		}
+		activePatches = slices.Clone(activePatches)
+		activePatches = append(activePatches, t.cameraCapabilityPatches(activeCameraPatchParams)...)
+		activePatches = append(activePatches, t.camera4kPatches(activeCameraPatchParams)...)
 	}
 }
 
@@ -1543,7 +1817,7 @@ var replaced struct {
 	sync.Mutex
 	uuid    string // "" where the cache has no list of its own: nothing is kept
 	words   map[uint64]uint32
-	pending map[uint64]bool // mandatory visionOS sites, including already applied ones
+	pending map[uint64]bool // mandatory cache sites, including already applied ones
 }
 
 // saveReplaced adds what this run's patches replaced to dir's restoreFile. A word the file
@@ -1636,7 +1910,7 @@ func saveRestoreFiles(dir string) error {
 	// A truncated set of subcaches can have a valid main UUID. Do not
 	// acknowledge the display and input update unless every site was found.
 	for addr := range replaced.pending { // all cache workers have joined
-		return fmt.Errorf("missing visionOS shared cache mapping at %#x", addr)
+		return fmt.Errorf("missing shared cache mapping at %#x (cache %s)", addr, activeCacheUUID)
 	}
 	if err := saveCPUOverlay(dir); err != nil {
 		return err
@@ -1675,10 +1949,10 @@ func saveCPUOverlay(dir string) error {
 	_, err = f.ReadAt(uuid[:], 0x58)
 	f.Close()
 	id := hex.EncodeToString(uuid[:])
-	if err != nil || (id != phoneCacheUUID && id != padCacheUUID) {
+	if err != nil || (id != phoneCacheUUID && id != phone273CacheUUID && id != padCacheUUID) {
 		return nil
 	}
-	if id == phoneCacheUUID {
+	if id == phoneCacheUUID || id == phone273CacheUUID {
 		return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, cpuAppsFile),
 			saveCPUFile(main, dir, id, alwaysFile))
 	}
@@ -1700,7 +1974,11 @@ func saveCPUFile(main, dir, id, name string) error {
 	path := filepath.Join(dir, name)
 	var out strings.Builder
 	fmt.Fprintf(&out, "uuid %s\n", id)
-	for _, p := range codePatches {
+	patches := codePatches
+	if id == phone273CacheUUID {
+		patches = patchesByCache[id]
+	}
+	for _, p := range patches {
 		if p.cpuSubcache == "" || (id == padCacheUUID && !p.padCPU) || overlayFile(p) != name {
 			continue
 		}
