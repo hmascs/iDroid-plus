@@ -1587,6 +1587,10 @@ fn main() {
                 let bridge = bridge.clone();
                 std::thread::Builder::new()
                     .name("http-conn".into())
+                    // A connection thread copies a few small buffers and one JPEG
+                    // part; the default 2 MB stack is mapped per viewer and shows up
+                    // as tens of MB of RSS with eight of them.
+                    .stack_size(256 << 10)
                     .spawn(move || handle_conn(s, bridge))
                     .ok();
             }

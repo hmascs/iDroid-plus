@@ -194,8 +194,9 @@ def _viewer(url, seconds, results, index, slow=False):
         if slow:
             # The shape of a suspended tab: the connection is made, the request is
             # sent, and nothing is ever read. The server must not pay for it.
+            first = sock.recv(64)
+            rec["status"] = first.split(b"\r\n", 1)[0].decode(errors="replace") or "no answer"
             time.sleep(seconds)
-            rec["status"] = "stalled"
             sock.close()
             results[index] = rec
             return
@@ -276,6 +277,20 @@ def _metrics(url):
         return None
 
 
+def _drain(url, seconds):
+    """Wait until no viewer and no connection is left: the previous step's sockets
+    are closed by the client, but the server notices on the next frame, and a
+    measurement that starts in that window refuses viewers for the wrong reason."""
+    deadline = time.monotonic() + seconds + 10
+    while time.monotonic() < deadline:
+        m = _metrics(url)
+        if m is None:
+            return
+        if m.get("viewers", 0) == 0 and m.get("conns", 0) == 0:
+            return
+        time.sleep(0.2)
+
+
 def _pct(values, q):
     if not values:
         return 0.0
@@ -322,6 +337,7 @@ def sweep(args):
     rows = []
     try:
         for viewers in args.viewers:
+            _drain(url, args.seconds)
             before = _metrics(url)
             rss0, cpu0 = _proc_sample(server.pid)
             results = {}
@@ -378,6 +394,7 @@ def sweep(args):
 
         # Stalled viewers next to one real one: the limit has to absorb them.
         if args.slow:
+            _drain(url, args.seconds)
             results = {}
             threads = [threading.Thread(target=_viewer,
                                         args=(url, args.seconds, results, i, True))

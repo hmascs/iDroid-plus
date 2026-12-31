@@ -134,7 +134,10 @@ jobs:
           done
           curl -fsS -o /tmp/frame.jpg -w 'frame.jpg %{content_type} %{http_code}\n' \
             http://127.0.0.1:18080/frame.jpg
-          python3 -c "from PIL import Image; im = Image.open('/tmp/frame.jpg'); im.load(); print('decodes', im.size, im.mode)"
+          # Decoded by the image's own Pillow, which is the library the Python
+          # fallback panel needs — the runner host has no PIL.
+          docker run --rm -v /tmp:/tmp --entrypoint python3 idroid:ci -c \
+            "from PIL import Image; im = Image.open('/tmp/frame.jpg'); im.load(); print('decodes', im.size, im.mode)"
           curl -fsS http://127.0.0.1:18080/api/metrics
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/nope)" = 404
           # Nine stalled viewers: eight are served, the rest get a plain 503.
