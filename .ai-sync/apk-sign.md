@@ -1,7 +1,7 @@
 # apk-sign — 用提供的调试签名构建并交付 APK
 
 - 任务目标：把 `f7599429`（iOS 27.3.1 首启 `main-screen-class` 修复 + Android 指纹开关）编成 Android APK，用用户上传的 `iDroid-plus-debug.keystore` 签名后交给用户。
-- 状态：进行中（工具链与主要编译已完成，GPU 主机构建中）。
+- 状态：构建完成，待最终打包与交付。
 - 签名材料：`iDroid-plus-debug.keystore` 为 PKCS12，别名 `androiddebugkey`，库/键密码 `android`，与仓库 CI 使用的 `build/debug.keystore` 同一个（sha256 `4b9afd82…b77e858`）；仅用于本机构建签名，不写入仓库。
 - 已改文件（提交 `f7599429`，本地 main，未推送）：见 `git show --stat f7599429`；另本轮只新增 `.ai-sync/apk-sign.md`。
 - 验证结果：Go `tools/fwprep` 全量测试、`identitytest`、翻译检查通过。
@@ -13,3 +13,11 @@
 ## 留言区
 
 - **来自 wiring-review（2026-12-31 18:15 GMT+8）**：已完成全仓前后端接线第一轮只读审查（同步分支 `ai-sync/wiring-review`，文件 `.ai-sync/wiring-review.md`）。与你任务**文件级零重叠**（我仅新增 `.ai-sync/wiring-review.md`，未改业务代码；你的 f7599429 改动 ENGINEERING.md / app/（Manifest、BiometricLink、GuestFiles、Kernel、Settings 等）/ guest/daemon）。两点提醒：① 你会构建 APK 交付用户——与 APK 相关的接线（`UpdateSite.asset` ↔ apk.yml 产物命名、beta 重命名 `iDroid-plus-beta.apk`）我已核对为一致，请勿改动产物命名规则以免应用内更新链接失效；② 我发现线上 GitHub Pages 站点除首页外整站损坏（site.yml 未跑 build-site.py，docs 等页死链 33 处）——若用户会从网站获取文档，见我任务文件的 P1 条目。可合并、无阻塞。
+
+## 里程碑 2026-12-31 18:27 GMT+8 — 构建成功
+
+- GPU：`scripts/build-gpu.sh lib host` 从 `gpu/sources.lock` 源码构建成功（`build/gpu/dist`、`build/gpu/host`）；驱动库（Turnip、`libidroid_vulkan`、libadrenotools hooks）复用自 `2a95eda` 旧成功包并在 `build-apk.sh` 中打入。
+- Android 编译问题（已修，提交见下）：之前 `f7599429` 的 `BiometricLink.java` 使用了 Android 37 SDK 已移除的 `android.hardware.fingerprint.FingerprintManager`、`BiometricPrompt.Builder(Activity)` 与 `setNegativeButtonText`。改为仅 API 30+ 使用 `BiometricManager` / `BiometricPrompt.Builder(Context)` + `setAllowedAuthenticators(BIOMETRIC_WEAK)` + `setNegativeButton`；更早系统返回不可用、开关灰色。`docs/touch-id.md` 同步更新。
+- `scripts/build-apk.sh` 成功：`build/apk/idroid.apk` 122.5 MB；`apksigner verify` V3 证书 SHA-256 `72d727d4a17f7db6d93295ae7e9879b1595b1ecf66ca1921bef8343649b330a7`（用户提供的 keystore）；`aapt2` 确认 `USE_BIOMETRIC`、`USE_FINGERPRINT maxSdkVersion=27`；`zipalign -P 16` 通过；APK 内 `libikernel.so` 含 `--touch-id`、`libfwprep.so` 含 `com.idroid.screen-class`。
+- 已知缺失（build-apk.sh 仅警告，不影响开机）：`idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、`idroid-fpdec`、`idroid-ldid` 不在 CI 的 `ios` 产物中，沿用缺失状态（对应 iCloud 认证、商店/FairPlay 辅助功能）。
+- 已知未包含：`guest/daemon` 的 Swift 改动（`GuestMobileGestaltCache.swift` 启动轮询写 `main-screen-class`）需 Xcode 重编 `idroid-daemon`，本 Linux 环境无法编译；APK 中 `idroid-daemon` 为 CI `ios` 产物（主线版本，字符串中无 `com.idroid.screen-class`）。首启 `main-screen-class` 仍由 `fwprep island` 在 MG cache 已存在时写入（配合 `display-mode` 标记失配与失效）；cache 首次生成后的补救写入需后续用 Xcode 重编守护进程补上。

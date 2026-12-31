@@ -6,17 +6,17 @@
 
 设置 → 硬件 →「Touch ID（指纹）」由 `BiometricLink.java` 和 `HardwarePage.kt` 实现。偏好保存在 `panel` 共享偏好中，键经 `PhoneProfiles.current(c).key("guestTouchId")` 按机型隔离，默认关闭。
 
-`BiometricLink.status(c)` 返回以下状态之一：
+`BiometricLink.status(c)` 只在 Android 11（API 30）及以上查询系统生物识别；更早的 Android（仅兼容版可运行在 API 26–29）直接返回 `UNAVAILABLE`。返回值如下：
 
 | 状态 | 条件 | 开关 |
 | --- | --- | --- |
 | `OK` | 已授权，Android 30+ `BiometricManager.canAuthenticate(BIOMETRIC_WEAK)` 为 `BIOMETRIC_SUCCESS`（旧系统为 `hasEnrolledFingerprints`） | 可点击 |
-| `NO_PERMISSION` | 未授予 `USE_BIOMETRIC`（API 27 及以下为 `USE_FINGERPRINT`） | 可点击，点击先请求权限 |
+| `NO_PERMISSION` | 未授予 `USE_BIOMETRIC` | 可点击，点击先请求权限 |
 | `NOT_ENROLLED` | 有传感器但未录入指纹 | 灰色不可点 |
 | `NO_HARDWARE` | 无硬件或平台报告无可用生物识别 | 灰色不可点 |
 | `UNAVAILABLE` | 查询抛异常或其它错误 | 灰色不可点 |
 
-- 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（API 28+ 为 `BiometricPrompt`，更早为 `FingerprintManager.authenticate`），回调成功后写入偏好并刷新页面；取消或失败保持关闭。权限被拒时用 `denied()` 提示并引导到 Android 设置。
+- 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。权限被拒时用 `denied()` 提示并引导到 Android 设置。Android 17（API 37）的 SDK 已移除 `android.hardware.fingerprint` 包，故不再保留 `FingerprintManager` 旧路径。
 - `BiometricLink.available(c)` 要求 `Device.current(c) == Device.PHONE` 且状态为 `OK`；`enabled(c)` 为 `optedIn(c) && available(c)`。进入页面时若已开启但当前不可用（权限被撤销、指纹被删除等），`HardwarePage.shown()` 会清除旧选择，避免带着无效授权启动。
 - `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`，所以指纹不可用时既不会开启开关，也不会改变客体启动参数。
 
