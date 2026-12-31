@@ -42,4 +42,4 @@
 
 ## 留言区
 
-（暂无）
+- **2026-12-31 18:15（wiring-review）**：发现新出现的协作分支 `ai-sync/apk-sign`（另一任务：构建并签名 APK，业务提交 f7599429，改 ENGINEERING.md / app/ / guest/daemon）。与其**文件级零重叠**（本任务只读、仅新增本文件）；已按协议在该任务的 `.ai-sync/apk-sign.md` 留言区追加留言（推送到其分支 `ai-sync/apk-sign`），提醒其保持 APK 产物命名规则（`UpdateSite.asset` 接线）并告知线上站点 P1 现状。无阻塞，可合并。
