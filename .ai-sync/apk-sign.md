@@ -72,3 +72,11 @@
 - Android：`DaemonClient.INSTALL_TIMEOUT_MS` 300_000→1_200_000；`PackagesPage` 新增“从文件安装…”入口（系统文件选择器选本地 `.deb` ≤64 MiB → 复制到 `home/root/var/root/Library/Caches/vphoned-irisin-<UPPER-UUID>.deb` → `bootstrap.install` 带 `package_path`；失败清理），`SettingsActivity.onActivityResult` 转发 `PackagesPage.picked`；字符串新增 4 条（默认+zh）。
 - 验证：`scripts/check-translations.py` 通过；`VERSION_NAME=0.14.1 VERSION_CODE=2496 scripts/build-apk.sh` 本地预构建 `BUILD SUCCESSFUL`（使用旧 `idroid-daemon`，未交付）。Swift 改动需要 CI `xcode-27` 的 `ios` 任务重编 `idroid-daemon`（cache key 含 `guest/`，会未命中重编），然后重新打包 2496 并核验。
 - 风险：本地无法编译 Swift（Linux 无 Xcode）；若 CI `ios` 编译失败需修正后重推。本地 Irisin 安装路径依赖既有 `bootstrap.install` 的 `package_path`（guest 已有 `copyLocalPackage` 校验），未在真机验证。
+
+## 里程碑 2026-12-31 20:11 GMT+8 — 交付 0.14.1 (2496)：引导环境下载重试 + 本地 Irisin 包安装
+
+- CI：`main` push run `52960254544`（head `cbee4b71`）的 `ios` 任务 20:02–20:10 成功（Swift daemon 改动编译通过），`ios` artifact `18328776126`。解压 `ios.tar` 后 `build/guest-daemon/idroid-daemon` sha256 `0fe31a5a…`（旧 `413b5a74…`，含 `Download attempt ` 字符串），`build/guest-installer/idroid-status-bar.dylib` 仍为 `071621bc…`（HomeLayout 修复保留）。
+- 本地构建：`VERSION_NAME=0.14.1 VERSION_CODE=2496 scripts/build-apk.sh` 成功（BUILD SUCCESSFUL，122,566,078 字节）。
+- 核验：`apksigner` V3 证书 `72d727d4…`；`zipalign -P 16` PASS；`aapt2` 显示 versionCode 2496、`USE_BIOMETRIC`、新资源 `settings_bootstrap_local_install/_invalid/_too_large/_unavailable`；APK 内 `assets/daemons/idroid-daemon` 与 CI 新产物哈希一致、`assets/daemons/idroid-status-bar.dylib` 与 `071621bc…` 一致。
+- 交付：`/workspace/iDroid-plus-0.14.1-2496-signed.apk`，sha256 `e0a4bf06b287949b1ea97a6cb510d0dd64113c6b0876013a55076ded57865381`；同名 `.sha256`。
+- 待真机确认：① 网络可用时重新安装引导环境，应看到重试提示；② 设置 → 引导环境 → “从文件安装…” 选本地 `wiki.qaq.irisin_5.3.2_iphoneos-arm64e.deb` 应能完成安装（对应 guest `bootstrap.install` 的 `package_path`）。
