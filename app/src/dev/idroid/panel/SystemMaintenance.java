@@ -194,9 +194,15 @@ final class SystemMaintenance {
             case CLEAR_DATA:
             case CLEAR_SYSTEM:
             case CLEAR_TEMP:
-                File target = task == Task.CLEAR_DATA ? data : task == Task.CLEAR_SYSTEM ? system : new File(home, "data.new");
-                if (!FirmwareInstall.deleteTree(target)) throw new IOException(target.getName());
-                if (task == Task.CLEAR_TEMP && FirmwareStaging.exists(home)) FirmwareStaging.clear(home);
+                File trash = FirmwareStaging.trash(home);
+                if (!FirmwareInstall.deleteTree(trash)) throw new IOException(trash.getName());
+                if (task == Task.CLEAR_TEMP) {
+                    if (!FirmwareInstall.deleteTree(new File(home, "data.new"))) throw new IOException("data.new");
+                    if (FirmwareStaging.exists(home)) FirmwareStaging.clear(home);
+                } else {
+                    FirmwareStaging.detach(home, task == Task.CLEAR_DATA ? data : system);
+                    if (!FirmwareInstall.deleteTree(trash)) throw new IOException(trash.getName());
+                }
                 break;
             default:
                 if (task == Task.IMPORT && data.exists())

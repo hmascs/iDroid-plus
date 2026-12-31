@@ -15,7 +15,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/blacktop/go-plist"
 	"golang.org/x/sys/unix"
 )
 
@@ -42,21 +41,6 @@ func dataVolume(root string) (string, error) {
 		}
 	}
 	return filepath.Join(root, volumePath), nil
-}
-
-func systemRelease(root string) (string, string, error) {
-	var v struct{ ProductVersion, ProductBuildVersion string }
-	raw, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
-	if err != nil {
-		return "", "", err
-	}
-	if _, err = plist.Unmarshal(raw, &v); err != nil {
-		return "", "", err
-	}
-	if v.ProductVersion == "" || v.ProductBuildVersion == "" {
-		return "", "", errors.New("missing system version")
-	}
-	return v.ProductVersion, v.ProductBuildVersion, nil
 }
 
 func dataAttributes(path string) (map[string]string, error) {
@@ -116,6 +100,9 @@ func visitData(dir string, visit func(string, *tar.Header) error) error {
 			target, err = os.Readlink(path)
 			if err != nil {
 				return err
+			}
+			if !validDataLink(name, target) {
+				return errors.New("unsupported symbolic link in user data")
 			}
 		}
 		h, err := tar.FileInfoHeader(info, target)
@@ -189,6 +176,26 @@ func exportData(dir, model, build string, out io.Writer) error {
 	return err
 }
 
+// Resolve lexically in the guest namespace. Reject host storage paths and
+// relative targets above the guest root. Never open the target during restore.
+func validDataLink(name, target string) bool {
+	if target == "" || len(target) > 4096 {
+		return false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(volumePath, filepath.Dir(name), target)
+		if !filepath.IsLocal(target) {
+			return false
+		}
+	}
+	top, _, _ := strings.Cut(strings.TrimPrefix(filepath.Clean(target), "/"), "/")
+	switch top {
+	case "data", "storage", "sdcard", "proc", "sys", "mnt", "apex":
+		return false
+	}
+	return true
+}
+
 func restoreMeta(dir string, h *tar.Header) error {
 	path := filepath.Join(dir, h.Name)
 	for k, value := range h.Xattrs {
@@ -247,7 +254,17 @@ func readData(in io.Reader, dir, model, build string, limit int64) error {
 		if len(kinds) >= 4000000 || h.Size < 0 || h.Size > limit || (h.Typeflag != tar.TypeReg && h.Size != 0) {
 			return errors.New("data exceeds restore limit")
 		}
-		limit -= h.Size
+		// Count directory entries and rounded file allocation, including empty files.
+		cost := 4096 + ((h.Size + 4095) &^ 4095)
+		if cost > limit {
+			return errors.New("data exceeds restore limit")
+		}
+		limit -= cost
+		for k := range h.Xattrs {
+			if !strings.HasPrefix(k, "user.") {
+				return errors.New("unexpected extended attribute")
+			}
+		}
 		kinds[name] = h.Typeflag
 		switch h.Typeflag {
 		case tar.TypeDir:
@@ -283,7 +300,7 @@ func readData(in io.Reader, dir, model, build string, limit int64) error {
 		case tar.TypeSymlink:
 			// Preserve guest paths verbatim, including absolute iOS paths. No read or
 			// metadata update in this pass ever dereferences an archive link.
-			if h.Linkname == "" || len(h.Linkname) > 4096 {
+			if !validDataLink(name, h.Linkname) {
 				return errors.New("invalid symbolic link")
 			}
 			if root != nil {
@@ -375,6 +392,30 @@ func migrateData(oldRoot, newRoot string) error {
 	return os.RemoveAll(seed)
 }
 
+// Probe both rename operations on the actual destination filesystem before
+// downloading firmware or streaming a large backup from a document provider.
+func checkDataExchange() error {
+	tmp, err := os.MkdirTemp(".", ".exchange-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	a, b, c := filepath.Join(tmp, "a"), filepath.Join(tmp, "b"), filepath.Join(tmp, "c")
+	if err = os.Mkdir(a, 0700); err != nil {
+		return err
+	}
+	if err = os.Mkdir(b, 0700); err != nil {
+		return err
+	}
+	if err = unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, c, unix.RENAME_NOREPLACE); err != nil {
+		return fmt.Errorf("atomic rename unavailable: %w", err)
+	}
+	if err = unix.Renameat2(unix.AT_FDCWD, c, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE); err != nil {
+		return fmt.Errorf("atomic exchange unavailable: %w", err)
+	}
+	return nil
+}
+
 func exchangeData(active, other string) error {
 	for _, path := range []string{active, other} {
 		if err := realDir(path); err != nil {
@@ -419,6 +460,9 @@ func userData(args []string) error {
 		fmt.Println(version, build)
 		return nil
 	case "size":
+		if err = checkDataExchange(); err != nil {
+			return err
+		}
 		var size int64
 		err = visitData(dir, func(_ string, h *tar.Header) error { size += 4096 + ((h.Size + 4095) &^ 4095); return nil })
 		if err == nil {
@@ -440,10 +484,13 @@ func userData(args []string) error {
 		const prior = "root.previous"
 		if action == "publish" {
 			v, b, e := systemRelease("root.new")
-			if e != nil || v != "27.3.1" || b != "24C101" {
+			if e != nil || v != phoneVersion || b != phoneBuild {
 				return errors.New("unexpected upgrade version")
 			}
 			if _, e = dataVolume("root.new"); e != nil {
+				return e
+			}
+			if e = syncRoot("root.new"); e != nil {
 				return e
 			}
 			if e = unix.Renameat2(unix.AT_FDCWD, "root.new", unix.AT_FDCWD, prior, unix.RENAME_NOREPLACE); e != nil {
@@ -459,6 +506,12 @@ func userData(args []string) error {
 		return exchangeData(root, prior)
 	case "import", "undo":
 		if action == "import" {
+			if _, err = os.Lstat(snapshot); !os.IsNotExist(err) {
+				return errors.New("recovery snapshot already exists or is inaccessible")
+			}
+			if err = checkDataExchange(); err != nil {
+				return err
+			}
 			const staging = "data.new"
 			if err = os.RemoveAll(staging); err != nil {
 				return err
@@ -473,6 +526,9 @@ func userData(args []string) error {
 			}
 			available := int64(fs.Bavail)*int64(fs.Bsize) - (256 << 20)
 			if err = readData(bufio.NewReaderSize(os.Stdin, 256<<10), staging, model, build, available); err != nil {
+				return err
+			}
+			if err = syncRoot(staging); err != nil {
 				return err
 			}
 			if err = unix.Renameat2(unix.AT_FDCWD, staging, unix.AT_FDCWD, snapshot, unix.RENAME_NOREPLACE); err != nil {

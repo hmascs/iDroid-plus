@@ -27,7 +27,7 @@ import dev.idroid.panel.ui.Floating;
  */
 public class MainActivity extends Activity {
     static final String ACTION_GUEST_SETUP = "dev.idroid.panel.OPEN_GUEST_SETUP";
-    static final String ACTION_MAC_RESTARTED = "dev.idroid.panel.MAC_RESTARTED";
+    static final String ACTION_GUEST_RESTARTED = "dev.idroid.panel.MAC_RESTARTED";
     /** Wait before re-hiding unexpectedly visible bars so transient swipe peeks are not fought. */
     private static final long IMMERSIVE_REHIDE_DELAY_MS = 500;
 
@@ -676,7 +676,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(android.content.Intent intent) {
         super.onNewIntent(intent);
-        if (ACTION_MAC_RESTARTED.equals(intent.getAction())) {
+        if (ACTION_GUEST_RESTARTED.equals(intent.getAction())) {
             if (!isFinishing() && !isDestroyed()) recreate();
             return;
         }

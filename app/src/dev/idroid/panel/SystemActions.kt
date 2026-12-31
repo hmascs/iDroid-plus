@@ -90,7 +90,7 @@ internal fun SettingsActivity.maintain(device: Device, action: Maintenance) {
                 result.onSuccess {
                     val screen = Intent(this, MainActivity::class.java)
                     if (action == Maintenance.SETUP) screen.action = MainActivity.ACTION_GUEST_SETUP
-                    else if (device == Device.MAC) screen.action = MainActivity.ACTION_MAC_RESTARTED
+                    else if (device == Device.MAC) screen.action = MainActivity.ACTION_GUEST_RESTARTED
                     reopen(screen)
                 }.onFailure {
                     Log.w("iDroid", "Guest maintenance failed ($action)", it)
@@ -120,7 +120,7 @@ internal fun SettingsActivity.startSafely() {
                     startingSafely = false
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     if (failure != null) say(getString(R.string.safe_failed) + failure)
-                    else reopen(Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_MAC_RESTARTED))
+                    else reopen(Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_GUEST_RESTARTED))
                 }
             }
         }.show()

@@ -54,8 +54,8 @@ enum Device {
             new long[] {11_201_016_522L, 0L, 10_000_000L, 10_000_000L, 300_000_000L},
             24_000_000_000L, 352f / 430f, 352),
     /**
-     * iPad mini (6th generation), Wi-Fi: the phone's chip (A15) and the phone's build of the
-     * system, as iPadOS. Its firmware is laid out as the phone's is, OS cryptex and all.
+     * iPad mini (6th generation), Wi-Fi. Its A15 firmware uses the same layout
+     * as the phone with an independent iPadOS build.
      */
     PAD("iPad14,1", "iPad mini (6th generation)", "iPad", "iPadOS", "27.2.1", "24B156", "pad",
             "https://updates.cdn-apple.com/2026FallFCS/3817acb0-03ca-45b0-9e74-e37622c5d7a6/"

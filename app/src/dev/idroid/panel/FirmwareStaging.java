@@ -23,6 +23,25 @@ final class FirmwareStaging {
                 && Files.isDirectory(dir(home).toPath(), NOFOLLOW_LINKS);
     }
 
+    static File trash(File home) {
+        return new File(home, "maintenance.trash");
+    }
+
+    // Detach a snapshot before deleting any of its files. If cleanup is interrupted,
+    // the remaining files can only be cleaned up, never selected for recovery.
+    static File detach(File home, File snapshot) throws IOException {
+        File trash = trash(home);
+        String name = snapshot.getName();
+        if (!home.equals(snapshot.getParentFile())
+                || !(name.equals("root.previous") || name.matches("data[.]previous-[A-Za-z0-9]+"))
+                || !Files.isDirectory(home.toPath(), NOFOLLOW_LINKS)
+                || !Files.isDirectory(snapshot.toPath(), NOFOLLOW_LINKS)
+                || !Files.notExists(trash.toPath(), NOFOLLOW_LINKS))
+            throw new IOException("Cannot detach " + name);
+        Files.move(snapshot.toPath(), trash.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+        return trash;
+    }
+
     static void clear(File home) throws IOException {
         if (!exists(home)) throw new IOException("No staging directory");
         // 只清理解包目录。固件内的符号链接只删除链接本身，中断后可再次清理。

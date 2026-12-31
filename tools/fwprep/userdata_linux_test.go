@@ -60,7 +60,7 @@ func TestDataArchive(t *testing.T) {
 		}
 	}
 	restore := t.TempDir()
-	if err := readData(bytes.NewReader(out.Bytes()), restore, phoneDevice, "24B156", 1000); err != nil {
+	if err := readData(bytes.NewReader(out.Bytes()), restore, phoneDevice, "24B156", 1<<20); err != nil {
 		t.Fatal(err)
 	}
 	p := filepath.Join(restore, "mobile/Documents/photo")
@@ -80,11 +80,11 @@ func TestDataArchive(t *testing.T) {
 	}
 	raw := out.Bytes()
 	for _, bad := range [][]byte{raw[:len(raw)-1], raw[:len(raw)/2], append(bytes.Clone(raw), 0), bytes.Replace(raw, []byte("user content"), []byte("fake content"), 1)} {
-		if readData(bytes.NewReader(bad), "", phoneDevice, "24B156", 1000) == nil {
+		if readData(bytes.NewReader(bad), "", phoneDevice, "24B156", 1<<20) == nil {
 			t.Fatal("accepted damaged input")
 		}
 	}
-	if readData(bytes.NewReader(raw), "", phoneDevice, "24C101", 1000) == nil || readData(bytes.NewReader(raw), "", "iPad14,1", "24B156", 1000) == nil || readData(bytes.NewReader(raw), "", phoneDevice, "24B156", 1) == nil {
+	if readData(bytes.NewReader(raw), "", phoneDevice, "24C101", 1<<20) == nil || readData(bytes.NewReader(raw), "", "iPad14,1", "24B156", 1<<20) == nil || readData(bytes.NewReader(raw), "", phoneDevice, "24B156", 1) == nil {
 		t.Fatal("missing preconditions")
 	}
 }
@@ -106,7 +106,7 @@ func TestDataArchivePaths(t *testing.T) {
 			hash := sha256.Sum256(out.Bytes())
 			out.Write(hash[:])
 			dest := t.TempDir()
-			if readData(out, dest, phoneDevice, "test", 1024) == nil {
+			if readData(out, dest, phoneDevice, "test", 1<<20) == nil {
 				t.Fatal("accepted", path)
 			}
 		})
@@ -142,8 +142,8 @@ func TestDataUpgrade(t *testing.T) {
 	if v, _, _ := systemRelease("root"); v != "27.2.1" {
 		t.Fatal("lost old root", v)
 	}
-	if err := os.Rename("root.previous", "root.new"); err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat("root.previous"); !os.IsNotExist(err) {
+		t.Fatal("failed flush published a snapshot")
 	}
 	syncRoot = flush
 	if err := userData([]string{"publish", phoneDevice}); err != nil {
@@ -160,4 +160,74 @@ func TestDataUpgrade(t *testing.T) {
 	}
 	check(p, "original")
 	check(filepath.Join("root.previous", p[len("root/"):]), "after")
+}
+
+func TestDataLinks(t *testing.T) {
+	for _, target := range []string{"/data/local/tmp", "/storage/emulated/0", "/proc/self/fd/1", "../../../../escape", "/var/../sdcard/x"} {
+		if validDataLink("mobile/link", target) {
+			t.Fatal(target)
+		}
+	}
+	for _, target := range []string{"/private/var/mobile", "../keybags", "../../../usr/lib"} {
+		if !validDataLink("mobile/link", target) {
+			t.Fatal(target)
+		}
+	}
+}
+
+func TestDataImport(t *testing.T) {
+	t.Chdir(t.TempDir())
+	dir := volumeFixture(t, "root", phoneVersion, phoneBuild)
+	photo := filepath.Join("mobile", "Documents", "photo")
+	var backup bytes.Buffer
+	if err := exportData(dir, phoneDevice, phoneBuild, &backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, photo), []byte("current"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	restore := func(data []byte) error {
+		if err := os.WriteFile("backup", data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open("backup")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		old := os.Stdin
+		os.Stdin = f
+		defer func() { os.Stdin = old }()
+		return userData([]string{"import", phoneDevice})
+	}
+	check := func(path, want string) {
+		t.Helper()
+		b, err := os.ReadFile(path)
+		if err != nil || string(b) != want {
+			t.Fatal(path, err, string(b))
+		}
+	}
+	raw := backup.Bytes()
+	for _, bad := range [][]byte{raw[:len(raw)-1], bytes.Replace(raw, []byte(phoneBuild), []byte("24B156"), 1)} {
+		if restore(bad) == nil {
+			t.Fatal("invalid import succeeded")
+		}
+		check(filepath.Join(dir, photo), "current")
+	}
+	if err := restore(raw); err != nil {
+		t.Fatal(err)
+	}
+	if restore(raw) == nil {
+		t.Fatal("overwrote recovery snapshot")
+	}
+	previous := filepath.Join("data.previous-"+phoneBuild, photo)
+	check(previous, "current")
+	check(filepath.Join(dir, photo), "user content")
+	if err := userData([]string{"undo", phoneDevice}); err != nil {
+		t.Fatal(err)
+	}
+	check(previous, "user content")
+	check(filepath.Join(dir, photo), "current")
+	check("root/sbin/launchd", "SYSTEM ONLY")
+	check("root/private/preboot/firmware.dmg", "NEVER EXPORT")
 }

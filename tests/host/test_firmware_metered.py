@@ -52,6 +52,8 @@ STUBS = {
     "dev.idroid.panel.Device": """
         static final int SIZE = 48 << 20;
         static final Device ONE = new Device();
+        static final Device PHONE = new Device();
+        final String build = "fixture";
         String ipswUrl;
         final long ipswSize = SIZE;
         final String[] members = {"firmware.aea"};

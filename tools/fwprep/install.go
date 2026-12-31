@@ -20,6 +20,8 @@ import (
 // The IPSW and the members of it the app downloads, with their sizes unpacked: as in
 // FirmwareDownload.java, which changes with them (it has the device tree's packed size).
 const (
+	phoneVersion   = "27.3.1"
+	phoneBuild     = "24C101"
 	ipswSize       = 11565832408
 	systemImage    = "141-80802-107.dmg.aea"
 	systemSize     = 8455716864
@@ -360,12 +362,23 @@ func install(args []string) error {
 		if err := checkVisionRoot(*root); err != nil {
 			return err
 		}
+	}
+	if *device == phoneDevice {
+		v, b, e := systemRelease(*root)
+		if e != nil {
+			return fmt.Errorf("iOS version: %w", e)
+		}
+		if v != phoneVersion || b != phoneBuild {
+			return fmt.Errorf("unexpected iOS version %s (%s)", v, b)
+		}
+	}
+	if *device == visionDevice || *device == phoneDevice {
 		dt, _, err := readDeviceTree(treePath)
 		if err != nil {
-			return fmt.Errorf("visionOS device tree: %w", err)
+			return fmt.Errorf("device tree: %w", err)
 		}
-		if m, _ := dt.prop("model"); cstr(m) != visionDevice {
-			return fmt.Errorf("visionOS: unexpected device tree model %q", cstr(m))
+		if m, _ := dt.prop("model"); cstr(m) != *device {
+			return fmt.Errorf("unexpected device tree model %q", cstr(m))
 		}
 	}
 	if err := patchCache(cacheDir); err != nil {

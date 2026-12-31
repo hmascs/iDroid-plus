@@ -45,8 +45,9 @@ class MaintenanceActivity : ScreenActivity() {
 
     private fun openGuest() {
         if (SystemMaintenance.active != null) return
+        SystemMaintenance.result = null
         startActivity(Intent(this, MainActivity::class.java)
-            .setAction(MainActivity.ACTION_MAC_RESTARTED)
+            .setAction(MainActivity.ACTION_GUEST_RESTARTED)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK))
         finish()
     }
@@ -165,7 +166,7 @@ class MaintenanceActivity : ScreenActivity() {
                     action(Task.UNDO, R.string.maintenance_undo, false)
                     action(Task.CLEAR_DATA, R.string.maintenance_clear_data, true)
                 }
-                if (FirmwareStaging.exists(home) || File(home, "data.new").exists())
+                if (FirmwareStaging.exists(home) || File(home, "data.new").exists() || FirmwareStaging.trash(home).exists())
                     action(Task.CLEAR_TEMP, R.string.maintenance_clear_temp, true)
             }
             if (recovery.isNotEmpty()) SectionCard(Section(recovery, footer = getString(R.string.maintenance_recovery)))

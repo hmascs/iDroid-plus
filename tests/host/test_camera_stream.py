@@ -89,6 +89,10 @@ class CameraStreamTest(unittest.TestCase):
                       [("Back Camera", 5), ("Front Camera", 7), ("Back Camera", 5)],
                       2, package="dev.idroid.test")
 
+    def test_telephoto_uses_dedicated_mode_and_returns_to_main(self):
+        self.run_main({"Back Camera": {}, "Back Telephoto Camera": {}}, [],
+                      [("Back Camera", 5), ("Back Telephoto Camera", 12), ("Back Camera", 5)], 1)
+
     def test_ultra_wide_only_is_checked_and_reopened(self):
         self.run_main({"Back Ultra Wide Camera": {}}, [],
                       [("Back Ultra Wide Camera", 6), ("Back Ultra Wide Camera", 6)], 1)

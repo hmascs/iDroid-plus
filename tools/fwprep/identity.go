@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,18 +61,10 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if strings.HasPrefix(model, "iPad") {
 		lines = append(lines, "hostname=iPad")
 	}
-	var sv struct {
-		ProductVersion      string
-		ProductBuildVersion string
-	}
-	root := filepath.Join(dir, "../../../..")
-	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
-		if _, err := plist.Unmarshal(b, &sv); err == nil {
-			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
-		}
-	}
-	// Older phone roots without a readable version keep the kernel defaults.
-	if model == phoneModel && (sv.ProductVersion == "" || sv.ProductBuildVersion == "") {
+	version, build, err := systemRelease(filepath.Join(dir, "../../../.."))
+	if err == nil {
+		lines = append(lines, "os_version="+version, "os_build="+build)
+	} else if model == phoneModel {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -82,4 +75,19 @@ func writeIdentity(dir string, dt *dtNode) error {
 			fmt.Sprintf("panel_ppi=%d", p[2]))
 	}
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
+}
+
+func systemRelease(root string) (string, string, error) {
+	var v struct{ ProductVersion, ProductBuildVersion string }
+	raw, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return "", "", err
+	}
+	if _, err = plist.Unmarshal(raw, &v); err != nil {
+		return "", "", err
+	}
+	if v.ProductVersion == "" || v.ProductBuildVersion == "" {
+		return "", "", errors.New("missing system version")
+	}
+	return v.ProductVersion, v.ProductBuildVersion, nil
 }

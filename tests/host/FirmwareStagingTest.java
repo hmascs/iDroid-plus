@@ -84,6 +84,21 @@ public final class FirmwareStagingTest {
             reject(phone);
             FirmwareStaging.clear(watch.toFile());
             check(Files.notExists(watch.resolve("root.new")), watch);
+            Path previous = phone.resolve("root.previous");
+            write(previous.resolve("sbin/launchd"));
+            Path trash = FirmwareStaging.detach(phone.toFile(), previous.toFile()).toPath();
+            check(Files.notExists(previous) && Files.exists(trash.resolve("sbin/launchd")), trash);
+            Path data = phone.resolve("data.previous-24C101");
+            write(data.resolve("mobile/file"));
+            for (Path refused : new Path[]{data, phone.resolve("root")}) {
+                try {
+                    FirmwareStaging.detach(phone.toFile(), refused.toFile());
+                    throw new AssertionError(refused);
+                } catch (IOException expected) { }
+            }
+            clean(trash);
+            FirmwareStaging.detach(phone.toFile(), data.toFile());
+            check(Files.notExists(data) && Files.exists(trash.resolve("mobile/file")), trash);
             links(dir);
             for (Path file : kept) check(java.util.Arrays.equals(Files.readAllBytes(file), new byte[]{42}), file);
             System.out.println("FirmwareStagingTest passed");

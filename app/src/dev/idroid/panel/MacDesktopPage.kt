@@ -286,7 +286,7 @@ internal class MacDesktopPage(a: SettingsActivity) : MacComputerPage(a) {
                 a.changed()
                 // The settings stay: the command to type on the computer is here.
                 a.startActivity(
-                    Intent(a, MainActivity::class.java).setAction(MainActivity.ACTION_MAC_RESTARTED)
+                    Intent(a, MainActivity::class.java).setAction(MainActivity.ACTION_GUEST_RESTARTED)
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
                 )
             }
