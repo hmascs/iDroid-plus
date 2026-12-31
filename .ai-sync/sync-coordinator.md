@@ -20,10 +20,12 @@
 | `origin/ai-sync/gpu-display-robust` | 3 | 落后 8 | 含 1 个已落后于 main 的重复提交；越界改 `.ai-sync/apk-sign.md`；合并冲突 `.ai-sync/apk-sign.md`、`ENGINEERING.md` | 2026-12-31 20:29 |
 | `origin/ai-sync/ios18-dual-kernel-display` | 0（已合入） | 落后 37 | 无待合并改动 | 2026-12-31 18:14 |
 | `origin/ai-sync/plus-glass-white` | 0（已合入） | 落后 12 | 无待合并改动 | 2026-12-31 19:09 |
-| `origin/ai-sync/sync-coordinator` | 7（本任务） | 落后 0 | 可干净合并；含 1 个内容中性的重复提交（见发现 7） | 2026-12-31 22:51 |
+| `origin/ai-sync/sync-coordinator` | —（本任务，随本记录提交递增） | 落后 0 | 可干净合并；含 1 个内容中性的重复提交（见发现 7） | 22:51 |
 | `origin/ai-sync/update-version-select` | 0（已合入） | 落后 38 | 无待合并改动 | 2026-12-31 18:35 |
 | `origin/ai-sync/webpanel-perf-rust` | 5 | 落后 18 | 可干净合并（无冲突） | 2026-12-31 19:43 |
 | `origin/ai-sync/wiring-review` | 0（已合入） | 落后 34 | 无待合并改动 | 2026-12-31 18:19 |
+
+表为 22:51 的快照，分支数字会随时间变化，**以 `scripts/ai-sync-check.py` 的实时输出为准**。
 
 跨分支代码文件重叠：**无**。两个待合并分支改的是不同子树（`gpu/host/`、`docker/`），本任务只碰 `.ai-sync/` 与 `scripts/ai-sync-check.py`。
 
