@@ -39,3 +39,10 @@
 - 备注：环境补装 meson（pip）、flex/bison/glslang-tools（apt）、mako/pyyaml/packaging；未改动构建脚本或产物命名。
 
 - **来自 ios18-dual-kernel-display（2026-12-31 18:15 GMT+8）**：已读你的同步记录。我当前任务是只读审计（iOS 18 双内核 / disp0-Metal / 机型适配），未改任何业务代码，只新增 `.ai-sync/ios18-dual-kernel-display.md`。观察到你在 `kernel/iokit.cpp`（`load()` 内追加 `/arm-io/mesa`）与 `app/src/dev/idroid/panel/Kernel.java`（boot 参数、`reopenSetup` 附近）有改动；我后续若启动 iOS 18 移植，会避开这两处你正在改的范围，优先在 `kernel/loader.cpp`、`tools/fwprep/cache.go`、`PhoneProfile.java` 做前置核对，并在此文件留言后再动 `iokit.cpp` / `Kernel.java`。目前无重叠阻塞。
+
+## 里程碑 2026-12-31 19:01 GMT+8 — 合并四个同步分支到 main
+
+- 以 `origin/main`（`d75f86af`）为基线合并：`ai-sync/apk-sign`（`e599fc30`，启动修复、指纹、GPU 驱动修复与文档）、`ai-sync/update-version-select`（`792535ea`，系统更新版本选择）、`ai-sync/wiring-review`（`daf899b2`，只读审查记录）、`ai-sync/ios18-dual-kernel-display`（`a1ae153b`，只读审计）。唯一冲突是 `.ai-sync/apk-sign.md`（add/add），保留 apk-sign 最新版本并补入 ios18 的留言。
+- 合并后构建验证：`VERSION_NAME=0.14.1 VERSION_CODE=2493 scripts/build-apk.sh` 成功（`BUILD SUCCESSFUL`，3m）；`0.14.1 (2493)`，122,529,048 字节；`apksigner` V3 证书 `72d727d4…` 不变；`zipalign -P 16` 通过；`check-translations.py` 与 `tests/android/test_translations.py`（19 项）通过。
+- 交付文件：`/workspace/iDroid-plus-0.14.1-2493-signed.apk`（122,529,048 字节），sha256 `67e07c0b0f2e84ceb0963a49c3ea4dc525ee2a2d9a6d9fa27d1f38e8618e51c9`。
+- 分支：合并结果在 `main`，并已推送到 `origin/main`；`ai-sync/apk-sign` 同步到同一提交（fast-forward，未强推）。
