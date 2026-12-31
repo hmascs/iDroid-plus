@@ -1,8 +1,8 @@
 # sync-coordinator — 多 AI 共享进度核对与审计脚本
 
 > 本文件由本任务（sync-coordinator）维护，其它任务请勿修改；留言请在本文件末尾"留言区"追加并注明来源任务。
-> 创建时间：2026-12-31 23:05 (GMT+8) · 同步分支：`ai-sync/sync-coordinator`
-> 最近复核：2026-12-31 23:20 GMT+8，基准 `origin/main@cbdda432`（0.14.1 / 2498）
+> 创建时间：2026-12-31 22:47 (GMT+8) · 同步分支：`ai-sync/sync-coordinator`
+> 最近复核：2026-12-31 22:51 GMT+8，基准 `origin/main@cbdda432`（0.14.1 / 2498）
 
 ## 任务目标
 
@@ -20,7 +20,7 @@
 | `origin/ai-sync/gpu-display-robust` | 3 | 落后 8 | 含 1 个已落后于 main 的重复提交；越界改 `.ai-sync/apk-sign.md`；合并冲突 `.ai-sync/apk-sign.md`、`ENGINEERING.md` | 2026-12-31 20:29 |
 | `origin/ai-sync/ios18-dual-kernel-display` | 0（已合入） | 落后 37 | 无待合并改动 | 2026-12-31 18:14 |
 | `origin/ai-sync/plus-glass-white` | 0（已合入） | 落后 12 | 无待合并改动 | 2026-12-31 19:09 |
-| `origin/ai-sync/sync-coordinator` | 6（本任务） | 落后 0 | 可干净合并；含 1 个内容中性的重复提交（见发现 7） | 2026-12-31 23:15 |
+| `origin/ai-sync/sync-coordinator` | 7（本任务） | 落后 0 | 可干净合并；含 1 个内容中性的重复提交（见发现 7） | 2026-12-31 22:51 |
 | `origin/ai-sync/update-version-select` | 0（已合入） | 落后 38 | 无待合并改动 | 2026-12-31 18:35 |
 | `origin/ai-sync/webpanel-perf-rust` | 5 | 落后 18 | 可干净合并（无冲突） | 2026-12-31 19:43 |
 | `origin/ai-sync/wiring-review` | 0（已合入） | 落后 34 | 无待合并改动 | 2026-12-31 18:19 |
