@@ -534,6 +534,11 @@ int main() {
     snprintf(child.path, sizeof child.path, "/usr/libexec/remindd");
     started(start);
     host_memory(18);
+    // shed_under_pressure() keeps the swap policy off for the first kSwapPolicyBootGraceNs
+    // of a boot, counted from the first look it takes. Start this timeline two minutes into
+    // the boot so the grace ends at 60 s, where the windows below expect it.
+    fake_now = start - (p::kSwapPolicyBootGraceNs / kSec - 60) * kSec;
+    p::shed_under_pressure();
     const int grace = run(0, 60, 5);
     // Between the end of boot grace (60s) and normal idle-exit (90s)
     // only a clean opted-in daemon gets the shorter idle window.
@@ -571,6 +576,12 @@ int main() {
       return 1;
     }
     puts("ok tight swap accelerates only the opted-in daemon at 60-90s");
+    // On > 6.5 GiB phones the swap policy sheds idle daemons only while the guest is also
+    // crowded (more than 140 live processes): keep that many around for the swap scenarios.
+    for (int i = 100; i < 250; ++i) {
+      table.procs[i].used = true;
+      table.procs[i].pid = table.procs[i].host_pid = 100000 + i;
+    }
     snprintf(child.path, sizeof child.path, "/usr/libexec/remindd");
     started(start);
     host_memory(18);
