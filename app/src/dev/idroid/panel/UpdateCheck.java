@@ -423,7 +423,9 @@ final class UpdateCheck {
             b.setNegativeButton(R.string.update_later, null);
             b.setNeutralButton(R.string.update_page, (d, w) -> open(a, r.page));
         }
-        b.show().<TextView>findViewById(android.R.id.message).setTextIsSelectable(true);
+        // A Compose window attaches its selectable message on the first frame.
+        TextView notes = b.show().findViewById(android.R.id.message);
+        if (notes != null) notes.setTextIsSelectable(true);
     }
 
     static String currentVersion(Context c) {

@@ -25,6 +25,7 @@ internal class SettingsSearch(private val a: SettingsActivity) {
     private val folded = HashMap<Int, String>()
 
     /** Not for the main thread: some thousand texts. */
+    @Synchronized
     fun index(): List<Row> = Pages.entries.flatMap { entry ->
         val page = entry.make(a)
         if (!page.available) return@flatMap emptyList()

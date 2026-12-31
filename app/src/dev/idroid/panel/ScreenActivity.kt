@@ -21,12 +21,15 @@ import dev.idroid.panel.ui.GlassTier
 import dev.idroid.panel.ui.IdroidTheme
 import dev.idroid.panel.ui.LocalGlassTier
 import dev.idroid.panel.ui.Palette
+import dev.idroid.panel.ui.ScreenNotices
 
 /** An activity drawn with Compose: in the app's language and colours, and up to the screen's edges. */
 abstract class ScreenActivity : ComponentActivity() {
     /** Counts what may have changed what is shown: it is made anew from what is stored. */
     internal var revision by mutableIntStateOf(0)
     internal var look by mutableIntStateOf(ThemePrefs.SYSTEM)
+
+    internal val notices = ScreenNotices()
 
     @Composable
     protected abstract fun Content()
@@ -40,8 +43,11 @@ abstract class ScreenActivity : ComponentActivity() {
         setContent {
             val dark = dark(look)
             LaunchedEffect(dark) { bars(dark) }
-            IdroidTheme(dark) {
-                CompositionLocalProvider(LocalGlassTier provides remember(revision) { GlassTier.of(this) }) { Content() }
+            CompositionLocalProvider(LocalGlassTier provides remember(revision) { GlassTier.of(this) }) {
+                IdroidTheme(dark) {
+                    Content()
+                    notices.Host()
+                }
             }
         }
     }

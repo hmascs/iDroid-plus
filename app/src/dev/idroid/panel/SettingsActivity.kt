@@ -10,8 +10,9 @@ import android.icu.text.ListFormatter
 import android.net.Uri
 import android.os.Bundle
 import android.view.Display
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -23,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -37,20 +39,27 @@ import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.SearchField
 import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SectionCard
+import dev.idroid.panel.ui.SettingsTabs
 import dev.idroid.panel.ui.Text
+import dev.idroid.panel.ui.hasTabs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 
 /**
  * The app's settings, which the launcher's shortcut opens (a long press on the app's icon,
- * res/xml/shortcuts.xml): a page of [Pages], the first one if none is asked for. Each page opened
- * from another is an activity of its own above it, so that going back shows where it leads. They are
+ * res/xml/shortcuts.xml): a page of [Pages], the first one if none is asked for. The three tabs share a window. Other pages
+ * open above their parent so that Back returns to it. Settings are
  * a task of their own (AndroidManifest.xml): opening them leaves iOS's where it is.
  */
 class SettingsActivity : ScreenActivity() {
     private lateinit var model: String
-    private lateinit var entry: Pages
+    private var entry by mutableStateOf(Pages.MAIN)
+    private var tabbed = false
+    private var opening = false
+    private val tabs = mutableMapOf<Pages, SettingsPage>()
     private lateinit var page: SettingsPage
     /** The title of a row to point out: what was searched for. */
     private var focus by mutableStateOf<String?>(null)
@@ -60,11 +69,33 @@ class SettingsActivity : ScreenActivity() {
         super.onCreate(savedInstanceState)
         model = Device.current(this).model
         val wanted = intent.getStringExtra(EXTRA_PAGE)
-        entry = Pages.entries.find { it.name == wanted } ?: Pages.MAIN
+        tabbed = hasTabs && wanted == null
+        val selected = if (tabbed) savedInstanceState?.getString(EXTRA_PAGE) else wanted
+        entry = Pages.entries.find { it.name == selected } ?: Pages.MAIN
         page = entry.make(this)
+        if (tabbed) tabs[entry] = page
         if (!page.available) finish()
-        if (savedInstanceState == null) focus = intent.getStringExtra(EXTRA_FOCUS)
+        focus = if (savedInstanceState == null) intent.getStringExtra(EXTRA_FOCUS)
+            else savedInstanceState.getString(EXTRA_FOCUS)
         WindowBrightness.apply(this)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(EXTRA_PAGE, entry.name)
+        outState.putString(EXTRA_FOCUS, focus)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun selectTab(next: Pages) {
+        if (!tabbed || next == entry || opening || !inFront) return
+        val target = tabs.getOrPut(next) { next.make(this) }
+        if (!target.available) return
+        page.left()
+        focus = null
+        page = target
+        entry = next
+        changed()
+        target.shown()
     }
 
     override fun onStart() {
@@ -90,7 +121,8 @@ class SettingsActivity : ScreenActivity() {
         // Each page has a window of its own, and the brightness is the window's.
         WindowBrightness.apply(this)
         // Another device than the one whose settings these are.
-        if (Device.current(this).model != model) return if (entry == Pages.MAIN) recreate() else finish()
+        if (Device.current(this).model != model) return if (tabbed || entry == Pages.MAIN) recreate() else finish()
+        opening = false
         inFront = true
         page.shown()
     }
@@ -134,7 +166,15 @@ class SettingsActivity : ScreenActivity() {
 
     @Composable
     override fun Content() {
-        if (entry == Pages.MAIN) return Main()
+        val states = rememberSaveableStateHolder()
+        BackHandler(tabbed && entry != Pages.MAIN) { selectTab(Pages.MAIN) }
+        states.SaveableStateProvider(entry.name) {
+            if (entry == Pages.MAIN) Main() else Detail()
+        }
+    }
+
+    @Composable
+    private fun Detail() {
         // Read here and not only where they are drawn: what ends while the page is open changes
         // them, and settle() below has to run then.
         val sections = rows().value
@@ -142,7 +182,15 @@ class SettingsActivity : ScreenActivity() {
         LaunchedEffect(revision) {
             waiting = withContext(Dispatchers.IO) { BootedSettings.waiting(applicationContext) }
         }
-        Page(getString(page.title), getString(R.string.back), ::finish, if (waiting > 0) { { Restart(waiting) } } else null) {
+        val bottom: (@Composable () -> Unit)? = if (!tabbed && waiting == 0) null else {
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (waiting > 0) Restart(waiting)
+                    if (tabbed) SettingsTabs(entry, ::selectTab)
+                }
+            }
+        }
+        Page(getString(page.title), getString(R.string.back), if (tabbed) null else ::finish, bottom) {
             page.Header()
             sections.forEach { SectionCard(it, focus) }
         }
@@ -151,27 +199,55 @@ class SettingsActivity : ScreenActivity() {
 
     /** The page's rows, made anew when something of them changed, not each time they are drawn. */
     @Composable
-    private fun rows() = remember(revision) { derivedStateOf { page.sections() } }
+    private fun rows() = remember(revision, page) {
+        val current = page
+        derivedStateOf { current.sections() }
+    }
 
     /** The first page: the others, or, while something is typed below, what of them has it. */
     @Composable
     private fun Main() {
         var query by rememberSaveable { mutableStateOf("") }
-        var index by remember { mutableStateOf<List<SettingsSearch.Row>?>(null) }
         val typed = query.isNotBlank()
-        LaunchedEffect(typed, revision) {
-            if (typed) index = withContext(Dispatchers.Default) { search.index() }
+        var attempt by remember { mutableIntStateOf(0) }
+        var index by remember(typed, revision, attempt) { mutableStateOf<List<SettingsSearch.Row>?>(null) }
+        var found by remember(query, index) { mutableStateOf<List<SettingsSearch.Row>?>(null) }
+        var failed by remember(typed, revision, attempt) { mutableStateOf(false) }
+        LaunchedEffect(typed, revision, attempt) {
+            if (!typed) return@LaunchedEffect
+            try {
+                index = withContext(Dispatchers.Default) { search.index() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed = true
+            }
+        }
+        LaunchedEffect(query, index) {
+            val current = index ?: return@LaunchedEffect
+            delay(120)
+            found = withContext(Dispatchers.Default) { SettingsSearch.find(current, query) }
         }
         BackHandler(typed) { query = "" }
         val sections by rows()
-        Page(getString(page.title), getString(R.string.back), null, {
+        val field: @Composable () -> Unit = {
             SearchField(query, getString(R.string.settings_search_hint), getString(android.R.string.cancel)) {
                 query = it
-                focus = null  // it was pointed out
+                focus = null
             }
+        }
+        Page(getString(page.title), getString(R.string.back), null, {
+            if (tabbed) SettingsTabs(entry, ::selectTab) else field()
         }) {
+            if (tabbed) field()
             if (!typed) return@Page sections.forEach { SectionCard(it, focus) }
-            val rows = SettingsSearch.find(index ?: return@Page, query)
+            if (failed) return@Page SectionCard(Section(listOf(
+                RowItem(getString(R.string.ui_retry), getString(R.string.search_failed), mark = Mark.FAILED,
+                    action = true) { attempt++ },
+            )))
+            val rows = found ?: return@Page SectionCard(Section(listOf(
+                RowItem(getString(R.string.search_loading), mark = Mark.BUSY),
+            )))
             if (rows.isEmpty()) return@Page Text(
                 getString(R.string.settings_search_empty), Modifier.fillMaxWidth().padding(top = 80.dp),
                 color = LocalPalette.current.secondary, align = TextAlign.Center,
@@ -223,8 +299,12 @@ class SettingsActivity : ScreenActivity() {
 
     // ---- where rows lead ----
 
-    internal fun open(page: Pages, focus: String? = null) =
+    internal fun open(page: Pages, focus: String? = null) {
+        if (opening || isFinishing) return
+        if (tabbed && focus == null && (page == Pages.DEVICE || page == Pages.SUPPORT)) return selectTab(page)
+        opening = true
         startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, page.name).putExtra(EXTRA_FOCUS, focus))
+    }
 
     /** [screen] as if the app had just been started with it: what of the system was shown is over. */
     internal fun reopen(screen: Intent) {
@@ -249,7 +329,7 @@ class SettingsActivity : ScreenActivity() {
     }
 
     internal fun say(text: Int) = say(getString(text))
-    internal fun say(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+    internal fun say(text: String) = notices.show(this, text)
 
     /** Whether a download or an installation is at work, which says so: ending the system would break it. */
     internal fun busy(): Boolean {

@@ -4,7 +4,7 @@ package dev.idroid.panel.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -94,8 +94,8 @@ fun Guide(page: GuidePage, back: String, overlay: Overlay) {
             page, Modifier.fillMaxSize(),
             transitionSpec = {
                 val way = if (targetState.step > initialState.step != rtl) 1 else -1
-                (slideInHorizontally(tween(320)) { way * it / 3 } + fadeIn(tween(220, 60))) togetherWith
-                    (slideOutHorizontally(tween(320)) { -way * it / 3 } + fadeOut(tween(160)))
+                (slideInHorizontally(spring(.86f, 420f)) { way * it / 3 } + fadeIn(spring(1f, 460f))) togetherWith
+                    (slideOutHorizontally(spring(.86f, 420f)) { -way * it / 3 } + fadeOut(spring(1f, 640f)))
             },
             contentKey = { it.step },
         ) { shown ->
@@ -176,11 +176,7 @@ private fun Foot(page: GuidePage, modifier: Modifier) {
         }
         page.action?.let {
             val wide = Modifier.fillMaxWidth().heightIn(min = 54.dp)
-            if (it.quiet) Box(
-                Modifier.glass(CAPSULE).clickable(it.enabled, role = Role.Button, onClick = it.onClick)
-                    .then(wide).padding(horizontal = 20.dp, vertical = 8.dp),
-                Alignment.Center,
-            ) { Text(it.label, style = Type.button, align = TextAlign.Center) }
+            if (it.quiet) QuietButton(it.label, wide, it.enabled, it.onClick)
             else CapsuleButton(it.label, wide, enabled = it.enabled, onClick = it.onClick)
         }
     }

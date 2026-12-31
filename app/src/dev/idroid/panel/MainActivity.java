@@ -1575,6 +1575,7 @@ public class MainActivity extends Activity {
     @Override
     public void onPictureInPictureModeChanged(boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
+        if (bootMovie != null) bootMovie.foreground(resumed && !small);
         // 画中画和窗口焦点回调的顺序因系统而异，缩小时立即停止采集。
         syncMic(!small && resumed && hasWindowFocus());
         bluetooth.focus(resumed && hasWindowFocus() && !small);
@@ -1685,6 +1686,7 @@ public class MainActivity extends Activity {
             return;
         }
         resumed = true;
+        if (bootMovie != null) bootMovie.foreground(!isInPictureInPictureMode());
         if (!WatchActivity.companion) LocalLogs.ensure(this);
         if (batteryDialog != null && Setup.batteryUnrestricted(this)) {
             batteryDialog.dismiss();
@@ -1738,7 +1740,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         android.util.Log.i("iDroidBrightness", "activity pause");
         resumed = false;
-        dismissBootMovie();
+        if (bootMovie != null) bootMovie.foreground(false);
         NacManual.stop();
         if (visionKeyboard != null) visionKeyboard.close();
         bluetooth.focus(false);
@@ -1851,9 +1853,9 @@ public class MainActivity extends Activity {
                 }
                 Kernel.State state = Kernel.boot(app, () -> runOnUiThread(() -> {
                     if (bootRoot == null || !bootCallbackCurrent(startLink, generation)
-                            || !resumed || isInPictureInPictureMode()) return;
+                            || isInPictureInPictureMode()) return;
                     dismissBootMovie();
-                    bootMovie = new BootMovie(bootRoot);
+                    bootMovie = new BootMovie(bootRoot, resumed);
                 }));
                 if (state != Kernel.State.RUNNING) {
                     BackgroundService.stop();
@@ -2358,6 +2360,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        dismissBootMovie();
+        bootRoot = null;
         NacManual.stop();
         stopMaintenance();
         // A replacement activity owns the guest now: a settling lock or deferred

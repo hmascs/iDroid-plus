@@ -13,6 +13,9 @@ plugins {
 
 // What scripts/build-apk.sh prepares: lib/, assets/ and the version it takes from git. A build
 // from an IDE packs what the script last put there.
+// Glasmio uses platform shader APIs. Build the Compose-only version for API 26–32
+// with -PlegacyUi=true, so those devices never load shader-dependent classes.
+val legacyUi = providers.gradleProperty("legacyUi").map(String::toBoolean).orElse(false).get()
 val prepared = rootDir.resolve("build/apk")
 val version = Properties().apply {
     providers.fileContents(layout.file(provider { prepared.resolve("version.properties") })).asText.orNull
@@ -30,7 +33,7 @@ android {
 
     defaultConfig {
         applicationId = "com.antutu.ABenchMark"
-        minSdk = 26
+        minSdk = if (legacyUi) 26 else 33
         targetSdk = 37
         versionName = version.getProperty("name", "0.0-unknown")
         versionCode = version.getProperty("code", "1").toInt()
@@ -40,6 +43,7 @@ android {
         manifest.srcFile("AndroidManifest.xml")
         java.directories.add("src")
         kotlin.directories.add("src")
+        kotlin.directories.add(if (legacyUi) "compat" else "liquid")
         res.directories.add("res")
         assets.directories.add("$prepared/assets")
         jniLibs.directories.add("$prepared/lib")
@@ -116,7 +120,15 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.13.1")
-    implementation("io.github.kyant0:backdrop:2.0.2")
+    if (legacyUi) {
+        implementation("io.github.kyant0:backdrop:2.0.2")
+    } else {
+        val glasmio = "0.1.8"
+        implementation("io.github.neoruaa.glasmio:glasmio-ui:$glasmio")
+        implementation("io.github.neoruaa.glasmio:glasmio-scaffold:$glasmio")
+        implementation("io.github.neoruaa.glasmio:glasmio-glass:$glasmio")
+        implementation("io.github.neoruaa.glasmio:glasmio-icons:$glasmio")
+    }
 }
 
 // The app's classes in build/apk/classes, for the tests that run them on a computer

@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="boot_skip_movie">跳过开机视频</string>
+    <string name="tab_support">支持</string>
+    <string name="ui_retry">重试</string>
+    <string name="search_failed">无法载入设置。</string>
+    <string name="search_loading">正在搜索设置…</string>
+</resources>

@@ -21,7 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -231,7 +231,7 @@ fun IdroidTheme(dark: Boolean, content: @Composable () -> Unit) = CompositionLoc
     LocalPalette provides if (dark) Palette.Dark else Palette.Light,
     LocalFonts provides Fonts.get(LocalContext.current),
     LocalIndication provides Press(if (dark) Palette.Dark.fill else Palette.Light.fill),
-    content = content,
+    content = { PlatformTheme(dark, content) },
 )
 
 /** What a finger does to a row or a button: grey at once, and gone softly. No ripple. */
@@ -247,7 +247,7 @@ private data class Press(val color: Color) : IndicationNodeFactory {
                     when (it) {
                         is PressInteraction.Press -> launch { shown.animateTo(1f, snap()) }
                         is PressInteraction.Release, is PressInteraction.Cancel ->
-                            launch { shown.animateTo(0f, tween(260)) }
+                            launch { shown.animateTo(0f, spring(.82f, 530f)) }
                     }
                 }
             }

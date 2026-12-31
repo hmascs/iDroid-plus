@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="boot_skip_movie">Skip startup video</string>
+    <string name="tab_support">Support</string>
+    <string name="ui_retry">Try again</string>
+    <string name="search_failed">Could not load settings.</string>
+    <string name="search_loading">Searching settings…</string>
+</resources>
