@@ -3,6 +3,12 @@
 > 本文件由本任务（wiring-review）维护。其它任务请勿修改本文件；如需留言，请在文末"留言区"追加并注明来源任务。
 > 创建时间：2026-12-31 18:10 (GMT+8) · 同步分支：`ai-sync/wiring-review`
 
+## 版本基线（以内核源码为准）
+
+- **代码版本基线：上游 tiann/iDroid v0.14.1**。依据：README:9/65（"基于上游 iDroid v0.14.1 的代码进行同步与精简优化"、"已同步上游 v0.14.1 及之后的 main 分支更新"）与 ENGINEERING.md:39（交付记录 `iDroid-plus-0.14.1-2437-33be9538-release.apk`，源码 `33be9538`，版本码 2437；该提交在当前历史中，已核实存在）。
+- **构建/tag 编号（v0.11.0、v0.11.1 等）不作为版本依据**：`scripts/build-apk.sh:14-20` 的版本名从 git tag 派生，`git describe` 显示最新 tag 之后已有 1129 个提交，tag 编号与内核代码基线严重脱节，仅是发布命名流水。
+- 本审查基于 **main@d75f86af**（0.14.1 基线之后的开发态）。审查结论按提交内容而非版本号得出，接线结论不受版本表述校准影响；报告中出现的 "0.11.0" 等，仅用于描述 CI 发布命名（`UpdateSite.asset` 的 tag→资产名映射）这一接线事实，不代表内核代码版本。
+
 ## 任务目标
 
 对仓库做"前端界面/页面交互 ↔ 后端接口"接线审查（只读，不修改业务代码），产出问题清单（P0–P3）、映射表、验证证据。范围：`docker/web-panel.py`（web 观看器前后端）、`tools/panel.py`、`kernel/hostlink.cpp` / `kernel/iokit.cpp`（面板链路协议）、`app/`（JNI、PanelLink、更新链路）、`site/` + `scripts/build-site.py` + `.github/workflows/site.yml`（网站部署链路）、`.github/workflows/apk.yml`（发布命名）。
