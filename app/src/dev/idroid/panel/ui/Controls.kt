@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -29,10 +32,11 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun Ring(done: Float, content: @Composable ColumnScope.() -> Unit) {
     val track = LocalPalette.current.fill
-    val shown by animateFloatAsState(done, tween(500, easing = LinearEasing), label = "ring")
+    val fraction = if (done.isFinite()) done.coerceIn(0f, 1f) else 0f
+    val shown by animateFloatAsState(fraction, tween(500, easing = LinearEasing), label = "ring")
     Box(
-        Modifier.size(212.dp).semantics { progressBarRangeInfo = ProgressBarRangeInfo(done, 0f..1f) }.drawBehind {
-            val line = 14.dp.toPx()
+        Modifier.widthIn(max = 212.dp).fillMaxWidth().aspectRatio(1f).semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }.drawBehind {
+            val line = minOf(14.dp.toPx(), size.minDimension / 8f)
             val at = Offset(line / 2, line / 2)
             val around = Size(size.width - line, size.height - line)
             drawArc(track, 0f, 360f, false, at, around, style = Stroke(line))

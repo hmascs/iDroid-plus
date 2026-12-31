@@ -36,6 +36,9 @@ final class QuickButton extends FrameLayout {
     private final int margin, slop;
     private static final int IDLE_MS = 3000;
     private static final float IDLE_ALPHA = .5f;
+    private final ValueAnimator dock = ValueAnimator.ofFloat(0f, 1f);
+    private float dockX, dockY;
+
     private final ValueAnimator shrinking = new ValueAnimator();
     /** How far it is on its way from the button (0) to the bar (1). */
     private float shrunk;
@@ -54,9 +57,18 @@ final class QuickButton extends FrameLayout {
         height = prefs.getFloat(HEIGHT, .55f);
         margin = dp(12);
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
+        button = new Face(context);
+        dock.setDuration(420);
+        dock.setInterpolator(new android.view.animation.LinearInterpolator());
+        dock.addUpdateListener(animation -> {
+            double t = (float) animation.getAnimatedValue();
+            // Slightly underdamped release, exactly at rest on the final frame.
+            float rest = (float) ((1 - t) * Math.exp(-5 * t) * (Math.cos(7 * t) + .86 * Math.sin(7 * t)));
+            button.setTranslationY(dockY * rest);
+            button.setTranslationX(dockX * rest);
+        });
         shrinking.setDuration(250);
         shrinking.addUpdateListener(a -> shrink((float)a.getAnimatedValue()));
-        button = new Face(context);
         button.setContentDescription(context.getString(R.string.nav_title));
         button.setOnClickListener(v -> {
             prefs.edit().putBoolean(TAPPED, true).apply();
@@ -160,8 +172,9 @@ final class QuickButton extends FrameLayout {
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
         int left = getPaddingLeft() + (dragging ? Math.min(x, travelX()) : right ? travelX() : 0);
         int top = getPaddingTop() + (dragging ? Math.min(y, travelY()) : Math.round(height * travelY()));
+        if (changed && dock.isRunning()) dock.end();
         button.layout(left, top, left + button.getMeasuredWidth(), top + button.getMeasuredHeight());
-        shrink(shrunk);
+        if (!dock.isRunning()) shrink(shrunk);
     }
 
     @Override public void onVisibilityAggregated(boolean visible) {
@@ -173,6 +186,8 @@ final class QuickButton extends FrameLayout {
             button.removeCallbacks(hold);
             button.removeCallbacks(rest);
             tracking = dragging = false;
+            dock.cancel();
+            button.setTranslationY(0);
             shrinking.cancel();
             shrink(0);
         }
@@ -218,10 +233,28 @@ final class QuickButton extends FrameLayout {
         copy.recycle();
     }
 
+    private void dock(int fromX, int fromY) {
+        int endX = right ? travelX() : 0;
+        int endY = Math.round(height * travelY());
+        dockX = fromX - endX;
+        dockY = fromY - endY;
+        button.offsetLeftAndRight(getPaddingLeft() + endX - button.getLeft());
+        button.offsetTopAndBottom(getPaddingTop() + endY - button.getTop());
+        if (shrunk == 0 && (dockX != 0 || dockY != 0)) dock.start();
+        else shrink(shrunk);
+    }
+
     private boolean touch(View v, MotionEvent event) {
         int action = event.getActionMasked();
         used();
         if (action == MotionEvent.ACTION_DOWN) {
+            if (dock.isRunning()) {
+                // Interrupt at the displayed position so a second drag does not jump.
+                int left = Math.round(v.getX()), top = Math.round(v.getY());
+                dock.end();
+                v.offsetLeftAndRight(left - v.getLeft());
+                v.offsetTopAndBottom(top - v.getTop());
+            }
             v.removeCallbacks(hold);
             v.postDelayed(hold, ViewConfiguration.getLongPressTimeout());
             tracking = true;
@@ -246,7 +279,7 @@ final class QuickButton extends FrameLayout {
                 toPanel(event);
             }
             tracking = dragging = false;
-            requestLayout();
+            dock(v.getLeft() - getPaddingLeft(), v.getTop() - getPaddingTop());
             return true;
         }
         float dx = event.getRawX() - downX, dy = event.getRawY() - downY;
@@ -276,6 +309,8 @@ final class QuickButton extends FrameLayout {
             if (travelX() > 0) right = x >= travelX() / 2f;
             if (travelY() > 0) height = (float)y / travelY();
             prefs.edit().putBoolean(RIGHT, right).putFloat(HEIGHT, height).apply();
+            dock(x, y);
+            return true;
         }
         requestLayout();
         return true;

@@ -68,7 +68,7 @@ class Palette(
     companion object {
         val Light = Palette(
             dark = false,
-            background = Color(0xFFF2F2F7),
+            background = Color.White,
             card = Color(0xFFFFFFFF),
             ink = Color(0xFF0B0B0F),
             secondary = Color(0xFF62626A),

@@ -2,7 +2,16 @@
 
 package dev.idroid.panel
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.core.content.ContextCompat
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -15,10 +24,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import dev.idroid.panel.ui.AppLayout
+import dev.idroid.panel.ui.DialogBackdrop
 import dev.idroid.panel.ui.GlassPrefs
 import dev.idroid.panel.ui.GlassTier
 import dev.idroid.panel.ui.IdroidTheme
@@ -38,7 +47,41 @@ abstract class ScreenActivity : ComponentActivity() {
     internal var layout by mutableStateOf(AppLayout.GROUPED)
         private set
 
+    private var availableTier by mutableStateOf(GlassTier.SOLID)
+    private val main = Handler(Looper.getMainLooper())
+    private var pendingStrength = false
+    private val persistStrength = Runnable {
+        pendingStrength = false
+        GlassPrefs.setStrength(this, glassStrength)
+    }
+    private val saver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = refreshTier()
+    }
+    private val blurSetting = object : ContentObserver(main) {
+        override fun onChange(selfChange: Boolean) = refreshTier()
+    }
+
+    private fun refreshTier() {
+        // A zero slider value temporarily selects SOLID without another settings lookup.
+        availableTier = GlassTier.of(this, 100)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ContextCompat.registerReceiver(this, saver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED)
+        contentResolver.registerContentObserver(Settings.Global.getUriFor("disable_window_blurs"), false, blurSetting)
+        refreshTier()
+    }
+
+    override fun onStop() {
+        contentResolver.unregisterContentObserver(blurSetting)
+        unregisterReceiver(saver)
+        super.onStop()
+    }
+
     internal val notices = ScreenNotices()
+    internal val dialogBackdrop = DialogBackdrop()
 
     @Composable
     protected abstract fun Content()
@@ -52,7 +95,7 @@ abstract class ScreenActivity : ComponentActivity() {
         setContent {
             val dark = dark(look)
             LaunchedEffect(dark) { bars(dark) }
-            val tier = remember(revision, glassStrength) { GlassTier.of(this, glassStrength) }
+            val tier = if (glassStrength == 0) GlassTier.SOLID else availableTier
             CompositionLocalProvider(
                 LocalGlassTier provides tier,
                 LocalGlassStrength provides glassStrength,
@@ -75,14 +118,25 @@ abstract class ScreenActivity : ComponentActivity() {
     internal fun changed() {
         look = ThemePrefs.mode(this)
         layout = AppLayout.of(this)
-        glassStrength = GlassPrefs.strength(this)
+        if (!pendingStrength) glassStrength = GlassPrefs.strength(this)
+        refreshTier()
         revision++
     }
 
     internal fun changeGlassStrength(value: Int) {
         if (glassStrength == value) return
         glassStrength = value
-        GlassPrefs.setStrength(this, value)
+        pendingStrength = true
+        main.removeCallbacks(persistStrength)
+        main.postDelayed(persistStrength, 150)
+    }
+
+    override fun onPause() {
+        if (pendingStrength) {
+            main.removeCallbacks(persistStrength)
+            persistStrength.run()
+        }
+        super.onPause()
     }
 
     internal fun dark(mode: Int) = ThemePrefs.isDark(this, mode)

@@ -3,14 +3,12 @@
 package dev.idroid.panel.ui
 
 import android.content.Context
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import dev.idroid.panel.R
 
 internal enum class AppLayout(val title: Int, val detail: Int) {
@@ -47,18 +45,5 @@ internal val LocalGlassStrength = staticCompositionLocalOf { GlassPrefs.DEFAULT_
 
 @Composable
 internal fun ScreenBackground(modifier: Modifier = Modifier.fillMaxSize()) {
-    val palette = LocalPalette.current
-    val cards = LocalAppLayout.current == AppLayout.CARDS
-    Canvas(modifier) {
-        drawRect(palette.background)
-        if (cards) {
-            val blue = if (palette.dark) Color(0xFF22458A) else Color(0xFFAECFFF)
-            val warm = if (palette.dark) Color(0xFF432575) else Color(0xFFFFC8AC)
-            val extent = size.minDimension.coerceAtLeast(1f)
-            drawRect(Brush.radialGradient(listOf(blue, blue.copy(alpha = 0f)),
-                Offset(size.width * .08f, size.height * .18f), extent * .93f))
-            drawRect(Brush.radialGradient(listOf(warm, warm.copy(alpha = 0f)),
-                Offset(size.width * .91f, size.height * .44f), extent * .78f))
-        }
-    }
+    Box(modifier.background(LocalPalette.current.background))
 }

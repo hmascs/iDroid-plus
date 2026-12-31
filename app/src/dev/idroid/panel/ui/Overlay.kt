@@ -23,12 +23,12 @@ class AlertButton(
 /** What lies over a [Screen]: one menu or alert at a time, in the same window, whose content its glass shows. */
 @Stable
 class Overlay {
-    internal sealed interface Shown
+    internal sealed interface Shown { val title: String }
     internal class Menu(
-        val title: String, val anchor: Rect, val options: List<Option>, val selected: Int, val note: String?,
+        override val title: String, val anchor: Rect, val options: List<Option>, val selected: Int, val note: String?,
         val onPick: (Int) -> Unit,
     ) : Shown
-    internal class Alert(val title: String, val message: CharSequence, val buttons: List<AlertButton>) : Shown
+    internal class Alert(override val title: String, val message: CharSequence, val buttons: List<AlertButton>) : Shown
 
     internal var shown by mutableStateOf<Shown?>(null)
     internal var closing by mutableStateOf(false)
@@ -39,12 +39,19 @@ class Overlay {
         title: String, anchor: Rect, options: List<Option>, selected: Int, note: String? = null, onPick: (Int) -> Unit,
     ) = show(Menu(title, anchor, options, selected, note, onPick))
 
-    /** Side by side, or one above the other where their words are long; the last is the one asked for. */
+    /** The last action is the one asked for. */
     fun alert(title: String, message: CharSequence, vararg buttons: AlertButton) =
         show(Alert(title, message, buttons.toList()))
 
     fun dismiss() {
-        closing = true
+        if (shown != null) closing = true
+    }
+
+    internal fun closed(what: Shown) {
+        if (shown === what) {
+            shown = null
+            closing = false
+        }
     }
 
     /**

@@ -97,6 +97,7 @@ class NoteItem(val text: CharSequence, override val icon: Tile? = null, val mark
 /** What is neither: drawn by the page. [texts]: what can be read in it, for the search. */
 class CustomItem(
     override val title: String, override val keywords: String = "", val texts: List<String> = emptyList(),
+    val standalone: Boolean = false,
     val content: @Composable () -> Unit,
 ) : Item
 

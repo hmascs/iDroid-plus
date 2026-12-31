@@ -113,19 +113,34 @@ class SetupActivity : ScreenActivity() {
     private val cpu by lazy { Setup.checkCpu() }
     private val kernelOk by lazy { Setup.kernelOk(cpu.pauth) }
 
+    private var firstStep = true
+    private var readFailed by mutableStateOf(false)
+    private var sending by mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        opened = Device.current(this)
-        oldProfile = if (opened.iphone()) PhoneProfiles.current(this) else null
-        lastSeen = read(null)
-        val firmware = intent.getBooleanExtra(FIRMWARE_STEP, false)
-        val s = seen
-        if (savedInstanceState != null) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState?.containsKey("step") == true) {
+            firstStep = false
             // By name, and not one of a version before the app's update.
             step = Step.entries.find { it.name == savedInstanceState.getString("step") } ?: Step.WELCOME
             commands = savedInstanceState.getBoolean("commands")
             allSystems = savedInstanceState.getBoolean("allSystems")
             firmwareNext = savedInstanceState.getBoolean("firmwareNext")
-        } else step = when {
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    if (!readFailed && looking?.isActive != true) look()
+                    delay(if (step == Step.BACKGROUND) 1000 else 500)
+                }
+            }
+        }
+    }
+
+    private fun begin() {
+        val firmware = intent.getBooleanExtra(FIRMWARE_STEP, false)
+        val s = seen
+        if (firstStep) step = when {
             s.cleaning && !firmware -> Step.CHECK
             s.running || firmware -> Step.FIRMWARE
             s.hasFirmware && s.phantom == Setup.Phantom.ON -> Step.BACKGROUND
@@ -133,23 +148,13 @@ class SetupActivity : ScreenActivity() {
             Setup.needsMacGuide(this) -> Step.READY
             else -> Step.WELCOME
         }
-        super.onCreate(savedInstanceState)
-        settle()
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                while (true) {
-                    if (looking?.isActive != true) look()
-                    // The background's page starts a program to read Android's limit.
-                    delay(if (step == Step.BACKGROUND) 1000 else 500)
-                }
-            }
-        }
-        UpdateCheck.onLaunch(this)  // a newer release on GitHub: offered in a dialog
+        firstStep = false
+        UpdateCheck.onLaunch(this)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString("step", step.name)
+        if (!firstStep) outState.putString("step", step.name)
         outState.putBoolean("commands", commands)
         outState.putBoolean("allSystems", allSystems)
         outState.putBoolean("firmwareNext", firmwareNext)
@@ -252,11 +257,30 @@ class SetupActivity : ScreenActivity() {
 
     /** Reads it all again: now and then, and at once after something was done. */
     private fun look() {
-        if (switching != null) return  // [choose] reads it after
+        if (switching != null || readFailed) return
         looking?.cancel()
         looking = lifecycleScope.launch {
-            lastSeen = withContext(Dispatchers.IO) { reading.withLock { read(seen) } }
-            settle()
+            val before = lastSeen
+            try {
+                val snapshot = withContext(Dispatchers.IO) {
+                    reading.withLock {
+                        if (before == null) {
+                            opened = Device.current(this@SetupActivity)
+                            oldProfile = if (opened.iphone()) PhoneProfiles.current(this@SetupActivity) else null
+                        }
+                        read(before)
+                    }
+                }
+                lastSeen = snapshot
+                if (before == null) begin()
+                settle()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                readFailed = true
+            } finally {
+                sending = false
+            }
         }
     }
 
@@ -305,19 +329,31 @@ class SetupActivity : ScreenActivity() {
             // Past the firmware's page, which what is installed leaves empty.
             Step.FIRMWARE, Step.READY -> Step.BACKGROUND
         }
-        return if (seen.running || seen.cleaning) null else { -> go(to) }
+        return if (seen.running || seen.cleaning || sending) null else { -> go(to) }
     }
 
     // ---- the pages ----
 
     @Composable
     override fun Content() = Guide(
-        if (seen.cleaning) cleaning() else when (step) {
+        when {
+            readFailed -> GuidePage(
+                -1, getString(R.string.setup_check_failed),
+                action = GuideAction(getString(R.string.ui_retry)) { readFailed = false; look() },
+                picture = { HeroTile(Signs.Info, Hue.Blue) },
+            )
+            lastSeen == null -> GuidePage(
+                -1, getString(R.string.maintenance_check),
+                picture = { Spinner(36.dp, LocalPalette.current.tint, Modifier.padding(top = 48.dp)) },
+            )
+            seen.cleaning -> cleaning()
+            else -> when (step) {
             Step.WELCOME -> welcome()
             Step.CHECK -> check()
             Step.BACKGROUND -> background()
             Step.FIRMWARE -> firmware()
             Step.READY -> ready()
+            }
         },
         getString(R.string.back), overlay,
     )
@@ -361,7 +397,7 @@ class SetupActivity : ScreenActivity() {
             buildList {
                 val devices = if (shown.size < all.size) rows + more else rows
                 add(Section(
-                    if (layout == AppLayout.CARDS) listOf(CustomItem(getString(R.string.settings_device)) {
+                    if (layout == AppLayout.CARDS) listOf(CustomItem(getString(R.string.settings_device), standalone = true) {
                         DeviceCards(devices)
                     }) else devices,
                     footer = if (chosen == Device.VISION) getString(R.string.vision_intro) + "\n\n" + note else note,
@@ -906,7 +942,9 @@ class SetupActivity : ScreenActivity() {
                         ),
                     ),
                 ),
-                GuideAction(getString(R.string.install_start)) {
+                GuideAction(getString(R.string.install_start), enabled = !sending) {
+                    if (sending || DownloadService.running()) return@GuideAction
+                    sending = true
                     if (!DownloadService.start(this, false)) {
                         FirmwareInstall.status.error = getString(R.string.firmware_service_failed)
                         FirmwareInstall.status.phase = FirmwareInstall.Phase.FAILED
@@ -965,8 +1003,8 @@ class SetupActivity : ScreenActivity() {
             ),
             when {
                 !s.room -> GuideAction(getString(R.string.retry)) { look() }
-                s.hasDownload -> GuideAction(getString(R.string.firmware_resume)) { startDownload(s.metered) }
-                else -> GuideAction("${getString(R.string.firmware_download)} · $size") { startDownload(s.metered) }
+                s.hasDownload -> GuideAction(getString(R.string.firmware_resume), enabled = !sending) { startDownload(s.metered) }
+                else -> GuideAction("${getString(R.string.firmware_download)} · $size", enabled = !sending) { startDownload(s.metered) }
             },
             // Beside the button, whose press then means mobile data too: it must not scroll away.
             note = getString(R.string.firmware_metered, size).takeIf { s.metered && s.room }, warns = true,
@@ -1032,6 +1070,8 @@ class SetupActivity : ScreenActivity() {
 
     /** [warned]: the page said that the network is metered. */
     private fun startDownload(warned: Boolean) {
+        if (sending || DownloadService.running()) return
+        sending = true
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)

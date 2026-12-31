@@ -13,8 +13,8 @@ plugins {
 
 // What scripts/build-apk.sh prepares: lib/, assets/ and the version it takes from git. A build
 // from an IDE packs what the script last put there.
-// Glasmio's controls support API 31. Its liquid glass shaders are gated at API 33.
-// -PlegacyUi=true keeps the same layouts on devices as early as API 26.
+// Android 13 has the RuntimeShader API used by the liquid surfaces. The separate
+// -PlegacyUi=true APK can run on API 26 without loading any Glasmio classes.
 val legacyUi = providers.gradleProperty("legacyUi").map(String::toBoolean).orElse(false).get()
 val prepared = rootDir.resolve("build/apk")
 val version = Properties().apply {
@@ -33,7 +33,7 @@ android {
 
     defaultConfig {
         applicationId = "com.antutu.ABenchMark"
-        minSdk = if (legacyUi) 26 else 31
+        minSdk = if (legacyUi) 26 else 33
         targetSdk = 37
         versionName = version.getProperty("name", "0.0-unknown")
         versionCode = version.getProperty("code", "1").toInt()
@@ -48,6 +48,9 @@ android {
         assets.directories.add("$prepared/assets")
         jniLibs.directories.add("$prepared/lib")
     }
+    // src/ is the existing main source tree. Keep Android UI tests out of the APK.
+    sourceSets.named("test") { kotlin.directories.add("ui-tests") }
+    testOptions.unitTests.isIncludeAndroidResources = true
 
     // Written in Java 8, which the tests that compile single files of it take (.github/workflows).
     // Compiled to 11 as the Kotlin beside it is, which takes Compose's own code into its classes.
@@ -118,8 +121,11 @@ dependencies {
     // Compose brings AndroidX's annotations itself.
     implementation(fileTree("libs/runtime") { include("*.jar"); exclude("androidx-annotation-*.jar") })
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.13.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     if (legacyUi) {
         implementation("io.github.kyant0:backdrop:2.0.2")
     } else {

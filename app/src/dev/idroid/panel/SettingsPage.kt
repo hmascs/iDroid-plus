@@ -70,7 +70,8 @@ internal abstract class SettingsPage(protected val a: SettingsActivity) {
     /** What the user said to Android's question for [permission]. */
     open fun answered(request: Int, permission: String, granted: Boolean) = Unit
 
-    protected fun text(id: Int, vararg args: Any): String = a.getString(id, *args).also { sources[it] = id }
+    protected fun text(id: Int, vararg args: Any): String =
+        (if (args.isEmpty()) a.getString(id) else a.getString(id, *args)).also { sources[it] = id }
 
     /** A text about the iPhone, for the device that this is. */
     protected fun words(id: Int): String = device.words(a.getString(id)).toString().also { sources[it] = id }

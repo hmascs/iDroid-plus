@@ -7,11 +7,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.text.InputFilter
-import android.text.InputType
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.idroid.panel.ui.LogEditor
 import dev.idroid.panel.ui.Mark
 import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
@@ -44,10 +43,17 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
     override fun settle() {
         if (a.isDestroyed || a.isFinishing) return
         val model = device.model(a)
-        a.reports.take(model)?.let { result ->
-            if (result.preview != null) preview(result.preview) else crashes(result.entries.orEmpty())
+        a.reports.ready(model)?.let { result ->
+            if (result.presented) return
+            val modal = if (result.preview != null) preview(result) else crashes(result.entries.orEmpty())
+            result.presented = true
+            modal.setOnDismissListener {
+                result.presented = false
+                if (!a.isChangingConfigurations && !a.isDestroyed) a.reports.done(result)
+            }
             return
         }
+        if (a.reports.forModel(model)?.reading == true) return
         val zip = Logs.take(model) ?: return
         LogShare.share(a, zip)
     }
@@ -73,7 +79,7 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
                     else -> null
                 },
                 mark = if (loading) Mark.BUSY else if (failed) Mark.FAILED else Mark.NEXT,
-                enabled = report?.reading != true, keywords = keywords,
+                enabled = !busy && report?.reading != true, keywords = keywords,
             ) { a.reports.read(a.applicationContext, device, title) }
         }
         add(Section(
@@ -83,7 +89,7 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
                     text(R.string.settings_logs),
                     if (busy) text(R.string.logs_collecting) else failure?.let { a.getString(R.string.logs_failed, it) },
                     mark = if (busy) Mark.BUSY else if (failure != null) Mark.FAILED else Mark.NEXT,
-                    enabled = !busy, keywords = "zip diagnostic kernel export 诊断 导出",
+                    enabled = !busy && report?.reading != true, keywords = "zip diagnostic kernel export 诊断 导出",
                 ) { Logs.collect(a, device) },
                 reportRow(R.string.logs_text, "preview 预览"),
             ),
@@ -152,23 +158,14 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
     }
 
     /** What of the logs fits in a report, to be read and changed before it is shared. */
-    private fun preview(text: String) {
-        val editor = Dialogs.field(a).apply {
-            maxLines = 10
-            textSize = 13f
-            isSaveEnabled = false
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            filters = arrayOf(InputFilter.LengthFilter(40000))
-            setText(text)
-        }
-        Dialogs.builder(a).setTitle(R.string.logs_text).setMessage(R.string.logs_text_detail).setView(editor)
+    private fun preview(report: ReportReader.Report) =
+        Dialogs.builder(a).setTitle(R.string.logs_text).setMessage(R.string.logs_text_detail)
+            .setContent { LogEditor(report.preview.orEmpty()) { report.preview = it } }
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.exit_share) { _, _ -> LogShare.shareSummary(a, editor.text.toString()) }
+            .setPositiveButton(R.string.exit_share) { _, _ -> LogShare.shareSummary(a, report.preview.orEmpty()) }
             .show()
-    }
 
-    private fun crashes(found: List<AppCrashes.Entry>) {
+    private fun crashes(found: List<AppCrashes.Entry>): Dialogs.Modal {
         val report = buildList {
             add(a.getString(R.string.crashes_scope, AppCrashes.GROUPS, AppCrashes.LIMIT / 1024))
             if (found.isEmpty()) add(a.getString(R.string.crashes_empty))
@@ -176,7 +173,7 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
                 if (e.extension) R.string.crashes_extension else R.string.crashes_app, e.process, e.signal, e.count,
             ))
         }.joinToString("\n\n")
-        Dialogs.builder(a).setTitle(R.string.crashes_title).setMessage(report)
+        return Dialogs.builder(a).setTitle(R.string.crashes_title).setMessage(report)
             .setPositiveButton(android.R.string.ok, null).show()
     }
 }
@@ -185,13 +182,19 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
 internal class ReportReader : ViewModel() {
     class Report(
         val model: String, val title: Int, val reading: Boolean = false, val failed: Boolean = false,
-        val preview: String? = null, val entries: List<AppCrashes.Entry>? = null,
-    )
+        var preview: String? = null, val entries: List<AppCrashes.Entry>? = null,
+    ) {
+        var presented = false
+    }
 
     private var current by mutableStateOf<Report?>(null)
     fun forModel(model: String) = current?.takeIf { it.model == model }
 
-    fun take(model: String) = forModel(model)?.takeIf { !it.reading && !it.failed }?.also { current = null }
+    fun ready(model: String) = forModel(model)?.takeIf { !it.reading && !it.failed }
+
+    fun done(result: Report) {
+        if (current === result) current = null
+    }
 
     fun read(app: Context, device: Device, title: Int) {
         val model = device.model(app)
@@ -220,6 +223,7 @@ internal class ReportReader : ViewModel() {
  * shared once, by the page that is in front then, and only as the device whose logs it has.
  */
 private object Logs {
+    private var generation = 0L
     private var of by mutableStateOf<String?>(null)
     private var collecting by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
@@ -232,6 +236,7 @@ private object Logs {
     fun collect(c: Context, device: Device) {
         val model = device.model(c)
         if (busy(model)) return
+        val request = ++generation
         of = model
         collecting = true
         error = null
@@ -242,9 +247,9 @@ private object Logs {
             val result = runCatching { LogShare.collect(app, device, home) }
             Handler(Looper.getMainLooper()).post {
                 // Asked for again meanwhile, as another device: that one's are on the way.
-                if (of != model || Device.current(app).model(app) != model) {
+                if (generation != request || Device.current(app).model(app) != model) {
                     result.getOrNull()?.delete()
-                    if (of == model) {
+                    if (generation == request) {
                         collecting = false
                         of = null
                     }

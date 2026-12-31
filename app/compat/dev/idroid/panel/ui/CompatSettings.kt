@@ -106,7 +106,7 @@ private fun ChoiceRow(item: ChoiceItem) {
 }
 
 @Composable
-private fun InfoRow(item: RowItem) {
+internal fun InfoRow(item: RowItem) {
     val palette = LocalPalette.current
     val click = item.onClick
     Row(
@@ -120,7 +120,7 @@ private fun InfoRow(item: RowItem) {
                     else -> Modifier.clickable(item.enabled, role = Role.Button, onClick = click)
                 },
             )
-            .alpha(if (item.enabled) 1f else .5f)
+            .alpha(if (item.enabled || item.selected == true) 1f else .5f)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,

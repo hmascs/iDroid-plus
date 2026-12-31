@@ -27,7 +27,7 @@ internal class ScreenNotices {
 internal const val hasLiquidGlass = false
 
 @Composable
-internal fun SettingsTabs(selected: Pages, select: (Pages) -> Unit) {
+internal fun SettingsTabs(selected: Pages, select: (Pages) -> Unit, reselect: () -> Unit) {
     val palette = LocalPalette.current
     val tabs = if (LocalAppLayout.current == AppLayout.CARDS) listOf(Pages.DEVICE, Pages.MAIN)
         else listOf(Pages.MAIN, Pages.DEVICE, Pages.SUPPORT)
@@ -38,7 +38,10 @@ internal fun SettingsTabs(selected: Pages, select: (Pages) -> Unit) {
                 modifier = Modifier.weight(1f).semantics { this.selected = selected == page },
                 fill = if (selected == page) Palette.Action else palette.solidGlass,
                 ink = if (selected == page) androidx.compose.ui.graphics.Color.White else palette.ink,
-            ) { select(page) }
+            ) { if (selected == page) reselect() else select(page) }
         }
     }
 }
+
+/** This build never loads a Glasmio layer. */
+internal class DialogBackdrop

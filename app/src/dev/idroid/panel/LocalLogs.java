@@ -49,8 +49,14 @@ final class LocalLogs {
     }
 
     static boolean hasAccess(Context c) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
-            return Environment.isExternalStorageManager();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                return Environment.isExternalStorageManager();
+            } catch (SecurityException | IndexOutOfBoundsException unavailable) {
+                // The framework indexes the first volume even while storage is unavailable.
+                return false;
+            }
+        }
         return c.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }

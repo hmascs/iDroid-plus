@@ -4,6 +4,8 @@ package dev.idroid.panel
 
 import android.app.Activity
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
@@ -22,6 +24,7 @@ import dev.idroid.panel.ui.LocalEmbedded
 import dev.idroid.panel.ui.LocalGlassTier
 import dev.idroid.panel.ui.QuietButton
 import dev.idroid.panel.ui.ScreenNotices
+import java.lang.ref.WeakReference
 
 /** A small Compose island over a native guest surface. Do not paint a wallpaper over the guest. */
 private fun embedded(activity: Activity, content: @Composable () -> Unit) = ComposeView(activity).apply {
@@ -43,11 +46,30 @@ internal class GuestButton(activity: Activity, label: String, click: Runnable) :
 
 /** Native callbacks use the window they came from. A background service may have no window. */
 object Notices {
+    private val main = Handler(Looper.getMainLooper())
+    private val dialogs = mutableListOf<WeakReference<PlatformDialog>>()
+
+    internal fun attach(dialog: PlatformDialog) {
+        dialogs.add(WeakReference(dialog))
+    }
+
+    internal fun detach(dialog: PlatformDialog) {
+        dialogs.removeAll { it.get() == null || it.get() === dialog }
+    }
+
     @JvmStatic fun show(context: Context, message: Int) = show(context, context.getString(message))
 
     @JvmStatic fun show(context: Context, message: String) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            main.post { show(context, message) }
+            return
+        }
         val activity = Dialogs.activity(context)
         if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            val front = dialogs.asReversed().firstNotNullOfOrNull { ref ->
+                ref.get()?.takeIf { it.ownerActivity === activity && it.isShowing && !it.closing }
+            }
+            if (front != null) return front.notices.show(activity, message)
             when (activity) {
                 is ScreenActivity -> return activity.notices.show(activity, message)
                 is MainActivity -> return activity.guestNotices.show(activity, message)

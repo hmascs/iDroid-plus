@@ -255,12 +255,15 @@ internal fun QuietButton(label: String, modifier: Modifier, enabled: Boolean, on
 ) { Text(label, style = Type.button, align = TextAlign.Center) }
 
 @Composable
-internal fun DeviceCardSurface(modifier: Modifier, selected: Boolean, content: @Composable () -> Unit) {
+internal fun DeviceCardSurface(
+    modifier: Modifier, selected: Boolean, click: (() -> Unit)?, content: @Composable () -> Unit,
+) {
     val shape = RoundedCornerShape(26.dp)
     val palette = LocalPalette.current
     Box(modifier.clip(shape)
         .border(1.dp, if (selected) palette.tint else palette.separator, shape)
-        .glass(shape, thick = true)) { content() }
+        .glass(shape, thick = true)
+        .then(if (click == null) Modifier else Modifier.clickable(role = Role.Button, onClick = click))) { content() }
 }
 
 @Composable

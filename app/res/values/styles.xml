@@ -10,13 +10,15 @@
         <item name="android:windowExitAnimation">@anim/sheet_exit</item>
     </style>
     <!-- A window that draws nothing itself: for Dialogs.kt and the quick panel. -->
-    <style name="Idroid.Dialog.Transparent" parent="@android:style/Theme.Material.Dialog">
+    <style name="Idroid.Dialog.Transparent" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@android:color/transparent</item>
-        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowIsFloating">false</item>
         <!-- Android blurs what is behind a window (the quick panel's) only if it has this. -->
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">false</item>
-        <item name="android:windowAnimationStyle">@style/Animation.Idroid.Dialog</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>

@@ -35,9 +35,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
+import io.github.neoruaa.glasmio.glass.NavigationGlassMaterial
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.GlasmioActivityIndicator
@@ -159,13 +161,19 @@ fun Slider(label: String, value: Float, enabled: Boolean, modifier: Modifier = M
 }
 
 @Composable
-internal fun DeviceCardSurface(modifier: Modifier, selected: Boolean, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(26.dp)
+internal fun DeviceCardSurface(
+    modifier: Modifier, selected: Boolean, click: (() -> Unit)?, content: @Composable () -> Unit,
+) {
+    val shape = GlasmioTheme.shapes.medium
     val stroke = if (selected) LocalPalette.current.tint else LocalPalette.current.separator
     GlassSurface(
-        modifier.border(1.dp, stroke, shape),
+        modifier.border(if (selected) 1.5.dp else .5.dp, stroke, shape),
         shape = shape,
-        frostRadius = (5 + LocalGlassStrength.current / 8).dp,
+        contentAlignment = Alignment.TopStart,
+        material = NavigationGlassMaterial.RegularSmall,
+        onClick = click,
+        opticalHighlightBoost = if (selected) .22f else .08f,
+        frostRadius = (16 - LocalGlassStrength.current / 10).dp,
     ) { content() }
 }
 

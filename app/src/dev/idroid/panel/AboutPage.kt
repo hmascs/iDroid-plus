@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import dev.idroid.panel.ui.Spinner
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +84,7 @@ internal class AboutPage(a: SettingsActivity) : SettingsPage(a) {
                 Update.checked && newer == null -> Mark.OK
                 else -> null
             },
-            action = true, keywords = "version upgrade ota 升级 版本",
+            enabled = !Update.checking, action = true, keywords = "version upgrade ota 升级 版本",
         ) { Update.check(a) }
     }
 
@@ -192,7 +195,13 @@ internal class TextPage(a: SettingsActivity, override val title: Int, private va
 
     @Composable
     override fun Header() {
-        val words = remember { asset(a, file)?.let(::reflow) ?: a.getString(R.string.licenses_missing, file) }
+        val app = a.applicationContext
+        val body by produceState<String?>(null, file) {
+            value = withContext(Dispatchers.IO) {
+                asset(app, file)?.let(::reflow) ?: a.getString(R.string.licenses_missing, file)
+            }
+        }
+        val words = body ?: return Spinner(24.dp, LocalPalette.current.tint)
         val ink = LocalPalette.current.ink
         // Selected and copied across all of it, which is long: Android's own view does that better.
         AndroidView(

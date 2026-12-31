@@ -3,100 +3,113 @@
 package dev.idroid.panel
 
 import android.app.Activity
-import android.app.Dialog
-import android.text.TextUtils
-import android.view.Gravity
-import android.view.View
-import android.view.ViewGroup.LayoutParams.MATCH_PARENT
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.widget.LinearLayout
-import android.widget.ProgressBar
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import dev.idroid.panel.ui.dp
-import dev.idroid.panel.ui.label
-import dev.idroid.panel.ui.shape
-import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import dev.idroid.panel.ui.LocalPalette
+import dev.idroid.panel.ui.ModalAction
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
+import dev.idroid.panel.ui.Spinner
+import dev.idroid.panel.ui.Text
+import dev.idroid.panel.ui.Type
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /** What became of the apps given to the running system to install, and how far those under way are. */
 internal class InstallHistory private constructor(private val activity: Activity) {
     private val device = Device.current(activity)
     private val jobs = InstallJobs(device.home(activity))
-    private val palette = Dialogs.palette(activity)
-    private val rows = column().apply {
-        background = shape(palette.fill, dp(20))
-        setPadding(dp(16), 0, dp(16), 0)
-    }
-    private var last: String? = null
-
-    private fun dp(value: Int) = activity.dp(value)
-
-    private fun column() = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-
-    private fun LinearLayout.say(text: CharSequence, size: Float, line: Float, color: Color) =
-        label(activity, text, size, line, 400, color).also { addView(it, MATCH_PARENT, WRAP_CONTENT) }
+    private data class Receipt(val id: String, val name: String, val stage: String, val bytes: Long, val detail: String, val finished: Boolean)
 
     private fun open() {
-        val content = column().apply {
-            addView(rows, MATCH_PARENT, WRAP_CONTENT)
-            say(activity.getString(R.string.ipa_note), 13f, 18f, palette.secondary).setPadding(dp(8), dp(12), dp(8), 0)
-        }
-        val dialog = Dialogs.sheet(activity).setTitle(R.string.ipa_history).setView(content).create()
-        val timer = ScheduledThreadPoolExecutor(1)
-        dialog.setOnDismissListener { timer.shutdownNow() }
-        content.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) = Unit
-            override fun onViewDetachedFromWindow(v: View) {
-                timer.shutdownNow()
-            }
-        })
-        dialog.show()
-        timer.scheduleWithFixedDelay({
-            val all = jobs.list()
-            activity.runOnUiThread { if (current(dialog)) render(all) else timer.shutdownNow() }
-        }, 0, 450, TimeUnit.MILLISECONDS)
+        Dialogs.sheet(activity).setTitle(R.string.ipa_history).setContent { History() }.show()
     }
 
-    private fun current(dialog: Dialog) = !activity.isDestroyed && !activity.isFinishing && dialog.isShowing
-
-    private fun render(all: List<InstallJobs.Job>) {
-        val state = all.joinToString("\n") { "${it.id} ${it.stage} ${it.bytes} ${it.detail}" }
-        if (state == last) return
-        last = state
-        rows.removeAllViews()
-        if (all.isEmpty()) rows.say(activity.getString(R.string.ipa_none), 16f, 22f, palette.ink).setPadding(0, dp(14), 0, dp(14))
-        all.forEachIndexed { i, job ->
-            if (i > 0) rows.addView(View(activity).apply { setBackgroundColor(palette.separator.toArgb()) }, MATCH_PARENT, 1)
-            rows.addView(row(job), MATCH_PARENT, WRAP_CONTENT)
+    @Composable
+    private fun History() {
+        val palette = LocalPalette.current
+        var rows by remember { mutableStateOf<List<Receipt>?>(null) }
+        var failed by remember { mutableStateOf(false) }
+        var attempt by remember { mutableIntStateOf(0) }
+        // A new Job instance is returned on every read. Publish only changes in visible fields.
+        // The poll belongs to the window, including when the owner is destroyed.
+        LaunchedEffect(attempt) {
+            failed = false
+            while (true) {
+                val snapshot = withContext(Dispatchers.IO) {
+                    try {
+                        jobs.list().map { Receipt(it.id, it.name, it.stage, it.bytes, it.detail, it.finished()) }
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                }
+                if (snapshot == null) {
+                    failed = true
+                    break
+                }
+                rows = snapshot
+                delay(450)
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            when {
+                failed -> {
+                    Text(activity.getString(R.string.history_unreadable), color = palette.danger)
+                    ModalAction(activity.getString(R.string.ui_retry), true, false, true) { attempt++ }
+                }
+                rows == null -> Spinner(24.dp, palette.tint, Modifier.align(Alignment.CenterHorizontally))
+                rows.isNullOrEmpty() -> Text(activity.getString(R.string.ipa_none))
+            }
+            rows?.forEachIndexed { index, job ->
+                key(job.id) {
+                    if (index > 0) Box(Modifier.fillMaxWidth().height(.5.dp).background(palette.separator))
+                    Entry(job)
+                }
+            }
+            Text(activity.getString(R.string.ipa_note), style = Type.footnote, color = palette.secondary)
         }
     }
 
-    private fun row(job: InstallJobs.Job) = LinearLayout(activity).apply {
-        val running = !job.finished() && job.stage != "recovery"
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dp(11), 0, dp(11))
-        addView(column().apply {
-            say(job.name, 16f, 22f, palette.ink).apply {
-                maxLines = 2
-                ellipsize = TextUtils.TruncateAt.MIDDLE
+    @Composable
+    private fun Entry(job: Receipt) {
+        val palette = LocalPalette.current
+        val running = job.stage != "recovery" && !job.finished
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(job.name, style = Type.callout, maxLines = 2)
+                Text(device.words(activity.getString(stage(job.stage))).toString(), style = Type.subhead, color = when {
+                    running -> palette.secondary
+                    job.stage == "installed" -> palette.ok
+                    job.stage in setOf("failed", "invalid", "unpack_failed") -> palette.danger
+                    else -> palette.warn
+                })
+                if (job.detail.isNotEmpty() && job.stage != "installed")
+                    Text(detail(job.detail).toString(), style = Type.footnote)
+                val at = job.id
+                var facts = "${at.substring(4, 6)}/${at.substring(6, 8)} ${at.substring(9, 11)}:${at.substring(11, 13)}"
+                if (job.bytes > 0) facts += " · " + activity.getString(R.string.ipa_unpacked, Setup.bytes(job.bytes))
+                Text(facts, style = Type.footnote, color = palette.secondary)
             }
-            say(device.words(activity.getString(stage(job.stage))), 14f, 20f, when {
-                running -> palette.secondary
-                job.stage == "installed" -> palette.ok
-                job.stage in setOf("failed", "invalid", "unpack_failed") -> palette.danger
-                else -> palette.warn
-            })
-            if (job.detail.isNotEmpty() && job.stage != "installed") say(detail(job.detail), 13f, 18f, palette.ink)
-            // The job's name begins with when it was made: 20261230-142503-….
-            val at = job.id
-            var facts = "${at.substring(4, 6)}/${at.substring(6, 8)} ${at.substring(9, 11)}:${at.substring(11, 13)}"
-            if (job.bytes > 0) facts += " · " + activity.getString(R.string.ipa_unpacked, Setup.bytes(job.bytes))
-            say(facts, 13f, 18f, palette.secondary)
-        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        if (running) addView(ProgressBar(activity).apply {
-            indeterminateTintList = android.content.res.ColorStateList.valueOf(palette.tint.toArgb())
-        }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { marginStart = dp(12) })
+            if (running) Spinner(22.dp, palette.tint)
+        }
     }
 
     // The daemon's receipt itself stays as it is. A diagnostic that is not known is shown as it is.

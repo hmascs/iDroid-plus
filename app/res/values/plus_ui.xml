@@ -17,7 +17,7 @@
     <string name="liquid_glass">Liquid Glass</string>
     <string name="liquid_glass_strength">Glass intensity</string>
     <string name="liquid_glass_percent">%1$d%%</string>
-    <string name="liquid_glass_strength_detail">Drag toward 100% for clearer glass and stronger refraction. 0% uses solid surfaces.</string>
+    <string name="liquid_glass_strength_detail" formatted="false">Drag toward 100% for clearer glass and stronger refraction. 0% uses solid surfaces.</string>
     <string name="liquid_glass_unavailable">Liquid Glass requires Android 13 or later.</string>
     <string name="liquid_glass_limited">Solid surfaces are in use while battery saver or system graphics limits are active.</string>
     <string name="liquid_glass_off">Liquid Glass is off.</string>
@@ -28,4 +28,6 @@
     <string name="phone_models_detail">Each iPhone model keeps its own system, downloads and user data.</string>
     <string name="phone_switch_failed">Could not switch devices</string>
     <string name="ui_restarting">Restarting the system…</string>
+    <string name="history_unreadable">Could not load installation history.</string>
+    <string name="setup_check_failed">Could not read the setup status.</string>
 </resources>

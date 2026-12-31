@@ -44,7 +44,7 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
             }
         }
         add(Section(if (a.layout == AppLayout.CARDS) listOf(
-            CustomItem(text(R.string.settings_device), "devices switch 切换 设备", devices.map { it.title }) {
+            CustomItem(text(R.string.settings_device), "devices switch 切换 设备", devices.map { it.title }, standalone = true) {
                 DeviceCards(devices)
             },
         ) else devices))

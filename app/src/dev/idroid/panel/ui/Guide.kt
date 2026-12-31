@@ -31,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,7 +57,7 @@ class GuideAction(
 
 /**
  * One page of a guide: a picture, what it is about, the cards, and at the bottom the one thing to
- * do next, always in the same place, with a [note] on it above. The [other] way, which is there but
+ * do next, always in the same place, with a [note] above it. In short windows the note scrolls with the body. The [other] way, which is there but
  * not advised, is the last word of what scrolls. Pages of one [step] follow each other in place; a
  * page of a later step comes in from the end of the line.
  */
@@ -82,6 +81,8 @@ fun Guide(page: GuidePage, back: String, overlay: Overlay) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val top = insets.calculateTopPadding()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val inlineNote = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 560 ||
+        LocalDensity.current.fontScale > 1.25f
     var foot by remember { mutableIntStateOf(0) }
     // Before the screen's own, which closes an alert first.
     BackHandler(page.onBack != null) { page.onBack?.invoke() }
@@ -95,34 +96,41 @@ fun Guide(page: GuidePage, back: String, overlay: Overlay) {
             },
             contentKey = { it.step },
         ) { shown ->
-            val first = shown.step == 0  // no way back, so no button at the top
-            Box(Modifier.fillMaxSize()) {
-                Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                        .padding(
+            val first = shown.step <= 0  // no way back, so no button at the top
+            Box(Modifier.fillMaxSize().blockInput(shown.step != page.step)) {
+                PageScroll(rememberScrollState(), Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(
                             top = top + if (first) 24.dp else BAR,
                             bottom = 24.dp + with(LocalDensity.current) { foot.toDp() },
                         ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    shown.picture(this)
-                    Column(Modifier.sides().column(), verticalArrangement = Arrangement.spacedBy(22.dp)) {
-                        Column(
-                            Modifier.padding(horizontal = 12.dp).fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(shown.title, Modifier.semantics { heading() }, Type.title, align = TextAlign.Center)
-                            shown.body?.let {
-                                RichText(
-                                    it, style = Type.callout, color = LocalPalette.current.secondary,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        shown.picture(this)
+                        Column(Modifier.sides().column(), verticalArrangement = Arrangement.spacedBy(22.dp)) {
+                            Column(
+                                Modifier.padding(horizontal = 12.dp).fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(shown.title, Modifier.semantics { heading() }, Type.title, align = TextAlign.Center)
+                                shown.body?.let {
+                                    RichText(
+                                        it, style = Type.callout, color = LocalPalette.current.secondary,
+                                        align = TextAlign.Center,
+                                    )
+                                }
+                            }
+                            shown.sections.forEach { SectionCard(it) }
+                            shown.note?.takeIf { inlineNote }?.let {
+                                Text(
+                                    it, style = Type.footnote, color = if (shown.warns) LocalPalette.current.warn else LocalPalette.current.secondary,
                                     align = TextAlign.Center,
                                 )
                             }
-                        }
-                        shown.sections.forEach { SectionCard(it) }
-                        shown.other?.let {
-                            QuietButton(it.label, Modifier.fillMaxWidth(), it.enabled, it.onClick)
+                            shown.other?.let {
+                                QuietButton(it.label, Modifier.fillMaxWidth(), it.enabled, it.onClick)
+                            }
                         }
                     }
                 }
@@ -143,25 +151,22 @@ fun Guide(page: GuidePage, back: String, overlay: Overlay) {
         page.onBack?.let {
             Box(Modifier.padding(top = top + 4.dp).sides()) { GlassButton(Signs.Back, back, onClick = it) }
         }
-        Foot(page, Modifier.align(Alignment.BottomCenter).onSizeChanged { foot = it.height })
+        Foot(page, inlineNote, Modifier.align(Alignment.BottomCenter).onSizeChanged { foot = it.height })
     }
 }
 
 /** The bottom of a page, which does not move with the rest: what scrolls fades out behind it. */
 @Composable
-private fun Foot(page: GuidePage, modifier: Modifier) {
-    val palette = LocalPalette.current
+private fun Foot(page: GuidePage, inlineNote: Boolean, modifier: Modifier) {
     val below = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
     Column(
         modifier.padding(top = FOOT_FADE, bottom = below + 14.dp).sides().column(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        page.note?.let {
-            Text(
-                it, style = Type.footnote, color = if (page.warns) palette.warn else palette.secondary,
-                align = TextAlign.Center,
-            )
+        page.note?.takeUnless { inlineNote }?.let {
+            Text(it, style = Type.footnote, color = if (page.warns) LocalPalette.current.warn else LocalPalette.current.secondary,
+                align = TextAlign.Center)
         }
         page.action?.let {
             val wide = Modifier.fillMaxWidth().heightIn(min = 54.dp)

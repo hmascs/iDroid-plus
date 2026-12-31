@@ -11,8 +11,17 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.Display
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -20,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -174,48 +184,81 @@ class SettingsActivity : ScreenActivity() {
 
     @Composable
     override fun Content() {
-        val states = rememberSaveableStateHolder()
+        val selected = entry
+        val current = page
         val landing = landing()
-        BackHandler(tabbed && entry != landing) { selectTab(landing) }
-        states.SaveableStateProvider(entry.name) {
-            if (entry == Pages.MAIN) Main() else Detail()
+        val states = rememberSaveableStateHolder()
+        val mainScroll = rememberScrollState()
+        val deviceScroll = rememberScrollState()
+        val supportScroll = rememberScrollState()
+        val scroll = when (selected) {
+            Pages.DEVICE -> deviceScroll
+            Pages.SUPPORT -> supportScroll
+            else -> mainScroll
         }
-    }
-
-    @Composable
-    private fun Detail() {
-        // Read here and not only where they are drawn: what ends while the page is open changes
-        // them, and settle() below has to run then.
-        val sections = rows().value
+        val scope = rememberCoroutineScope()
+        val keyboard = LocalFocusManager.current
+        val changeTab: (Pages) -> Unit = {
+            keyboard.clearFocus()
+            selectTab(it)
+        }
+        BackHandler(tabbed && selected != landing) { changeTab(landing) }
         var waiting by remember { mutableIntStateOf(0) }
-        LaunchedEffect(revision) {
-            waiting = withContext(Dispatchers.IO) { BootedSettings.waiting(applicationContext) }
+        LaunchedEffect(revision, selected) {
+            waiting = if (selected == Pages.MAIN) 0 else withContext(Dispatchers.IO) {
+                BootedSettings.waiting(applicationContext)
+            }
         }
-        val bottom: (@Composable () -> Unit)? = if (!tabbed && waiting == 0) null else {
+        val showRestart = selected != Pages.MAIN && waiting > 0
+        val bottom: (@Composable () -> Unit)? = if (!tabbed && !showRestart) null else {
             {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (waiting > 0) Restart(waiting)
-                    if (tabbed) SettingsTabs(entry, ::selectTab)
+                    AnimatedVisibility(
+                        showRestart,
+                        enter = expandVertically(spring(.86f, 510f)),
+                        exit = shrinkVertically(spring(1f, 600f)),
+                    ) {
+                        val before = remember { waiting }
+                        Restart(if (waiting > 0) waiting else before)
+                    }
+                    if (tabbed) SettingsTabs(selected, changeTab) {
+                        keyboard.clearFocus()
+                        scope.launch { scroll.animateScrollTo(0, spring(.92f, 400f)) }
+                    }
                 }
             }
         }
-        Page(getString(page.title), getString(R.string.back), if (tabbed) null else ::finish, bottom) {
-            page.Header()
-            sections.forEach { SectionCard(it, focus) }
+        val index = when (selected) {
+            Pages.MAIN -> if (layout == AppLayout.CARDS) 1 else 0
+            Pages.DEVICE -> if (layout == AppLayout.CARDS) 0 else 1
+            else -> 2
         }
-        if (inFront) SideEffect { page.settle() }
-    }
-
-    /** The page's rows, made anew when something of them changed, not each time they are drawn. */
-    @Composable
-    private fun rows() = remember(revision, page) {
-        val current = page
-        derivedStateOf { current.sections() }
+        val sections by remember(revision, current) { derivedStateOf { current.sections() } }
+        // Read the result here too, so a completed report can be presented exactly once.
+        val rows = sections
+        val point = focus
+        // AnimatedContent composes both panes during a transition. Give each pane its own
+        // lambda slot so that an outgoing pane keeps its content and its saveable state key.
+        val body: @Composable ColumnScope.() -> Unit = key(selected) {
+            {
+                states.SaveableStateProvider(selected.name) {
+                    if (selected == Pages.MAIN) Main(rows, point) else {
+                        current.Header()
+                        rows.forEach { SectionCard(it, point) }
+                    }
+                }
+            }
+        }
+        Page(
+            getString(current.title), getString(R.string.back), if (tabbed) null else ::finish, bottom,
+            scroll = scroll, pane = index, animateBack = !tabbed, content = body,
+        )
+        if (inFront) SideEffect { if (current === page) current.settle() }
     }
 
     /** The first page: the others, or, while something is typed below, what of them has it. */
     @Composable
-    private fun Main() {
+    private fun Main(sections: List<Section>, point: String?) {
         var query by rememberSaveable { mutableStateOf("") }
         val typed = query.isNotBlank()
         var attempt by remember { mutableIntStateOf(0) }
@@ -238,38 +281,30 @@ class SettingsActivity : ScreenActivity() {
             found = withContext(Dispatchers.Default) { SettingsSearch.find(current, query) }
         }
         BackHandler(typed) { query = "" }
-        val sections by rows()
-        val field: @Composable () -> Unit = {
-            SearchField(query, getString(R.string.settings_search_hint), getString(android.R.string.cancel)) {
-                query = it
-                focus = null
-            }
+        SearchField(query, getString(R.string.settings_search_hint), getString(android.R.string.cancel)) {
+            query = it
+            focus = null
         }
-        Page(getString(page.title), getString(R.string.back), null, {
-            if (tabbed) SettingsTabs(entry, ::selectTab) else field()
-        }) {
-            if (tabbed) field()
-            if (!typed) return@Page sections.forEach { SectionCard(it, focus) }
-            if (failed) return@Page SectionCard(Section(listOf(
-                RowItem(getString(R.string.ui_retry), getString(R.string.search_failed), mark = Mark.FAILED,
-                    action = true) { attempt++ },
-            )))
-            val rows = found ?: return@Page SectionCard(Section(listOf(
-                RowItem(getString(R.string.search_loading), mark = Mark.BUSY),
-            )))
-            if (rows.isEmpty()) return@Page Text(
-                getString(R.string.settings_search_empty), Modifier.fillMaxWidth().padding(top = 80.dp),
-                color = LocalPalette.current.secondary, align = TextAlign.Center,
-            )
-            SectionCard(Section(rows.map { row ->
-                RowItem(row.title, row.place, row.page.icon, Mark.NEXT) {
-                    if (row.page != Pages.MAIN) open(row.page, row.title) else {
-                        query = ""
-                        focus = row.title
-                    }
+        if (!typed) return sections.forEach { SectionCard(it, point) }
+        if (failed) return SectionCard(Section(listOf(
+            RowItem(getString(R.string.ui_retry), getString(R.string.search_failed), mark = Mark.FAILED,
+                action = true) { attempt++ },
+        )))
+        val rows = found ?: return SectionCard(Section(listOf(
+            RowItem(getString(R.string.search_loading), mark = Mark.BUSY),
+        )))
+        if (rows.isEmpty()) return Text(
+            getString(R.string.settings_search_empty), Modifier.fillMaxWidth().padding(top = 80.dp),
+            color = LocalPalette.current.secondary, align = TextAlign.Center,
+        )
+        SectionCard(Section(rows.map { row ->
+            RowItem(row.title, row.place, row.page.icon, Mark.NEXT) {
+                if (row.page != Pages.MAIN) open(row.page, row.title) else {
+                    query = ""
+                    focus = row.title
                 }
-            }))
-        }
+            }
+        }))
     }
 
     private val search by lazy { SettingsSearch(this) }
@@ -339,7 +374,7 @@ class SettingsActivity : ScreenActivity() {
     }
 
     internal fun say(text: Int) = say(getString(text))
-    internal fun say(text: String) = notices.show(this, text)
+    internal fun say(text: String) = Notices.show(this, text)
 
     /** Whether a download or an installation is at work, which says so: ending the system would break it. */
     internal fun busy(): Boolean {

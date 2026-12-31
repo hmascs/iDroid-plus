@@ -95,3 +95,8 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - [x] 修复：`scripts/gpu-sources.sh mesa libadrenotools` 拉取锁定源码与补丁；`PANVK=none scripts/build-gpu.sh driver` 重编 Turnip 与 shim/hooks（环境需 meson、flex、bison、glslang-tools、mako、pyyaml、packaging）；重新打包 0.14.1 (2492)。
 - [x] 验证：APK 内 `libvulkan_freedreno.so`（8,536,384 字节，sha256 `a854dddf…`）与 `libidroid_vulkan.so`（sha256 `099b5efe…`）与新建产物一致；`apksigner` V3 证书指纹 `72d727d4…` 不变；`zipalign -P 16` 通过。
 - [ ] 未验证：真机安装后的渲染与启动时长需用户确认。
+
+### 2026-12-31 Plus 玻璃界面第二轮
+
+- 基于本地 `d75f86af` 继续调整 Android 宿主界面。现有 Glasmio 0.1.8 的前景参数名为 `overlayContent`。现代版最低 API 33，兼容版最低 API 26，Android 12 仅模糊，更早系统纯色。保留用户的布局与深色模式偏好。按后续要求，浅色模式的 Android 窗口与两种布局统一为纯白。
+- 已在隔离目录配置真实 Android 资源、Robolectric 4.18.1 和原生绘制。首轮设置页测试与现代版调试编译通过。软件 Canvas 无法正确复现图层采样，改用窗口 PixelCopy 核对。下一步复核纯白背景、页面转场、手势、对话框、状态恢复以及两个 Release。未对用户手机执行安装或系统操作。
