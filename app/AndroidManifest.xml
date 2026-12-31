@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="dev.idroid.panel">
-    <!-- No versionCode or versionName here: scripts/build-apk.sh takes them from git. -->
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- The package's name, its versions and the SDK levels are in app/build.gradle.kts. -->
 
-    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="37" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -22,10 +21,13 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- The first-run guide: the firmware's download (DownloadService) and the checks. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
@@ -39,18 +41,24 @@
          front: asked at the first start, never in the background. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- The phone's signal, carrier and network type, for iOS's status bar (CellularLink): asked
+         when the user turns it on. -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+    <!-- Normal-level permission on OPLUS/OnePlus devices for receiving non-root stylus side-button
+         broadcasts from com.oplus.ipemanager; ignored on other OEMs. -->
+    <uses-permission android:name="com.oplus.ipemanager.permission.receiver.DOUBLE_CLICK" />
 
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
     </queries>
 
+    <!-- Debuggable in every build, so that run-as reaches the app's data directory. -->
     <application
         android:name=".IdroidApp"
         android:label="iDroid+"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
-        android:extractNativeLibs="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Panel">
         <activity
@@ -68,6 +76,30 @@
             <!-- A long press on the app's icon: the settings. -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- Keep the watch's process-local kernel, display and link state separate from iOS. -->
+        <activity
+            android:name=".WatchActivity"
+            android:supportsPictureInPicture="true"
+            android:process=":watch"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.watch"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboardHidden|keyboard|navigation" />
+        <receiver
+            android:name=".WatchActivity$Crown"
+            android:process=":watch"
+            android:exported="false" />
+        <!-- A desktop window opened again in the device's shape (DesktopWindow): no window, a
+             task of its own, gone from the recent apps. -->
+        <activity
+            android:name=".DesktopReshape"
+            android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:taskAffinity="${applicationId}.reshape"
+            android:excludeFromRecents="true"
+            android:noHistory="true" />
         <!-- The settings, in a task of their own: opening them from the launcher's shortcut
              (which clears the task it starts in) leaves iOS's task as it is. -->
         <activity
@@ -75,26 +107,37 @@
             android:exported="false"
             android:label="@string/settings_title"
             android:theme="@style/Theme.Idroid"
-            android:taskAffinity="com.antutu.ABenchMark.settings"
+            android:taskAffinity="${applicationId}.settings"
+            android:windowSoftInputMode="adjustResize"
             android:screenOrientation="portrait" />
         <activity
             android:name=".SetupActivity"
             android:exported="false"
             android:theme="@style/Theme.Idroid"
             android:screenOrientation="portrait" />
+        <provider
+            android:name=".WatchSettings"
+            android:authorities="${applicationId}.watchsettings"
+            android:exported="false" />
         <!-- The logs' archives, to the app they are shared with (LogShare). -->
         <provider
             android:name=".LogProvider"
-            android:authorities="com.antutu.ABenchMark.logs"
+            android:authorities="${applicationId}.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <!-- What iOS's AirDrop shares, to Quick Share (GuestAirDrop). -->
+        <provider
+            android:name=".AirDropProvider"
+            android:authorities="${applicationId}.airdrop"
             android:exported="false"
             android:grantUriPermissions="true" />
         <provider
             android:name=".PrivilegeBinderProvider"
-            android:authorities="dev.idroid.panel.privilege"
+            android:authorities="${applicationId}.privilege"
             android:exported="false" />
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="dev.idroid.panel.shizuku"
+            android:authorities="${applicationId}.shizuku"
             android:enabled="true"
             android:exported="true"
             android:multiprocess="false"
@@ -110,9 +153,17 @@
         <service
             android:name=".BackgroundService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|mediaPlayback">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keep the user-started guest OS running while its display is in the background, until shutdown." />
+        </service>
+        <service
+            android:name=".WatchActivity$KeepAlive"
+            android:process=":watch"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep the companion watch running while the user returns to iPhone." />
         </service>
         <service
             android:name=".DownloadService"
@@ -173,13 +224,27 @@
         <!-- iOS's files in Android's Files app and file pickers (IosFiles). -->
         <provider
             android:name=".IosFiles"
-            android:authorities="com.antutu.ABenchMark.files"
+            android:authorities="${applicationId}.files"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">
             <intent-filter>
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
+        </provider>
+        <!-- AndroidX's own start-up, in every process of the app: only the profile installer is of
+             use here. The emoji one looks for a font in other apps, the lifecycle one is its part. -->
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.emoji2.text.EmojiCompatInitializer"
+                tools:node="remove" />
+            <meta-data
+                android:name="androidx.lifecycle.ProcessLifecycleInitializer"
+                tools:node="remove" />
         </provider>
     </application>
 </manifest>

@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host test of live display refresh rate selection, wire encoding, validation, and clamping.
+// Host test of live display refresh rate selection, wire encoding, validation, clamping,
+// and DisplayPace release pacing.
 //   scripts/test-host.sh
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <mutex>
+#include <thread>
+#include <vector>
 
+#include "../../gpu/host/display_pace.hpp"
 #include "../../kernel/display_link.h"
 
 namespace {
@@ -235,6 +242,560 @@ void test_period_clamping() {
   check(display_clamp_period_ns(-1, k60Hz) == -1, "negative guest period stays unchanged");
 }
 
+int64_t ms_since(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+void test_display_pace() {
+  constexpr int64_t k120Hz = 8333333;
+  constexpr int64_t k90Hz = 11111111;
+  constexpr int64_t k60Hz = 16666666;
+  constexpr int64_t kLongCapNs = 400000000;  // 400 ms synthetic cap for deterministic wakeup checks
+
+  check(!DisplayPace::is_throttled(k120Hz, 0), "unset live period is not throttled");
+  check(!DisplayPace::is_throttled(k120Hz, k120Hz), "matching 120 Hz is not throttled");
+  check(!DisplayPace::is_throttled(k120Hz, k120Hz + k120Hz / 16), "minor jitter stays unthrottled");
+  check(DisplayPace::is_throttled(k120Hz, k90Hz), "120 -> 90 Hz cap is throttled");
+  check(DisplayPace::is_throttled(k120Hz, k60Hz), "120 -> 60 Hz cap is throttled");
+  check(!DisplayPace::is_throttled(k60Hz, k120Hz), "faster display than guest is not throttled");
+
+  struct Sink {
+    std::mutex lock;
+    std::condition_variable cv;
+    bool block_first = false;
+    bool entered_blocked = false;
+    bool allow_unblock = false;
+    struct Event {
+      uint64_t name;
+      uint64_t value;
+      std::chrono::steady_clock::time_point at;
+    };
+    std::vector<Event> events;
+
+    static void on_release(void* ctx, uint64_t name, uint64_t value) {
+      auto* self = static_cast<Sink*>(ctx);
+      std::unique_lock<std::mutex> hold(self->lock);
+      if (self->block_first) {
+        self->block_first = false;
+        self->entered_blocked = true;
+        self->cv.notify_all();
+        self->cv.wait(hold, [&] { return self->allow_unblock; });
+      }
+      self->events.push_back({name, value, std::chrono::steady_clock::now()});
+      self->cv.notify_all();
+    }
+
+    bool wait_count(size_t n, int timeout_ms = 500) {
+      std::unique_lock<std::mutex> hold(lock);
+      return cv.wait_for(hold, std::chrono::milliseconds(timeout_ms),
+                         [&] { return events.size() >= n; });
+    }
+
+    std::vector<Event> snapshot() {
+      std::lock_guard<std::mutex> hold(lock);
+      return events;
+    }
+
+    void clear() {
+      std::lock_guard<std::mutex> hold(lock);
+      events.clear();
+      block_first = false;
+      entered_blocked = false;
+      allow_unblock = false;
+    }
+  } sink;
+
+  DisplayPace pace;
+  pace.set_release_callback(&Sink::on_release, &sink);
+  pace.set_active(true);
+  pace.set_period(k120Hz);
+
+  // Native 120 Hz never defers release.
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    bool any_deferred = false;
+    for (int i = 0; i < 6; ++i) any_deferred |= pace.defer_release(k120Hz, 1, static_cast<uint64_t>(i));
+    check(!any_deferred && ms_since(t0) < 20, "native 120 Hz releases immediately without deferring");
+  }
+
+  // Throttled 120 -> 60 Hz: first frame releases immediately; next 3 return non-blocking and fire spaced at ~16.7 ms.
+  pace.set_period(k60Hz);
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    check(!pace.defer_release(k120Hz, 10, 1), "first throttled frame releases immediately");
+    check(pace.defer_release(k120Hz, 10, 2), "second throttled frame defers release");
+    check(pace.defer_release(k120Hz, 10, 3), "third throttled frame defers release");
+    check(pace.defer_release(k120Hz, 10, 4), "fourth throttled frame defers release");
+    check(ms_since(t0) < 15, "defer_release does not block caller thread");
+    const bool fired = sink.wait_count(3, 300);
+    check(fired, "three deferred 60 Hz releases fire");
+    const auto ev = sink.snapshot();
+    if (fired && ev.size() >= 3) {
+      const auto span =
+          std::chrono::duration_cast<std::chrono::milliseconds>(ev[2].at - t0).count();
+      check(span >= 40 && span < 150 && ev[0].value == 2 && ev[1].value == 3 && ev[2].value == 4,
+            "deferred 60 Hz releases fire in FIFO order over ~50 ms");
+    }
+  }
+
+  // Step-down 90 -> 60 Hz with items already queued slows remaining releases to 60 Hz spacing.
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  sink.clear();
+  pace.set_period(k90Hz);
+  {
+    const auto t0 = std::chrono::steady_clock::now();
+    check(!pace.defer_release(k120Hz, 15, 1), "first 90 Hz frame releases immediately");
+    check(pace.defer_release(k120Hz, 15, 2), "second 90 Hz frame queues");
+    check(pace.defer_release(k120Hz, 15, 3), "third 90 Hz frame queues");
+    check(pace.defer_release(k120Hz, 15, 4), "fourth 90 Hz frame queues");
+    pace.set_period(k60Hz);
+    const bool fired = sink.wait_count(3, 300);
+    check(fired, "90 -> 60 Hz step-down fires all 3 queued releases");
+    const auto ev = sink.snapshot();
+    if (fired && ev.size() >= 3) {
+      const auto span =
+          std::chrono::duration_cast<std::chrono::milliseconds>(ev[2].at - t0).count();
+      check(span >= 44 && span < 150, "90 -> 60 Hz step-down spaces queued items at ~60 Hz");
+    }
+  }
+
+  // Idle gap longer than 2 periods re-anchors with immediate release on the first frame back.
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  sink.clear();
+  check(!pace.defer_release(k120Hz, 20, 1), "first frame after idle gap releases immediately");
+
+  // Recovery back to 120 Hz flushes queued releases immediately and keeps strict FIFO with concurrent kSwap.
+  pace.set_active(false);
+  pace.set_active(true);
+  pace.set_period(kLongCapNs);
+  sink.clear();
+  sink.block_first = true;
+  check(!pace.defer_release(k120Hz, 30, 1), "anchor frame before recovery check");
+  check(pace.defer_release(k120Hz, 30, 2), "queued release waits under long cap");
+  std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  {
+    const auto recover_at = std::chrono::steady_clock::now();
+    pace.set_period(k120Hz);
+    bool entered = false;
+    {
+      std::unique_lock<std::mutex> hold(sink.lock);
+      entered = sink.cv.wait_for(hold, std::chrono::milliseconds(150),
+                                 [&] { return sink.entered_blocked; });
+    }
+    check(entered, "recovery to 120 Hz wakes worker immediately");
+    bool caller_returned = false;
+    std::thread caller([&] {
+      const bool deferred = pace.defer_release(k120Hz, 30, 3);
+      std::lock_guard<std::mutex> hold(sink.lock);
+      caller_returned = !deferred;
+      if (!deferred) sink.events.push_back({30, 3, std::chrono::steady_clock::now()});
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    {
+      std::lock_guard<std::mutex> hold(sink.lock);
+      check(!caller_returned, "unthrottled defer_release waits for in-flight worker callback");
+      sink.allow_unblock = true;
+    }
+    sink.cv.notify_all();
+    caller.join();
+    const bool fired = sink.wait_count(2, 150);
+    const auto ev = sink.snapshot();
+    check(fired && ev.size() >= 2 && ev[0].value == 2 && ev[1].value == 3,
+          "recovery flush preserves strict FIFO order with concurrent immediate release");
+    if (fired && ev.size() >= 1) {
+      const auto wake_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(ev[0].at - recover_at).count();
+      check(wake_ms >= 0 && wake_ms < 200, "recovery flush completes promptly");
+    }
+  }
+
+  // Hiding or disconnecting flushes queued releases immediately without stale anchor.
+  pace.set_period(kLongCapNs);
+  sink.clear();
+  check(!pace.defer_release(k120Hz, 40, 1), "anchor frame before hide check");
+  check(pace.defer_release(k120Hz, 40, 2), "queued release waits before hide");
+  std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  {
+    const auto hide_at = std::chrono::steady_clock::now();
+    pace.set_active(false);
+    const bool fired = sink.wait_count(1, 150);
+    check(fired, "hiding display flushes queued release");
+    const auto ev = sink.snapshot();
+    if (fired && ev.size() >= 1) {
+      const auto wake_ms =
+          std::chrono::duration_cast<std::chrono::milliseconds>(ev[0].at - hide_at).count();
+      check(wake_ms >= 0 && wake_ms < 150 && ev[0].value == 2,
+            "hide flush wakes immediately");
+    }
+  }
+
+  // begin_unname flushes only the target event, blocks deferral during and after teardown,
+  // never waits on an unrelated in-flight release, and does not deadlock with stop().
+  {
+    struct Admitter {
+      Sink* sink;
+      std::mutex lock;
+      std::set<uint64_t> live = {50, 60, 70};
+      static void on_release(void* ctx, uint64_t name, uint64_t value) {
+        Sink::on_release(static_cast<Admitter*>(ctx)->sink, name, value);
+      }
+      static bool admit(void* ctx, uint64_t name) {
+        auto* self = static_cast<Admitter*>(ctx);
+        std::lock_guard<std::mutex> hold(self->lock);
+        return self->live.count(name) != 0;
+      }
+    } admitter{&sink};
+
+    DisplayPace guarded;
+    guarded.set_release_callback(&Admitter::on_release, &admitter, &Admitter::admit);
+    guarded.set_active(true);
+    guarded.set_period(kLongCapNs);
+    sink.clear();
+
+    // Queue event 50 and event 60; begin_unname(50) flushes only 50 in FIFO order.
+    check(!guarded.defer_release(k120Hz, 50, 1), "anchor frame before unname check");
+    check(guarded.defer_release(k120Hz, 50, 2), "event 50 queues");
+    check(guarded.defer_release(k120Hz, 60, 1), "event 60 queues");
+    check(guarded.defer_release(k120Hz, 50, 3), "second event 50 queues");
+
+    // Block begin_unname(50) in its callback while verifying:
+    // (1) an unrelated begin_unname(70) returns immediately without blocking on 50,
+    // (2) defer_release(50) is rejected during closing_,
+    // (3) stop() with event 60 still queued completes cleanly once 50 unblocks (no deadlock).
+    sink.block_first = true;
+    std::thread unname_50([&] {
+      guarded.begin_unname(50);
+      {
+        std::lock_guard<std::mutex> hold(admitter.lock);
+        admitter.live.erase(50);
+      }
+      guarded.end_unname(50);
+    });
+    bool entered = false;
+    {
+      std::unique_lock<std::mutex> hold(sink.lock);
+      entered = sink.cv.wait_for(hold, std::chrono::milliseconds(150),
+                                 [&] { return sink.entered_blocked; });
+    }
+    check(entered, "begin_unname(50) starts flushing queued release");
+
+    const auto unrelated_start = std::chrono::steady_clock::now();
+    guarded.begin_unname(70);
+    guarded.end_unname(70);
+    check(ms_since(unrelated_start) < 50,
+          "unrelated begin_unname does not wait for another event's in-flight release");
+
+    // Start stop() while 50 is still in-flight and 60 is queued.
+    std::thread stopper([&] { guarded.stop(); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    {
+      std::lock_guard<std::mutex> hold(sink.lock);
+      sink.allow_unblock = true;
+    }
+    sink.cv.notify_all();
+    unname_50.join();
+    stopper.join();
+
+    // After teardown completes (end_unname + erased from live), defer_release(50) is still rejected.
+    check(!guarded.defer_release(k120Hz, 50, 4),
+          "defer_release rejects event after teardown completes");
+
+    const auto ev = sink.snapshot();
+    check(ev.size() == 3 && ev[0].name == 50 && ev[0].value == 2 && ev[1].name == 50 &&
+              ev[1].value == 3 && ev[2].name == 60 && ev[2].value == 1,
+          "begin_unname and stop() flush all queued releases cleanly without deadlock");
+  }
+
+  // Also test pause between readiness and enqueue while unname closes and erases an event.
+  {
+    struct Admitter {
+      Sink* sink;
+      std::mutex lock;
+      std::set<uint64_t> live = {80};
+      static void on_release(void* ctx, uint64_t name, uint64_t value) {
+        Sink::on_release(static_cast<Admitter*>(ctx)->sink, name, value);
+      }
+      static bool admit(void* ctx, uint64_t name) {
+        auto* self = static_cast<Admitter*>(ctx);
+        std::lock_guard<std::mutex> hold(self->lock);
+        return self->live.count(name) != 0;
+      }
+    } admitter{&sink};
+
+    DisplayPace race_pace;
+    race_pace.set_release_callback(&Admitter::on_release, &admitter, &Admitter::admit);
+    race_pace.set_active(true);
+    race_pace.set_period(kLongCapNs);
+    sink.clear();
+
+    // Anchor on event 80 so a second swap would normally defer.
+    check(!race_pace.defer_release(k120Hz, 80, 1), "anchor on event 80");
+    // Unname runs between readiness check and defer_release: closing_ rejects during teardown,
+    // and admit() rejects after end_unname once erased from live.
+    race_pace.begin_unname(80);
+    check(!race_pace.defer_release(k120Hz, 80, 2),
+          "defer_release rejects admission while event is closing");
+    {
+      std::lock_guard<std::mutex> hold(admitter.lock);
+      admitter.live.erase(80);
+    }
+    race_pace.end_unname(80);
+    check(!race_pace.defer_release(k120Hz, 80, 3),
+          "defer_release rejects admission after event is erased and end_unname completes");
+  }
+
+  // Verify defer_release rechecks active_/stop_/throttle state after waiting for in_flight_ == 0.
+  {
+    constexpr int64_t kShortCapNs = 40'000'000LL;  // 25 Hz
+    DisplayPace wait_pace;
+    wait_pace.set_release_callback(&Sink::on_release, &sink);
+    wait_pace.set_active(true);
+    wait_pace.set_period(kShortCapNs);
+    sink.clear();
+    sink.block_first = true;
+
+    check(!wait_pace.defer_release(k120Hz, 90, 1), "wait check anchor release");
+    check(wait_pace.defer_release(k120Hz, 90, 2), "wait check queued release");
+    bool entered = false;
+    {
+      std::unique_lock<std::mutex> hold(sink.lock);
+      entered = sink.cv.wait_for(hold, std::chrono::milliseconds(150),
+                                 [&] { return sink.entered_blocked; });
+    }
+    check(entered, "wait check worker entered in-flight callback");
+
+    // Wait past kShortCapNs so defer_release(90, 3) takes the immediate path and waits for in_flight_ == 0.
+    std::this_thread::sleep_for(std::chrono::milliseconds(55));
+    std::atomic<bool> waiter_done{false};
+    bool waiter_deferred = true;
+    std::thread waiter([&] {
+      waiter_deferred = wait_pace.defer_release(k120Hz, 90, 3);
+      waiter_done.store(true, std::memory_order_release);
+    });
+    // Give waiter time to enter changed_.wait(hold, in_flight_ == 0).
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    check(!waiter_done.load(std::memory_order_acquire),
+          "defer_release waits while prior release is in flight");
+
+    // Deactivate while waiter sleeps (clears last_release_); waiter must not re-arm last_release_.
+    wait_pace.set_active(false);
+    {
+      std::lock_guard<std::mutex> hold(sink.lock);
+      sink.allow_unblock = true;
+    }
+    sink.cv.notify_all();
+    waiter.join();
+    check(!waiter_deferred, "deactivated waiter returns immediate without queuing");
+
+    // Re-activating immediately must treat the next frame as the first release (not throttled
+    // by a stale last_release_ written after deactivation).
+    wait_pace.set_active(true);
+    check(!wait_pace.defer_release(k120Hz, 90, 4),
+          "re-activation after deactivated waiter is not spuriously deferred");
+    wait_pace.stop();
+  }
+
+  // Verify live period recovery (unthrottled) while waiting on in_flight_ == 0 clears last_release_.
+  {
+    constexpr int64_t kShortCapNs = 40'000'000LL;  // 25 Hz
+    DisplayPace recover_pace;
+    recover_pace.set_release_callback(&Sink::on_release, &sink);
+    recover_pace.set_active(true);
+    recover_pace.set_period(kShortCapNs);
+    sink.clear();
+    sink.block_first = true;
+
+    check(!recover_pace.defer_release(k120Hz, 95, 1), "recover-wait anchor release");
+    check(recover_pace.defer_release(k120Hz, 95, 2), "recover-wait queued release");
+    bool entered = false;
+    {
+      std::unique_lock<std::mutex> hold(sink.lock);
+      entered = sink.cv.wait_for(hold, std::chrono::milliseconds(150),
+                                 [&] { return sink.entered_blocked; });
+    }
+    check(entered, "recover-wait worker entered in-flight callback");
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(55));
+    std::atomic<bool> waiter_done{false};
+    bool waiter_deferred = true;
+    std::thread waiter([&] {
+      waiter_deferred = recover_pace.defer_release(k120Hz, 95, 3);
+      waiter_done.store(true, std::memory_order_release);
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    check(!waiter_done.load(std::memory_order_acquire),
+          "recover-wait defer_release blocks while prior release is in flight");
+
+    // Drop to 0 (clears last_release_) while waiter sleeps.
+    recover_pace.set_period(0);
+    {
+      std::lock_guard<std::mutex> hold(sink.lock);
+      sink.allow_unblock = true;
+    }
+    sink.cv.notify_all();
+    waiter.join();
+    check(!waiter_deferred, "unthrottled waiter returns immediate without queuing");
+
+    recover_pace.set_period(kShortCapNs);
+    check(!recover_pace.defer_release(k120Hz, 95, 4),
+          "re-throttling after cleared-period waiter is not spuriously deferred");
+    recover_pace.stop();
+  }
+
+  // Verify lengthening the period while waiting on in_flight_ == 0 defers until the new period is due.
+  {
+    constexpr int64_t kShortCapNs = 40'000'000LL;  // 25 Hz
+    constexpr int64_t kSlowerCapNs = 200'000'000LL;  // 5 Hz
+    DisplayPace lengthen_pace;
+    lengthen_pace.set_release_callback(&Sink::on_release, &sink);
+    lengthen_pace.set_active(true);
+    lengthen_pace.set_period(kShortCapNs);
+    sink.clear();
+    sink.block_first = true;
+
+    check(!lengthen_pace.defer_release(k120Hz, 96, 1), "lengthen-wait anchor release");
+    const auto anchor = std::chrono::steady_clock::now();
+    check(lengthen_pace.defer_release(k120Hz, 96, 2), "lengthen-wait queued release");
+    bool entered = false;
+    {
+      std::unique_lock<std::mutex> hold(sink.lock);
+      entered = sink.cv.wait_for(hold, std::chrono::milliseconds(150),
+                                 [&] { return sink.entered_blocked; });
+    }
+    check(entered, "lengthen-wait worker entered in-flight callback");
+
+    // Advance past kShortCapNs so (96, 3) passes the initial due check and blocks on in_flight_ == 0.
+    std::this_thread::sleep_for(std::chrono::milliseconds(55));
+    std::atomic<bool> waiter_done{false};
+    bool waiter_deferred = false;
+    std::thread waiter([&] {
+      waiter_deferred = lengthen_pace.defer_release(k120Hz, 96, 3);
+      waiter_done.store(true, std::memory_order_release);
+    });
+    const auto admit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    bool admitted = false;
+    while (std::chrono::steady_clock::now() < admit_deadline) {
+      if (lengthen_pace.has_idle_waiter()) {
+        admitted = true;
+        break;
+      }
+      std::this_thread::yield();
+    }
+    check(admitted && !waiter_done.load(std::memory_order_acquire),
+          "lengthen-wait defer_release blocks while prior release is in flight");
+
+    // Lengthen period while waiter sleeps; ~75ms elapsed is past kShortCapNs but well before kSlowerCapNs.
+    lengthen_pace.set_period(kSlowerCapNs);
+    {
+      std::lock_guard<std::mutex> hold(sink.lock);
+      sink.allow_unblock = true;
+    }
+    sink.cv.notify_all();
+    waiter.join();
+    check(waiter_deferred, "waiter defers when lengthened period is not yet due");
+
+    // Wait for worker to deliver (96, 3) and confirm it respected the lengthened period.
+    const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+    while (sink.snapshot().size() < 2 && std::chrono::steady_clock::now() < wait_deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto ev = sink.snapshot();
+    check(ev.size() == 2 && ev[0].name == 96 && ev[0].value == 2 &&
+              ev[1].name == 96 && ev[1].value == 3,
+          "lengthened waiter emits both releases in FIFO order");
+    if (ev.size() == 2) {
+      // (96, 2) advances last_release_ by kShortCapNs from the anchor, so (96, 3) must wait
+      // until anchor + kShortCapNs + kSlowerCapNs (allow 25ms scheduling tolerance).
+      check(ev[1].at - anchor >= std::chrono::milliseconds((kShortCapNs + kSlowerCapNs) / 1'000'000LL - 25),
+            "lengthened waiter delays release until new period elapses from pacing anchor");
+    }
+    lengthen_pace.stop();
+  }
+
+  // Verify stop() while a waiter sleeps on in_flight_ == 0 never strands a queued release.
+  for (int iter = 0; iter < 20; ++iter) {
+    const int before = failures;
+    constexpr int64_t kShortCapNs = 40'000'000LL;
+    constexpr int64_t kStopLongCapNs = 10'000'000'000LL;  // well past the 2s admission timeout
+    DisplayPace stop_pace;
+    stop_pace.set_release_callback(&Sink::on_release, &sink);
+    stop_pace.set_active(true);
+    stop_pace.set_period(kShortCapNs);
+    sink.clear();
+    sink.block_first = true;
+    auto unblock_sink = [&] {
+      {
+        std::lock_guard<std::mutex> hold(sink.lock);
+        sink.allow_unblock = true;
+      }
+      sink.cv.notify_all();
+    };
+
+    check(!stop_pace.defer_release(k120Hz, 100, 1), "stop-wait anchor");
+    check(stop_pace.defer_release(k120Hz, 100, 2), "stop-wait first queued");
+    bool entered = false;
+    {
+      std::unique_lock<std::mutex> hold(sink.lock);
+      entered = sink.cv.wait_for(hold, std::chrono::milliseconds(150),
+                                 [&] { return sink.entered_blocked; });
+    }
+    check(entered, "stop-wait worker entered callback");
+    if (!entered) {
+      unblock_sink();
+      stop_pace.stop();
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(45));
+    bool waiter_deferred = true;
+    std::thread waiter([&] {
+      waiter_deferred = stop_pace.defer_release(k120Hz, 100, 3);
+    });
+    const auto admit_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    bool admitted = false;
+    while (std::chrono::steady_clock::now() < admit_deadline) {
+      if (stop_pace.has_idle_waiter()) {
+        admitted = true;
+        break;
+      }
+      std::this_thread::yield();
+    }
+    check(admitted, "stop-wait defer_release entered wait on in_flight_ == 0");
+    if (!admitted) {
+      unblock_sink();
+      waiter.join();
+      stop_pace.stop();
+      break;
+    }
+    // Lengthen period well beyond the admission wait and enqueue (100, 4) so pending_ is
+    // non-empty when the waiter wakes under stop_ and release 4 cannot block on the callback.
+    stop_pace.set_period(kStopLongCapNs);
+    check(stop_pace.defer_release(k120Hz, 100, 4), "stop-wait pending item queued");
+    std::thread stopper([&] { stop_pace.stop(); });
+    const auto stop_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    bool stopped = false;
+    while (std::chrono::steady_clock::now() < stop_deadline) {
+      if (stop_pace.is_stopped()) {
+        stopped = true;
+        break;
+      }
+      std::this_thread::yield();
+    }
+    check(stopped, "stop() sets stopped state before unblocking in-flight callback");
+    unblock_sink();
+    waiter.join();
+    stopper.join();
+    if (!stopped) break;
+    check(!waiter_deferred, "defer_release waiter does not queue onto stopped DisplayPace");
+    const auto ev = sink.snapshot();
+    check(ev.size() == 2 && ev[0].name == 100 && ev[0].value == 2 &&
+              ev[1].name == 100 && ev[1].value == 4,
+          "stop() flushes queued release (100, 4) without stranding");
+    if (failures > before) break;
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -244,6 +805,7 @@ int main() {
   test_frame_flow_detection();
   test_packet_encoding_and_validation();
   test_period_clamping();
+  test_display_pace();
   if (failures) {
     fprintf(stderr, "%d failed\n", failures);
     return 1;

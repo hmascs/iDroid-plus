@@ -26,8 +26,77 @@ static void expect(bool got, bool want, const char* what) {
 }
 
 static void put32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
+static void put64(uint8_t* p, uint64_t v) { memcpy(p, &v, 8); }
+
+static void test_small_mac_pagezero() {
+  constexpr uint64_t page = 0x4000, floor = 1ull << 32;
+  // Arm64 executable with a 64 KiB guard and a gap before __TEXT (#5390).
+  uint8_t cmds[3 * 72 + 24] = {};
+  auto* text = cmds + 72;
+  auto* data = text + 72;
+  auto* build = data + 72;
+  put32(cmds, 0x19);
+  put32(cmds + 4, 72);
+  memcpy(cmds + 8, "__PAGEZERO", 10);
+  put64(cmds + 32, 0x10000);
+  put32(text, 0x19);
+  put32(text + 4, 72);
+  memcpy(text + 8, "__TEXT", 6);
+  put64(text + 24, floor);
+  put64(text + 32, page);
+  put64(text + 48, page);
+  put32(text + 56, 5);
+  put32(text + 60, 5);
+  memcpy(data, text, 72);
+  memcpy(data + 8, "__DATA", 6);
+  put64(data + 24, floor + page);
+  put64(data + 40, page);
+  put32(data + 56, 3);
+  put32(data + 60, 3);
+  put32(build, 0x32);
+  put32(build + 4, 24);
+  put32(build + 8, 1);
+  macho::Header h{macho::kMagic64, macho::kCpuTypeArm64, 0, 2, 4, sizeof cmds, 0x200000};
+  auto guard = [&] { return macho::small_mac_pagezero(h, cmds, 2 * page, page, floor); };
+  expect(guard() == 0x10000, true, "Mac PIE with a 64 KiB guard below a high image");
+  auto reject = [&](uint8_t* field, uint32_t value, const char* what) {
+    uint32_t old;
+    memcpy(&old, field, 4);
+    put32(field, value);
+    expect(guard() == 0, true, what);
+    put32(field, old);
+  };
+  reject(cmds + 8, 0, "missing __PAGEZERO");
+  reject(cmds + 24, page, "guard starts above zero");
+  reject(cmds + 32, 0, "empty guard");
+  reject(cmds + 32, page + 1, "partial guard page");
+  reject(cmds + 48, 1, "file-backed guard");
+  reject(cmds + 56, 1, "guard with maximum read permission");
+  reject(cmds + 60, 1, "readable guard");
+  reject(cmds + 64, 1, "guard with sections");
+  reject(text + 28, 0, "low text");
+  reject(text + 60, 1, "non-executable text");
+  reject(data + 28, 0, "low data");
+  reject(data + 24, 0, "overlapping segments");
+  reject(build + 8, 2, "iOS platform");
+  reject(build + 20, 1, "truncated build version");
+  reject(build, 0x24, "legacy version declaration");
+  put64(cmds + 32, floor);
+  expect(guard() == 0, true, "ordinary 4 GiB guard keeps default floor");
+  put64(cmds + 32, 0x10000);
+  h.filetype = 7;
+  expect(guard() == 0, true, "dynamic linker cannot opt in");
+  h.filetype = 2;
+  memcpy(data, cmds, 72);
+  expect(guard() == 0, true, "duplicate guard");
+  memcpy(data, build, 24);
+  put32(data + 4, 72);
+  put32(data + 20, 6);
+  expect(guard() == 0, true, "multiple platform declarations");
+}
 
 int main() {
+  test_small_mac_pagezero();
   // The header's fields, in Mach-O order.
   uint8_t hdr[macho::kHeaderSize] = {};
   put32(hdr + 0, macho::kMagic64);
@@ -85,6 +154,33 @@ int main() {
 
   // A table too short to hold even a command header.
   expect(macho::command_at(cmds, 4, 0, &cmd) == 0, true, "table below a command header");
+
+  // An encryption-info command: cmd, cmdsize, cryptoff, cryptsize, cryptid (and four
+  // bytes of padding in the 64-bit one). Only cryptid 1 over a range of bytes is code
+  // the App Store encrypted; XNU fails that exec with EAUTH when it has no keys.
+  uint8_t enc[24] = {};
+  put32(enc + 0, macho::kEncryptionInfo64);
+  put32(enc + 4, 24);
+  put32(enc + 8, 0xEB000);
+  put32(enc + 12, 0x1000);
+  auto crypt = [&](uint32_t id, uint32_t size = 24) {
+    put32(enc + 16, id);
+    return macho::encrypted_errno(enc, size);
+  };
+  expect(crypt(0) == 0, true, "cryptid 0 runs: the IPA was decrypted");
+  expect(crypt(1) == 80, true, "cryptid 1 over a range is EAUTH");
+  expect(crypt(1, 20) == 80, true, "the 32-bit command is read the same");
+  expect(crypt(0x10) == 0, true, "the null decrypter's cryptid loads as it is");
+  expect(crypt(2) == 88, true, "another cryptid is a bad Mach-O");
+  expect(crypt(0xFFFFFFFFu) == 88, true, "cryptid of all ones is a bad Mach-O");
+  expect(crypt(1, 19) == 88, true, "a command too short for its fields is a bad Mach-O");
+  expect(crypt(0, 8) == 88, true, "a bare command header is a bad Mach-O");
+  uint32_t at = 0, len = 0;
+  put32(enc + 16, 1);
+  expect(macho::encrypted_errno(enc, 24, &at, &len) == 80 && at == 0xEB000 && len == 0x1000, true,
+         "the encrypted range is reported");
+  put32(enc + 12, 0);
+  expect(crypt(1) == 0, true, "cryptid 1 over no bytes runs");
 
   if (failures) {
     fprintf(stderr, "machotest: %d failed\n", failures);

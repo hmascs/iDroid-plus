@@ -4,7 +4,7 @@ package dev.idroid.panel;
 
 import android.content.Context;
 import android.graphics.Canvas;
-import android.content.SharedPreferences;
+import android.os.Bundle;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -89,7 +89,6 @@ final class WatchCase extends View {
     // 着色器随表壳几何在布局时重建，避免旋转/动画的每一帧都新建 LinearGradient。
     private Shader bodyShader, backShader, crownShader, buttonShader, buttonDownShader;
     private int slop;
-    private final SharedPreferences kept;
     private float dp;
 
     // How the watch is seen: degrees about its upright (positive: its right side nearer) and
@@ -111,7 +110,7 @@ final class WatchCase extends View {
     private float detent;            // pixels between two ticks
     private int touching;            // 0 nothing, 1 the crown, 2 the side button
     private float lastY, moved;
-    private boolean turning, held, buttonDown, crownDown;
+    private boolean turning, held, buttonDown, crownDown, releasePending;
     private long downAt;
     private VelocityTracker velocity;
     private float coast;             // pixels a second, while the crown goes on by itself
@@ -122,6 +121,10 @@ final class WatchCase extends View {
             press(true);
         }
     };
+    private final Runnable releaseCrown = () -> {
+        releasePending = false;
+        press(false);
+    };
     private final Choreographer.FrameCallback coasting = this::coast;
 
     WatchCase(Context context, PanelView panel, Supplier<PanelLink> link) {
@@ -131,7 +134,7 @@ final class WatchCase extends View {
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
         line.setStyle(Paint.Style.STROKE);
         dp = context.getResources().getDisplayMetrics().density;
-        kept = context.getSharedPreferences("watch-look", Context.MODE_PRIVATE);
+        Bundle kept = WatchSettings.appearance(context, null);
         band = kept.getBoolean("band", true);
         colour = Math.floorMod(kept.getInt("colour", 0), BANDS.length);
         yaw = kept.getFloat("yaw", 0);
@@ -174,6 +177,19 @@ final class WatchCase extends View {
         screenShape.addRoundRect(screen, inner, inner, Path.Direction.CW);
         // In the corner, clear of the band.
         float size = 44 * dp, gap = 12 * dp, left = 20 * dp, bottom = getHeight() - 96 * dp;
+        // A short companion window (especially with stats) can put this row on
+        // the watch. Keep the usual position in a wide left gutter, otherwise
+        // move below the case. Never leave invisible hit targets in tiny windows.
+        if (getContext() instanceof WatchActivity) {
+            if (left + 2 * size + gap > body.left)
+                bottom = Math.max(bottom, body.bottom + 8 * dp + size);
+            if (bottom > getHeight() - 8 * dp || bottom < size || left + 2 * size + gap > getWidth()) {
+                bandButton.setEmpty();
+                colourButton.setEmpty();
+                see();
+                return;
+            }
+        }
         bandButton.set(left, bottom - size, left + size, bottom);
         colourButton.set(left + size + gap, bottom - size, left + 2 * size + gap, bottom);
         if (w > 0 && h > 0) {
@@ -287,7 +303,12 @@ final class WatchCase extends View {
     }
 
     private void keep() {
-        kept.edit().putBoolean("band", band).putInt("colour", colour).putFloat("yaw", yaw).putFloat("pitch", pitch).apply();
+        Bundle changes = new Bundle();
+        changes.putBoolean("band", band);
+        changes.putInt("colour", colour);
+        changes.putFloat("yaw", yaw);
+        changes.putFloat("pitch", pitch);
+        WatchSettings.appearance(getContext(), changes);
     }
 
     /** `rgb` as bright as `by` says (1: as it is), opaque. */
@@ -466,6 +487,8 @@ final class WatchCase extends View {
 
     /** The two buttons under the watch: the band off or on (a small watch, its band drawn or struck out), and its colour. */
     private void buttons(Canvas c) {
+        if (bandButton.isEmpty()) return;
+        if (getContext() instanceof WatchActivity && ((WatchActivity) getContext()).isInPictureInPictureMode()) return;
         float r = bandButton.width() / 2, x = bandButton.centerX(), y = bandButton.centerY();
         fill.setShader(null);
         fill.setColor(0xFF1C1C1E);
@@ -654,8 +677,10 @@ final class WatchCase extends View {
                             coast = 0;
                         }
                     } else if (e.getActionMasked() == MotionEvent.ACTION_UP) {  // a tap: pressed and let go
+                        if (releasePending && crownDown) press(false);
                         press(true);
-                        postDelayed(() -> press(false), 90);
+                        releasePending = postDelayed(releaseCrown, 90);
+                        if (!releasePending) press(false);
                     }
                     if (velocity != null) velocity.recycle();
                     velocity = null;
@@ -729,6 +754,10 @@ final class WatchCase extends View {
     }
 
     private void press(boolean down) {
+        if (releasePending) {
+            removeCallbacks(releaseCrown);
+            releasePending = false;
+        }
         crownDown = down;
         key(PanelLink.USAGE_HOME, down);
         if (down) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
@@ -745,6 +774,13 @@ final class WatchCase extends View {
         stopCoasting();
         removeCallbacks(hold);
         removeCallbacks(flat);
+        if (releasePending) {
+            if (crownDown) press(false);
+            else {
+                removeCallbacks(releaseCrown);
+                releasePending = false;
+            }
+        }
         if (straighten != null) straighten.cancel();
         super.onDetachedFromWindow();
     }

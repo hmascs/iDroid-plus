@@ -18,6 +18,7 @@ if compiler discovery or shim creation fails.
 
 Upstream-Status: Pending
 Signed-off-by: eepytofu <100450669+eepytofu@users.noreply.github.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-c/Cargo.toml |   8 ++-
  crates/reims-vgpu-c/build.rs   | 113 ++++++++++++++++++++++++++++++++-
@@ -25,10 +26,10 @@ Signed-off-by: eepytofu <100450669+eepytofu@users.noreply.github.com>
  3 files changed, 130 insertions(+), 11 deletions(-)
 
 diff --git a/crates/reims-vgpu-c/Cargo.toml b/crates/reims-vgpu-c/Cargo.toml
-index e5725f9fa89db1de0f1b416199893d847192ad9c..f12aff05878c4e66e8d420876fd87a66f3855b1e 100644
+index 441d575bf4306de5617d5b3e57ae37b02678b0e2..5b3d5bba8b200fba1d4d33defd44f2000b1f956e 100644
 --- a/crates/reims-vgpu-c/Cargo.toml
 +++ b/crates/reims-vgpu-c/Cargo.toml
-@@ -37,10 +37,14 @@ log.workspace = true
+@@ -32,10 +32,14 @@ reims-vgpu-wireless.workspace = true
  [target.'cfg(unix)'.dependencies]
  libc.workspace = true
  
@@ -46,11 +47,11 @@ index e5725f9fa89db1de0f1b416199893d847192ad9c..f12aff05878c4e66e8d420876fd87a66
  # `exception::catch` around every call of a host function (`ffi::host_call`, `ffi/catch/macos.rs`).
  objc2.workspace = true
 diff --git a/crates/reims-vgpu-c/build.rs b/crates/reims-vgpu-c/build.rs
-index ff9a4c13a577034f26c3923f2bdacc3e7f1e9317..62acd41be1465d94300ac3b9c23fb7b8d1a6423d 100644
+index 9ae16bb533f4dbf27b5af066ab733edc62b93a49..e19f089bf082db8c534e596b3f6f046f209ac329 100644
 --- a/crates/reims-vgpu-c/build.rs
 +++ b/crates/reims-vgpu-c/build.rs
-@@ -27,12 +27,123 @@ const SOURCES: [&str; 7] = [
-     "crates/reims-vgpu-window",
+@@ -27,12 +27,123 @@ const SOURCES: [&str; 8] = [
+     "crates/reims-vgpu-wireless",
  ];
  
 -fn main() {
@@ -175,10 +176,10 @@ index ff9a4c13a577034f26c3923f2bdacc3e7f1e9317..62acd41be1465d94300ac3b9c23fb7b8
  
  /// Stamps the library with the commit its tree is at (`src/build_stamp.rs`), as
 diff --git a/crates/reims-vgpu-c/src/lib.rs b/crates/reims-vgpu-c/src/lib.rs
-index bfdd0480a9fa48509de238b6cf0cbbaa4d8a410d..2d7059ea5bcf5f3df37b9c994179668bffe4646a 100644
+index b73a564ea2c6b6b3e85285e3a898ca51ea27736a..da797c5f3ea2654687e84a648fd17dfa25a0398e 100644
 --- a/crates/reims-vgpu-c/src/lib.rs
 +++ b/crates/reims-vgpu-c/src/lib.rs
-@@ -39,15 +39,19 @@ mod table;
+@@ -44,15 +44,19 @@ mod table;
  
  pub use status::RvgStatus;
  

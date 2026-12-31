@@ -1,8 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="nav_wifi">无线网络设置</string>
-    <string name="nav_location">定位设置</string>
-    <string name="nav_switch">切换系统</string>
+    <string name="nav_wifi">无线局域网</string>
+    <string name="nav_location">定位</string>
     <string name="nav_restart">按住重启 iOS</string>
     <string name="nav_unavailable">此快捷操作不可用</string>
     <string name="nav_control">控制中心</string>
@@ -12,14 +11,39 @@
     <string name="nav_network">网络</string>
     <string name="nav_online">已联网</string>
     <string name="nav_limited">未验证互联网</string>
+    <string name="nav_assist">辅助触控</string>
     <string name="nav_enable_assist">开启 iOS 原生悬浮球</string>
     <string name="nav_control_hint">轻点打开控制中心，长按打开通知中心</string>
     <string name="nav_title">客体快捷操作</string>
-    <string name="nav_detail">辅助触控、Wi-Fi、定位及客体控制</string>
     <string name="nav_button">快捷操作悬浮球</string>
     <string name="nav_button_detail">轻点打开快捷操作，长按回到 iOS 主屏幕，拖动调整位置。</string>
     <string name="nav_confirm_restart">重新启动当前 iOS 客体？</string>
     <string name="nav_back">返回</string>
     <string name="nav_switcher">多任务</string>
-    <string name="nav_output">安卓媒体输出</string>
+    <string name="nav_output">媒体输出</string>
+    <string name="nav_pin">固定屏幕</string>
+    <string name="nav_unpin">取消固定屏幕</string>
+    <string name="nav_pin_unavailable">请先在安卓的安全设置中开启“固定应用”</string>
+    <string name="companion_auto_float">随 iPhone 打开 Apple Watch</string>
+    <string name="companion_auto_float_detail">iPhone 启动后自动显示手表浮窗。同时运行两个系统会增加内存占用和耗电量。</string>
+    <string name="companion_open">打开 Apple Watch</string>
+    <string name="companion_remote">遥控</string>
+    <string name="companion_return">返回 iPhone</string>
+    <string name="companion_failed">无法启动伴随手表。请确认 iPhone 正在运行并已设置好 watchOS。</string>
+    <string name="companion_crown">按下数码表冠</string>
+    <string name="companion_home">前往主屏幕</string>
+    <string name="companion_refresh">刷新</string>
+    <string name="companion_sending">正在等待另一台设备响应…</string>
+    <string name="companion_received">对端面板已收到按键。%1$s。</string>
+    <string name="companion_unconfirmed">未确认按键是否送达，请先检查另一台设备再重试。</string>
+    <string name="companion_connecting">正在查询屏幕状态…</string>
+    <string name="companion_on">屏幕已亮起</string>
+    <string name="companion_off">屏幕已关闭</string>
+    <string name="companion_unavailable">尚未连接。请先打开两个系统。</string>
+    <string name="companion_switch">切换系统将关闭 iPhone 和 Apple Watch。请先保存两台设备上的工作。未安装的系统将先下载固件。</string>
+    <string name="companion_restart">重新启动 iPhone 并关闭 Apple Watch？请先保存两台设备上的工作。</string>
+    <string name="companion_pip">小窗</string>
+    <string name="companion_pip_failed">无法使用画中画，请检查 Android 的 iDroid 画中画权限。</string>
+    <string name="companion_alarms">同步 Apple Watch 新闹钟</string>
+    <string name="companion_alarms_detail">连接期间，两边新建的单次闹钟保持一致。重启后，请先分别打开两边的闹钟列表。响铃后一分钟内停止一边，另一边也可能停止。</string>
 </resources>

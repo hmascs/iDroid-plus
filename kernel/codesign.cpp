@@ -15,8 +15,10 @@
 #include <cstring>
 #include <new>
 
+#include "codesign_der.h"
 #include "codesign_parse.h"
 #include "darwin.h"
+#include "identity.h"
 #include "lock.h"
 #include "log.h"
 #include "path.h"
@@ -215,7 +217,7 @@ SigFd acquire_sig_fd(const char* guest_path, const proc::ExecImage* img, const F
   }
   int open_err = 0;
   char hp[path::kMax];
-  if (path::resolve(guest_path, true, hp) == 0) {
+  if (path::resolve_real(guest_path, true, hp) == 0) {
     int fd = open(hp, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
       struct stat st;
@@ -245,7 +247,7 @@ Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr, int* e
   if (ran.ino)
     if (Sig* c = find(cache, h, guest_path, ran)) return c;
   char hp[path::kMax];
-  const bool resolved = path::resolve(guest_path, true, hp) == 0;
+  const bool resolved = path::resolve_real(guest_path, true, hp) == 0;
   struct stat st;
   FileId now = {};
   if (resolved && stat(hp, &st) == 0) now = file_id(st);
@@ -282,6 +284,9 @@ Sig* sig_of(const char* guest_path, const proc::ExecImage* img = nullptr, int* e
   codesign_parse::parse_macho_signature(sfd.fd, &tmp, /*eager_cdhash=*/false,
                                         /*keep_superblob=*/false);
   const size_t path_len = strlen(guest_path) + 1;
+  // Entitlements as XML only: csops answers with their DER form too, as XNU does. Only
+  // where the pool has room for both beside the path, so that the XML is kept as before.
+  codesign_parse::add_der_entitlements(&tmp, align8(path_len) < kPoolCap ? kPoolCap - align8(path_len) : 0);
   const size_t need = align8(path_len) + align8(tmp.ents_len) + align8(tmp.der_len);
   const size_t used = cache->pool_used ? align8(cache->pool_used) : 8u;
   if (need <= kPoolCap && used > kPoolCap - need) {
@@ -419,6 +424,49 @@ int entitlement_strings(const char* guest_path, const char* key, char* out, size
     if (!list) break;
   }
   return count;
+}
+
+bool responsibility_code_info(int32_t pid, ResponsibilityCodeInfo* out) {
+  if (!out) return false;
+  *out = {};
+  char gpath[path::kMax];
+  proc::ExecImage img;
+  if (!proc::image_of(pid, gpath, sizeof gpath, &img)) return false;
+
+  Hold lock(g_sig_mu);
+  const Sig* s = sig_of(gpath, &img);
+  const bool sys_path = codesign_parse::is_system_binary_path(gpath);
+  if (!s && !sys_path) return false;
+
+  const uint32_t flags = sys_path
+                             ? (codesign_parse::kCsBaseFlags | codesign_parse::kCsPlatformBinary)
+                             : codesign_parse::status_flags_for(gpath, s->parsed);
+  out->csflags = flags;
+  out->is_platform = (flags & codesign_parse::kCsPlatformBinary) != 0;
+
+  const char* ident = (s && s->parsed.ident[0]) ? s->parsed.ident : nullptr;
+  if (!ident) {
+    const char* base = strrchr(gpath, '/');
+    ident = (base && base[1]) ? base + 1 : gpath;
+  }
+  snprintf(out->ident, sizeof out->ident, "%s", ident);
+
+  const char* team = (s && s->parsed.team[0]) ? s->parsed.team : nullptr;
+  if (team) snprintf(out->team, sizeof out->team, "%s", team);
+
+  out->platform = (s && s->parsed.macho_platform) ? s->parsed.macho_platform
+                                                  : (identity::mac() ? 1u : 2u);
+  out->sdk = s ? s->parsed.macho_sdk : 0;
+
+  if (s) {
+    const uint8_t* ents = sig_ents(g_state, *s);
+    if (ents && s->parsed.ents_len > 8) {
+      // Strip the 8-byte CS_Blob header (0xfade7171 + length); tccd passes the raw XML plist
+      // directly to IOCFUnserializeWithSize.
+      out->entitlements_xml.assign(ents + 8, ents + s->parsed.ents_len);
+    }
+  }
+  return true;
 }
 
 // csops(pid, ops, useraddr, usersize) / csops_audittoken(pid, ops, useraddr, usersize, token)

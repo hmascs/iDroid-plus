@@ -2,7 +2,7 @@
 
 package dev.idroid.panel;
 
-/** One bracketed pair is one panel outbox entry. */
+/** One bracketed group is one panel outbox entry. */
 public final class VolumeKeysTest extends VolumeKeys {
     private boolean waiting;
     private String events = "";
@@ -20,10 +20,9 @@ public final class VolumeKeysTest extends VolumeKeys {
         events += (down ? "+" : "-") + (usage == POWER ? "P" : usage == VOLUME_UP ? "U" : "D");
     }
 
-    @Override void pair(int first, boolean firstDown, int second, boolean secondDown) {
+    @Override void chord(int... changes) {
         events += "[";
-        key(first, firstDown);
-        key(second, secondDown);
+        for (int k : changes) key(Math.abs(k), k > 0);
         events += "]";
     }
 
@@ -72,14 +71,24 @@ public final class VolumeKeysTest extends VolumeKeys {
             press(first);
             lift(first);
             expect(first ? "[+U-U]" : "[+D-D]");
+            for (boolean lifted : new boolean[]{true, false}) {
+                press(first);
+                timeout();
+                expect(first ? "+U" : "+D");
+                press(!first);
+                expect(first ? "+P" : "[-D+U+P]");
+                lift(lifted);
+                expect("[-U-P]");
+                lift(!lifted);
+                expect("");
+            }
             press(first);
             timeout();
             wakeSiri();
             expect(first ? "+U" : "+D");
             press(!first);
-            expect(first ? "+P" : "-D[+P+U]");
             cancel();
-            expect("[-U-P]");
+            expect(first ? "+P[-U-P]" : "[-D+U+P][-U-P]");
         }
 
         press(true);

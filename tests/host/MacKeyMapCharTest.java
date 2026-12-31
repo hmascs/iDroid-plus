@@ -41,7 +41,28 @@ public final class MacKeyMapCharTest {
         }
     }
 
+    private static void expectKeys(CharSequence text, int... expected) {
+        int next = 0;
+        for (int i = 0; i < text.length(); i++) {
+            int key = MacKeyMap.charKey(text, i);
+            if (key == 0) continue;
+            check(next < expected.length && key == expected[next], "unexpected key at index " + i);
+            next++;
+        }
+        check(next == expected.length, "missing key at position " + next);
+    }
+
     public static void main(String[] args) {
+        // A CRLF within one IME commit is one Return. Preserve blank lines and separate commits.
+        int enter = MacKeyMap.HID_RETURN;
+        expectKeys(new StringBuilder("a\r\nb"), 0x04, enter, 0x05);
+        expectKeys("\r\n\r\n", enter, enter);
+        expectKeys("\r\r\n\n", enter, enter, enter);
+        expectKeys("\r\r\n", enter, enter);
+        expectKeys("\n\r", enter, enter);
+        expectKeys("\r", enter);
+        expectKeys("\n", enter);
+
         check(CYRILLIC.length() == USAGE.length, "the two tables must be the same length");
 
         // Every letter of the Russian layout, lower and upper case.
@@ -108,6 +129,9 @@ public final class MacKeyMapCharTest {
         for (String input : new String[]{"", "aя", "я", "中", "ab", new String(new char[257]).replace('\0', 'a')}) {
             check(!MacKeyMap.canTypeShortcut(input), "no layout conversion or unpaced modifier commits");
         }
+        check(MacKeyMap.canTypeKeys("aЯ1!\t\r\nb"), "mapped keys including CRLF");
+        for (String input : new String[]{"a中b", "ab😀", "ç", "x中\n", "a\u0000b"})
+            check(!MacKeyMap.canTypeKeys(input), "reject the whole direct key commit");
         hex('中', "4e2d");
         hex('Я', "042f");
         check(MacKeyMap.canTypeText("中文 A\tB\r\n"), "accept ordinary mixed text");

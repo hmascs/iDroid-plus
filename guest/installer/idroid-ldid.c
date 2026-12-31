@@ -338,7 +338,7 @@ static int ldid_sign(const char* path, const char* ident_opt, const char* ents_p
   struct AdhocSignInfo info = {
       ident_opt && ident_opt[0] ? ident_opt : (have_sig && sig.ident[0] ? sig.ident : NULL),
       have_sig && sig.team[0] ? sig.team : NULL,
-      ents_xml, ents_xml_len, ents_der, ents_der_len, false, true};
+      ents_xml, ents_xml_len, ents_der, ents_der_len, false, false, true};
   enum AdhocSignResult result = adhoc_sign_file_info(path, &info);
   free(ents_xml);
   free(ents_der);

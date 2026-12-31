@@ -1,8 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
-    <string name="nav_wifi">Wi-Fi settings</string>
-    <string name="nav_location">Location settings</string>
-    <string name="nav_switch">Switch system</string>
+    <string name="nav_wifi">Wi-Fi</string>
+    <string name="nav_location">Location</string>
     <string name="nav_restart">Hold to restart iOS</string>
     <string name="nav_unavailable">Shortcut unavailable</string>
     <string name="nav_control">Control Center</string>
@@ -12,17 +11,39 @@
     <string name="nav_network">Network</string>
     <string name="nav_online">Online</string>
     <string name="nav_limited">Unverified</string>
+    <string name="nav_assist">AssistiveTouch</string>
     <string name="nav_enable_assist">Enable iOS AssistiveTouch</string>
     <string name="nav_control_hint">Tap for Control Center, hold for Notification Center</string>
     <string name="nav_title">Guest quick actions</string>
-    <string name="nav_detail">AssistiveTouch, Wi-Fi, location and guest controls</string>
     <string name="nav_button">Floating quick actions button</string>
     <string name="nav_button_detail">Tap to open guest quick actions. Hold to go Home in iOS. Drag to move the button.</string>
     <string name="nav_confirm_restart">Restart the current iOS guest?</string>
     <string name="nav_back">Back</string>
     <string name="nav_switcher">App Switcher</string>
-    <string name="nav_output">Android media output</string>
-    <string name="nav_pin">Pin screen (block Android gestures)</string>
+    <string name="nav_output">Media output</string>
+    <string name="nav_pin">Pin screen</string>
     <string name="nav_unpin">Unpin screen</string>
     <string name="nav_pin_unavailable">Enable App Pinning in Android Security settings first</string>
+    <string name="companion_auto_float">Open Apple Watch with iPhone</string>
+    <string name="companion_auto_float_detail">Float the watch when iPhone starts. Running both systems uses more memory and battery.</string>
+    <string name="companion_open">Open Apple Watch</string>
+    <string name="companion_remote">Remote</string>
+    <string name="companion_return">iPhone</string>
+    <string name="companion_failed">Could not start the companion watch. Check that iPhone is running and watchOS is set up.</string>
+    <string name="companion_crown">Press Digital Crown</string>
+    <string name="companion_home">Go to Home Screen</string>
+    <string name="companion_refresh">Refresh</string>
+    <string name="companion_sending">Waiting for the other device…</string>
+    <string name="companion_received">Remote panel received the button press. %1$s.</string>
+    <string name="companion_unconfirmed">Button press unconfirmed. Check the other device before trying again.</string>
+    <string name="companion_connecting">Checking display…</string>
+    <string name="companion_on">Display is on</string>
+    <string name="companion_off">Display is off</string>
+    <string name="companion_unavailable">Not connected. Open both systems first.</string>
+    <string name="companion_switch">Switching systems will turn off both iPhone and Apple Watch. Save your work on both devices first. A system without firmware will download it.</string>
+    <string name="companion_restart">Restart iPhone and turn off Apple Watch? Save your work on both devices first.</string>
+    <string name="companion_pip">Float</string>
+    <string name="companion_pip_failed">Picture-in-picture is unavailable. Check the Android permission for iDroid.</string>
+    <string name="companion_alarms">Sync new Apple Watch alarms</string>
+    <string name="companion_alarms_detail">New one-time alarms stay in step while both are connected. After a restart, open the alarm list on each of them first. Stopping one in its first minute can stop both.</string>
 </resources>

@@ -39,12 +39,18 @@ section "guest crashes (program, signal, pc)"
 grep -aE '^ikernel: guest .* pid [0-9]+\): signal .* pc ' "$L" |
   sed -E 's/^ikernel: guest (fault|breakpoint \(brk\)|illegal instruction) \((.*) pid [0-9]+\): (signal [0-9]+) code -?[0-9]+ pc (0x[0-9a-f]+|0).*/\2  \3  pc \4/' | "$crash_count"
 
+# signals.cpp records faults outside guest code separately. The address and
+# link register can vary between occurrences at the same program counter.
+section "host faults (program, signal, pc)"
+word='(0x[0-9a-f]+|0)'
+sed -nE "s/^ikernel: host fault (signal [0-9]+) pc $word lr $word addr $word \\((.*)\\)$/\\5  \\1  pc \\2/p" "$L" | count
+
 section "aborts with a reason (program, reason)"
-grep -aE '^ikernel: abort_with_payload' "$L" |
-  sed -E 's/^ikernel: abort_with_payload \(pid [0-9]+ (.*)\) (namespace [0-9]+ code [^:]+: )/\1  \2/' | count
+abort_record='^ikernel: (abort|terminate)_with_payload \(pid [0-9]+ (.*)\) (namespace [0-9]+ code [^:]+: )'
+sed -nE "s/$abort_record/\2  \3/p" "$L" | count
 
 section "library messages (uncaught exceptions, abort text)"
-grep -aE "^  [A-Za-z0-9_.+-]+'s message: " "$L" | sed -E 's/^  //' | count 20
+grep -aE "^  [A-Za-z0-9_.+-]+'s message( 2)?: " "$L" | sed -E 's/^  //' | count 20
 
 # Guest diagnostics can quote host signals. Match the process exit record itself.
 host_exit='^ikernel: pid [0-9]+ \((.*), host [0-9]+\) ended without notice: '
@@ -74,12 +80,33 @@ grep -aE '^ikernel: .*the window server stays on the CPU$' "$L" |
   sed -E 's/^ikernel: //' | count 10
 grep -aE "^ikernel: --gpu .*(no host there|the host gave no device|not a socket)" "$L" |
   sed -E 's/^ikernel: //' | count 10
+# gpu.cpp logs the first refusal and each doubling, resetting the counter on a successful
+# handshake. Rank by log lines as elsewhere and show the highest counter seen separately.
 grep -aE "^ikernel: the GPU's host at .* is gone" "$L" |
-  sed -E 's/^ikernel: //' | count 5
+  awk '
+    {
+      sub(/^ikernel: /, "")
+      if (/ is gone \(errno [0-9]+\), refusals so far: [0-9]+$/) {
+        n = $NF + 0
+        sub(/, refusals so far: [0-9]+$/, "")
+        if (n > peak[$0]) peak[$0] = n
+      }
+      lines[$0]++
+    }
+    END {
+      for (host in lines) {
+        suffix = host in peak ? sprintf(", highest logged refusal count: %.0f", peak[host]) : ""
+        printf "%7d %s%s\n", lines[host], host, suffix
+      }
+    }
+  ' | sort -rn | head -n 5
 grep -aE "^ikernel: no thread for the display's swaps" "$L" |
   sed -E 's/^ikernel: //' | count 5
 grep -aE "^ikernel: IOSurface .*no surface RAM here" "$L" |
   sed -E 's/^ikernel: //' | count 5
+# iosurface.cpp also logs a retry with a linear format. Only count failed creates,
+# grouping the last (rate-limited) report with the same program, reason and format.
+sed -nE "s/^ikernel: ([^:]+: IOSurface create refused \((surface table full|no layout|cannot map its memory)\): [0-9]+x[0-9]+ fmt [^ ]+).*/\1/p" "$L" | count 10
 
 # Older logs have no outcome; current logs also report requests that were refused.
 reboot='^ikernel: reboot\([^)]*\)( from pid [0-9]+: (restart|shut down))?$'
@@ -89,15 +116,27 @@ grep -aE "$reboot" "$L" | sed -E 's/^ikernel: //' | count 5
 
 section "firmware and links that did not come up"
 grep -aE '^ikernel: cannot load .*: errno [0-9]+$' "$L" | sed -E 's/^ikernel: //' | count 10
-grep -aE '^ikernel: (no IOKit registry at|out of memory entries|fatal:)' "$L" |
-  sed -E 's/^ikernel: //' | count 10
+# kernel/log.cpp writes the fatal marker and its reason separately. Preserve a
+# lone marker at EOF or when another kernel record intervenes.
+awk '
+  pending {
+    pending = 0
+    if (NF && !/^ikernel:/) { print "fatal: " $0; next }
+    print "fatal:"
+  }
+  /^ikernel: fatal:$/ { pending = 1; next }
+  /^ikernel: (no IOKit registry at|out of memory entries|fatal:)/ {
+    sub(/^ikernel: /, ""); print
+  }
+  END { if (pending) print "fatal:" }
+' "$L" | count 10
 grep -aE '^ikernel: (panel|audio|volume|torch|battery|wifi) link: ' "$L" |
   sed -E 's/^ikernel: //' | count 10
 
 section "totals"
 printf 'crashes %s  aborts %s  host SIGKILL reports %s  ended by a guest %s  reported faults %s\n' \
   "$(grep -acE '^ikernel: guest .* pid [0-9]+\): signal .* pc ' "$L" || true)" \
-  "$(grep -acE '^ikernel: abort_with_payload' "$L" || true)" \
+  "$(grep -acE "$abort_record" "$L" || true)" \
   "$(grep -acE "$host_sigkill" "$L" || true)" \
   "$(grep -acE "$guest_signal" "$L" || true)" \
   "$(grep -acE '^ikernel: os_fault_with_payload' "$L" || true)"

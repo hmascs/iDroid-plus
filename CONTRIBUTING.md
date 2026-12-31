@@ -39,6 +39,8 @@ projects' work, under those projects' licenses:
 | `guest/anisette/redwood_anisetted.mm`, `guest/anisette/LICENSE`, `guest/storehooks/inject_store26.m`, `guest/storehooks/inject_fp26.c`, `guest/storehooks/redwood_anisette_util.h`, `guest/storehooks/LICENSE`, `patches/apple-auth-store-v1-md.patch` | MPL-2.0, the nx789j-hakios-ios26 authors' ([their LICENSE](guest/anisette/LICENSE)) |
 | `guest/anisette/LICENSE.apple-auth`, `guest/anisette/THIRD_PARTY_NOTICES.apple-auth.md`, `guest/anisette/LICENSE.mbedtls` | apple-auth's MIT and MbedTLS's Apache-2.0 license texts, as theirs |
 | `tests/host/fairplay_synth.py` | MPL-2.0, adapted from the nx789j-hakios-ios26 FairPlay tests |
+| `tools/fwprep/lzraven/` | a Go port of [liblzraven-rs](https://github.com/GravityLinux/liblzraven-rs)'s decoder, under its license: `GPL-2.0-or-later` |
+| `app/res/font/inter.ttf` | a subset of [Inter](https://github.com/rsms/inter) (`tools/gen_inter.sh`): SIL Open Font License 1.1 ([its text](app/libs/LICENSES.txt)) |
 
 ## Sign-off (Developer Certificate of Origin)
 

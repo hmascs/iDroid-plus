@@ -24,10 +24,10 @@ Signed-off-by: Dajiben <yesiliwulan@gmail.com>
  2 files changed, 29 insertions(+), 18 deletions(-)
 
 diff --git a/crates/metal2vulkan/src/lower/sampler/planes.rs b/crates/metal2vulkan/src/lower/sampler/planes.rs
-index e25e5d2bc8ae455993be83e97fdc2b0b47d1e73c..b717e079b5b13e43f93722fbaff17d53b3916cf9 100644
+index 9329f22b28f90aa23c81a0a77c531e515660c5fe..561b56b60637ef2d4830ff0d2343aa071e76291a 100644
 --- a/crates/metal2vulkan/src/lower/sampler/planes.rs
 +++ b/crates/metal2vulkan/src/lower/sampler/planes.rs
-@@ -62,18 +62,23 @@ pub(super) fn sampled(
+@@ -63,18 +63,23 @@ pub(super) fn sampled(
      let Some(held) = planes::held(cx, fb, bound(s))? else {
          return Ok(native);
      };
@@ -55,10 +55,10 @@ index e25e5d2bc8ae455993be83e97fdc2b0b47d1e73c..b717e079b5b13e43f93722fbaff17d53
      }
      let alpha = held.clone();
 diff --git a/crates/metal2vulkan/src/lower/texture/planes.rs b/crates/metal2vulkan/src/lower/texture/planes.rs
-index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..ac71399b837b913d856d9f855633fb85054178f0 100644
+index e36509ef4e775313d3afe48d5e763c71cac52219..00c736a2510376791630e37d5b7b2d2f6cc7a03e 100644
 --- a/crates/metal2vulkan/src/lower/texture/planes.rs
 +++ b/crates/metal2vulkan/src/lower/texture/planes.rs
-@@ -939,6 +939,24 @@ pub(crate) fn sampled_texel(
+@@ -1123,6 +1123,24 @@ pub(crate) fn sampled_texel(
      )
  }
  
@@ -83,7 +83,7 @@ index 9b23747c3bed8296dbd84ce5aa501bdb284d7f0e..ac71399b837b913d856d9f855633fb85
  /// The converted texel (a `vec4` of `f32`) of a linear sample whose luma taps within the texture
  /// weigh `w` in all and whose chroma taps within it weigh `wc` on the chroma plane's grid (`f32`s),
  /// and whose other taps are the border colour `k` (an `f32`, 0 or 1, the value of each plane's
-@@ -1573,25 +1591,13 @@ pub(crate) fn branched<'a, 'c>(
+@@ -1853,25 +1871,13 @@ pub(crate) fn branched<'a, 'c>(
      }
  }
  

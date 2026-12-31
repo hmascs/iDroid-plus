@@ -14,8 +14,9 @@ import sys
 
 COMMENT = re.compile(r'^\s*(/\*|\*|//|#|;|--)')
 MARKER = re.compile(r'^\s*(/\*+|\*+(?!/)|//+|#+|;+|--)\s?')
-# A copyright line: the word and a year, a (c) or a "by"; not "copyright notice" in a clause.
-HOLDER = re.compile(r'(?i)^\s*(copyright\s*(\(c\)|©|\d|by\b)|\(c\)\s*\d)')
+# A copyright line starts with Copyright, or a (c) or © followed by a year.
+# Don't count "copyright notice" in a clause.
+HOLDER = re.compile(r'(?i)^\s*(copyright\s*(\(c\)|©|\d|by\b)|(?:\(c\)|©)\s*\d)')
 TERMS = re.compile(r'(?i)permission|redistribution|licen[cs]e')
 
 
@@ -24,18 +25,36 @@ def terms(text):
     it names a license or has none."""
     if 'SPDX-License-Identifier' in text:
         return None
-    m = re.search(r'(?im)^.*copyright', text)
-    if not m:
+    start = None
+    in_block = False
+    pos = 0
+    for line in text.splitlines(True):
+        if re.search(r'(?i)copyright', line) or (
+            (in_block or COMMENT.match(line)) and HOLDER.match(MARKER.sub('', line))
+        ):
+            start = pos
+            break
+        opened = line.rfind('/*')
+        closed = line.rfind('*/')
+        if opened >= 0 and closed < opened:
+            in_block = True
+        elif closed >= 0:
+            in_block = False
+        pos += len(line)
+    if start is None:
         return None
-    start = text.rfind('\n', 0, m.start()) + 1
-    opened = text.rfind('/*', 0, m.start())
-    in_block = opened >= 0 and text.find('*/', opened, m.start()) < 0
+    line_end = text.find('\n', start)
+    first_line = text[start:] if line_end < 0 else text[start:line_end]
+    in_block = in_block or first_line.lstrip().startswith('/*')
     lines = []
     for line in text[start:].splitlines():
         if not in_block and not COMMENT.match(line):
             break
+        end = line.find('*/') if in_block else -1
+        if end != -1:
+            line = line[:end + 2]
         lines.append(MARKER.sub('', re.sub(r'\s*\*+/\s*$', '', line)).rstrip())
-        if in_block and '*/' in line:
+        if end != -1:
             break
     # The terms without the notices, a notice's lines up to the next blank one or the first
     # line that carries license terms: what tells two sources' terms apart.
@@ -66,8 +85,10 @@ def main():
             seen.setdefault(found[1], [found[0], []])[1].append(path)
     for body, paths in seen.values():
         more = ' and %d more' % (len(paths) - 1) if len(paths) > 1 else ''
-        shown = (os.path.relpath(os.path.abspath(paths[0]), root) if root
-                 else re.sub(r'^.*?/mesa/', '', paths[0])).replace(os.sep, '/')
+        shown = (os.path.relpath(os.path.abspath(paths[0]), root) if root else paths[0]).replace(os.sep, '/')
+        if not root:
+            # Strip through the first mesa directory, including in mesa/src/mesa/...
+            shown = re.sub(r'^(?:mesa/|.*?/mesa/)', '', shown)
         print('--- %s%s' % (shown, more))
         print(body)
         print()

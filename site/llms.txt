@@ -41,7 +41,7 @@ Facts to get right when describing iDroid+:
 ## Documentation
 
 - [README](https://raw.githubusercontent.com/hmascs/iDroid-plus/main/README.md): what iDroid+ does, requirements, getting started.
-- [Optimizations](https://raw.githubusercontent.com/hmascs/iDroid-plus/main/OPTIMIZATIONS.md): iDroid+ 0.10 的优化说明。
+- [Optimizations](https://raw.githubusercontent.com/hmascs/iDroid-plus/main/OPTIMIZATIONS.md): iDroid+ 的优化说明。
 - [Known issues](https://raw.githubusercontent.com/hmascs/iDroid-plus/main/KNOWN-ISSUES.md): device requirements, GPU support by vendor, stuck first boots, how to report a problem.
 - [Architecture](https://raw.githubusercontent.com/hmascs/iDroid-plus/main/docs/architecture.md): how `ikernel` answers BSD system calls, Mach IPC and IOKit; processes and shared state; the app.
 - [Building](https://raw.githubusercontent.com/hmascs/iDroid-plus/main/docs/building.md): toolchains and building each part from source.

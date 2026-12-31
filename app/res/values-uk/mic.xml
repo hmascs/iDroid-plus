@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="mic_input">Мікрофон</string>
+    <string name="mic_denied">Дозвольте доступ до мікрофона для iDroid у налаштуваннях Android, потім поверніться сюди й увімкніть мікрофон.</string>
+</resources>

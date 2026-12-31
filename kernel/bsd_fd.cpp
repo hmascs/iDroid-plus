@@ -2,13 +2,14 @@
 
 // getdirentries64: Linux getdents64 entries repacked as Darwin's struct dirent (8-byte
 // records, 64-bit inode), and the directory offset bookkeeping of XNU's
-// getdirentries_common.
+// getdirentries_common. And the room fcntl(F_PREALLOCATE) reserves for a file.
 #include "bsd_fd.h"
 
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -19,40 +20,18 @@
 namespace idroid::bsd_fd {
 namespace d = idroid::darwin;
 
-int preallocate(int fd, Fstore& request) {
-  const int access = fcntl(fd, F_GETFL);
-  if (access < 0) return d::err(errno);
-  if ((access & O_ACCMODE) == O_RDONLY) return d::EBADF_;
-  struct stat st{};
-  if (fstat(fd, &st) < 0) return d::err(errno);
-  if (!S_ISREG(st.st_mode)) return d::EBADF_;
-  if (d::is_macos_sealed_fd(fd)) return d::EROFS_;
-
-  // Darwin F_ALLOCATECONTIG, F_ALLOCATEALL and F_ALLOCATEPERSIST. Linux
-  // reserves the entire range, leaving physical placement to the filesystem.
-  constexpr uint32_t known = 0x02 | 0x04 | 0x08;
-  if ((request.flags & ~known) || request.length < 0) return d::EINVAL_;
-  // F_VOLPOSMODE requests a specific volume position, which fallocate cannot express.
-  if (request.posmode == 4) return request.offset > 0 ? d::ENOTSUP_ : d::EINVAL_;
-  if (request.posmode != 3 || request.offset != 0) return d::EINVAL_;  // F_PEOFPOSMODE
-  if (request.length > INT64_MAX - st.st_size) return d::err(EFBIG);
-  if (request.length && fallocate(fd, FALLOC_FL_KEEP_SIZE, st.st_size, request.length) < 0)
-    return d::err(errno);
-  request.bytesalloc = request.length;
-  return 0;
-}
-
 bool listed_at(const uint8_t* block, size_t used, size_t* at, Listed* out) {
   // Darwin's record: d_ino, d_seekoff, d_reclen, d_namlen, d_type, d_name, 8-aligned.
-  if (*at + 21 > used) return false;
+  if (*at > used || used - *at < 21) return false;
   uint16_t reclen, namlen;
   memcpy(&reclen, block + *at + 16, 2);
   memcpy(&namlen, block + *at + 18, 2);
   // The name is terminated inside the record: 21 bytes of header, then the name and its NUL,
   // rounded up to eight. A record shorter than that is not one this module wrote.
-  if (reclen < 22 || *at + reclen > used || reclen < 22 + namlen) return false;
+  if (reclen < 22 || reclen > used - *at || reclen < 22 + namlen) return false;
   memcpy(&out->ino, block + *at, 8);
   out->namlen = namlen;
+  out->type = block[*at + 20];
   out->name = reinterpret_cast<const char*>(block + *at + 21);
   *at += reclen;
   return true;
@@ -83,11 +62,24 @@ int64_t getdirentries64(int fd, uint8_t* out, size_t cap, int64_t* base, int* er
     long i = 0;
     bool full = false;
     while (i < n) {
+      if (n - i < 20) {
+        *err = d::EIO_;
+        return -1;
+      }
       auto* e = reinterpret_cast<struct dirent64*>(buf + i);
-      size_t namlen = strlen(e->d_name);
+      if (e->d_reclen < 20 || e->d_reclen > n - i) {
+        *err = d::EIO_;
+        return -1;
+      }
+      const size_t name_cap = static_cast<size_t>(e->d_reclen - 19);
+      size_t namlen = strnlen(e->d_name, name_cap);
+      if (namlen >= name_cap) {
+        *err = d::EIO_;
+        return -1;
+      }
       // Darwin's record: d_ino, d_seekoff, d_reclen, d_namlen, d_type, d_name, 8-aligned.
       size_t rec = (8 + 8 + 2 + 2 + 1 + namlen + 1 + 7) & ~size_t{7};
-      if (used + rec > cap) {
+      if (rec > cap - used) {
         lseek(fd, pos, SEEK_SET);  // resume at this entry next time
         full = true;
         break;
@@ -117,6 +109,26 @@ int64_t getdirentries64(int fd, uint8_t* out, size_t cap, int64_t* base, int* er
   }
   if (base) *base = start;
   return static_cast<int64_t>(used);
+}
+
+int reserve(int fd, int64_t length, int64_t* got) {
+  *got = 0;
+  if (length <= 0) return length ? d::EINVAL_ : 0;
+  struct stat st;
+  struct statfs fs;
+  if (fstat(fd, &st) != 0 || fstatfs(fd, &fs) != 0) return d::err(errno);
+  const int64_t block = fs.f_bsize > 0 ? static_cast<int64_t>(fs.f_bsize) : 4096;
+  if (st.st_size > INT64_MAX - block) return d::ENOSPC_;
+  // The end's own block is the file's; `length` counts from behind it.
+  const int64_t from = (st.st_size + block - 1) / block * block;
+  if (length > INT64_MAX - block - from) return d::ENOSPC_;
+  const int64_t room = (length + block - 1) / block * block;
+  // What there is no room for is not begun: the host would keep what it had allocated by then.
+  if (static_cast<uint64_t>(room / block) > fs.f_bavail) return d::ENOSPC_;
+  while (fallocate(fd, FALLOC_FL_KEEP_SIZE, st.st_size, from + room - st.st_size) != 0)
+    if (errno != EINTR) return d::err(errno);
+  *got = room;
+  return 0;
 }
 
 }  // namespace idroid::bsd_fd

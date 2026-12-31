@@ -14,8 +14,8 @@ Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  .../metal2vulkan-runtime/src/driver_guard.rs  | 174 ++++++++++++++++++
  crates/metal2vulkan-runtime/src/lib.rs        |   1 +
- crates/metal2vulkan-runtime/src/pipeline.rs   |  15 +-
- 3 files changed, 189 insertions(+), 1 deletion(-)
+ crates/metal2vulkan-runtime/src/pipeline.rs   |   9 +-
+ 3 files changed, 182 insertions(+), 2 deletions(-)
  create mode 100644 crates/metal2vulkan-runtime/src/driver_guard.rs
 
 diff --git a/crates/metal2vulkan-runtime/src/driver_guard.rs b/crates/metal2vulkan-runtime/src/driver_guard.rs
@@ -199,43 +199,34 @@ index 0000000000000000000000000000000000000000..b4bc2144eb40a27212f4a63cbc3cf9ef
 +    Ok(call())
 +}
 diff --git a/crates/metal2vulkan-runtime/src/lib.rs b/crates/metal2vulkan-runtime/src/lib.rs
-index 16a41988472285ea4b5b4623adf1e30cb8b73e3c..352bfe89b07160dc08b3e467f37ff9fe6b41911d 100644
+index a84886f97093a6a87e31c67a5d2b5617b49dc1f1..119c26612d642d83ef961b8870cd5e5054fd25d8 100644
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -28,6 +28,7 @@ mod depth_stencil;
+@@ -40,6 +40,7 @@ mod depth_stencil;
  mod device;
  mod dgc;
  mod driver_bugs;
 +mod driver_guard;
- mod encoder;
- mod error;
- mod event;
+ mod dynamic;
+ mod either;
+ mod encoded;
 diff --git a/crates/metal2vulkan-runtime/src/pipeline.rs b/crates/metal2vulkan-runtime/src/pipeline.rs
-index c01a6607b17fd8ade2a0c4ba25e483e47cff2a50..4e60307d59611d68adcae2f3c8a74bad36b2df54 100644
+index 10154ad75b54f92c34f5dd0c919c5983ed79672d..d8d2b19e9a845cdb15940802cc6856597062ecb7 100644
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -1846,10 +1846,23 @@ pub(crate) fn created_through_cache(
- ) -> Result<vk::Pipeline, Error> {
-     let creation = cache::creation(core);
-     let began = host_time();
--    let made = create(creation.handle());
-+    // A driver whose compiler faults over the shader (Android's run in this process) fails the
-+    // one pipeline, not the process.
-+    let handle = creation.handle();
-+    let made = crate::driver_guard::guarded(|| create(handle));
-     core.counters
-         .pipeline_creation(host_time().saturating_sub(began));
-     drop(creation);
-+    let made = match made {
-+        Ok(made) => made,
-+        Err(signal) => {
+@@ -2131,8 +2131,13 @@ pub(crate) fn created_through_cache(
+     if key.is_some_and(Key::takes_a_shader) {
+         crate::first_compile::before(core);
+     }
+-    let (made, compiled, missed) =
+-        timed_creation(core, (origin, part), |feedback| create(cache, feedback));
++    // Guard the driver call alone. Keep creation feedback and count failed calls too.
++    let (made, compiled, missed) = timed_creation(core, (origin, part), |feedback| {
++        crate::driver_guard::guarded(|| create(cache, feedback)).unwrap_or_else(|signal| {
 +            eprintln!("metal2vulkan: the driver ended {call} with signal {signal}: the pipeline is not made");
-+            return Err(Error::Vulkan {
-+                call,
-+                result: vk::Result::ERROR_UNKNOWN,
-+            });
-+        }
-+    };
++            Err((Vec::new(), vk::Result::ERROR_UNKNOWN))
++        })
++    });
+     creation.end(compiled, missed);
      Ok(made.map_err(|(_, result)| Error::Vulkan { call, result })?[0])
  }
- 

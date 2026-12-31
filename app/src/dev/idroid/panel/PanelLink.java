@@ -19,18 +19,19 @@ import java.nio.ByteOrder;
  * samples (MotionSensors) go out. Reconnects for as long as it runs.
  */
 final class PanelLink {
-    private static final int FRAME = 0x42464449;  // 'IDFB'
+    static final int FRAME = 0x42464449;  // 'IDFB'
     static final int POWER = 0x57504449;  // 'IDPW': also the first thing a server sends
     private static final int TOUCH = 0x43544449;  // 'IDTC'
     private static final int TRACKPAD = 0x50544449;  // 'IDTP'
     private static final int POINTER = 0x54504449;  // 'IDPT'
-    private static final int KEY = 0x594B4449;    // 'IDKY'
+    static final int KEY = 0x594B4449;    // 'IDKY'
     private static final int KEYBOARD = 0x424B4449; // 'IDKB'
     private static final int KEYBOARD_KEY = 0x4b4b4449; // 'IDKK'
     private static final int KEYBOARD_LEDS = 0x4C4B4449; // 'IDKL'
     private static final int WHEEL = 0x52434449;  // 'IDCR'
-    private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
-    private static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
+    static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
+    static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
+    private static final int LOCATION_SENSOR = 8;
     private static final int DEVICE_MOTION = 0x4D444449;   // 'IDDM'
     private static final int COMPASS_MOTION = 0x4D434449;  // 'IDCM'
     private static final int CURSOR_OPT_IN = 0x55434449;  // 'IDCU'
@@ -50,11 +51,13 @@ final class PanelLink {
     private static final int GAMEPAD_TOUCH = 0x54474449;  // 'IDGT'
     private static final int GAMEPAD_COLOR = 0x43474449;  // 'IDGC'
     private static final int GAMEPAD_ENABLE = 0x45474449; // 'IDGE'
-    volatile int panelOrientation = 1;
 
-    static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3;
+    static final int DOWN = 0, MOVE = 1, UP = 2, CANCEL = 3, HOVER = 4;
+    private volatile Runnable onPress;
     static final int STYLUS_HOVER_ENTER = 0, STYLUS_HOVER_MOVE = 1, STYLUS_HOVER_EXIT = 2,
-            STYLUS_DOWN = 3, STYLUS_MOVE = 4, STYLUS_UP = 5, STYLUS_CANCEL = 6;
+            STYLUS_DOWN = 3, STYLUS_MOVE = 4, STYLUS_UP = 5, STYLUS_CANCEL = 6,
+            /** The Apple Pencil's double-tap, at no contact. */
+            STYLUS_PENCIL_TAP = 7;
     static final int STYLUS_FLAG_IN_RANGE = 1, STYLUS_FLAG_TOUCH = 2,
             STYLUS_FLAG_ERASER = 4, STYLUS_FLAG_BARREL = 8;
     static final int POINTER_ABSOLUTE = 1;
@@ -99,8 +102,8 @@ final class PanelLink {
     private volatile HostSocket socket;
     private OutputStream output;
     private boolean firstTouch;
-    private volatile boolean ringer = true;  // the ring/silent switch: at ring (ringer())
-    private volatile boolean ringerSet;      // true once ringer() has recorded the phone's mode
+    private boolean ringer = true;  // guarded by this, like the outgoing queue
+    private boolean ringerSet;      // true once ringer() has recorded the phone's mode
     final Keyboard keyboard = new Keyboard(this);
     private Thread reader, writer;
 
@@ -175,6 +178,7 @@ final class PanelLink {
      */
     synchronized void touch(long nanos, int finger, int phase, float x, float y, boolean trackpad) {
         if (!inputReady) return;
+        if (phase == DOWN) pressed();
         // iOS can miss the first orientation during startup. Without a fresh sample,
         // AssistiveTouch can wait for the phone to turn before opening its menu.
         if (!trackpad && firstTouch && phase == DOWN) {
@@ -188,6 +192,7 @@ final class PanelLink {
     synchronized void stylus(long nanos, int phase, int flags, float x, float y,
                 float pressure, float tiltRad, float azimuthRad) {
         if (!inputReady) return;
+        if (phase == STYLUS_DOWN) pressed();
         sample(nanos, STYLUS_ATTR).putFloat(pressure).putFloat(tiltRad).putFloat(azimuthRad).putInt(flags)
                 .putInt(STYLUS).putInt(phase).putInt(flags).putFloat(x).putFloat(y);
     }
@@ -216,12 +221,12 @@ final class PanelLink {
     /** Pointer movement (relative pixels, or normalized 0..1 with POINTER_ABSOLUTE) and button mask. */
     synchronized void pointer(long nanos, int buttons, int flags, float x, float y) {
         if (!inputReady) return;
+        if (buttons != 0) pressed();
         sample(nanos, POINTER).putInt(buttons).putInt(flags).putFloat(x).putFloat(y);
     }
 
     /** A motion sensor's sample (MotionSensors), taken at `nanos` of the monotonic clock. */
     synchronized void sensor(long nanos, int sensor, float x, float y, float z) {
-        if (sensor == MotionSensors.ORIENTATION && x >= 1 && x <= 4) panelOrientation = (int) x;
         if (!running || socket == null) return;
         if (outbox.isEmpty()) notifyAll();
         outbox.reading(nanos, sensor, x, y, z);
@@ -258,18 +263,66 @@ final class PanelLink {
         hidKey(PAGE_CONSUMER, usage, down);
     }
 
+    /**
+     * Run when the person presses on iOS (a touch, a pen, a mouse button), on the thread that
+     * sends it, with the link locked: it must not wait for the link. null: none.
+     */
+    void onPress(Runnable r) {
+        onPress = r;
+    }
+
+    private void pressed() {
+        Runnable r = onPress;
+        if (r != null) r.run();
+    }
+
     /** Sends a HID key press/release on any usage page (0x07 keyboard, 0x0C consumer). */
     synchronized void hidKey(int page, int usage, boolean down) {
         if (!running || socket == null) return;
         packet(KEY).putInt(page).putInt(usage).putInt(down ? 1 : 0).putInt(0);
     }
 
+    void consumerChord(int... changes) {
+        send(chord(PAGE_CONSUMER, changes));
+    }
+
+    // A soft key's down, up and any temporary Shift belong to one outbox entry.
+    void keyboardTap(int usage, boolean shift) {
+        if (shift) {
+            int modifier = MacKeyMap.HID_LSHIFT;
+            send(chord(PAGE_KEYBOARD, new int[]{modifier, usage, -usage, -modifier}));
+        } else {
+            keyPair(PAGE_KEYBOARD, usage, true, usage, false);
+        }
+    }
+
+    private static ByteBuffer chord(int page, int[] changes) {
+        ByteBuffer packet = ByteBuffer.allocate(changes.length * 20).order(ByteOrder.LITTLE_ENDIAN);
+        for (int k : changes)
+            packet.putInt(KEY).putInt(page).putInt(Math.abs(k)).putInt(k > 0 ? 1 : 0).putInt(0);
+        return packet;
+    }
+
     // One outbox entry: a reconnect or batch boundary must not split the two key records.
     void keyPair(int page, int first, boolean firstDown, int second, boolean secondDown) {
+        send(keys(page, first, firstDown, second, secondDown));
+    }
+
+    private static ByteBuffer keys(int page, int first, boolean firstDown, int second, boolean secondDown) {
         ByteBuffer pair = ByteBuffer.allocate(40).order(ByteOrder.LITTLE_ENDIAN);
         pair.putInt(KEY).putInt(page).putInt(first).putInt(firstDown ? 1 : 0).putInt(0);
         pair.putInt(KEY).putInt(page).putInt(second).putInt(secondDown ? 1 : 0).putInt(0);
-        send(pair);
+        return pair;
+    }
+
+    /**
+     * Presses a consumer key where no panel is on the screen, on a connection of its own: one kept
+     * open would be sent every picture. The server reads what was sent before it sees the end.
+     */
+    static void tap(File path, int usage) throws IOException {
+        try (HostSocket s = HostSocket.connect(path)) {
+            s.getOutputStream().write(keys(PAGE_CONSUMER, usage, true, usage, false).array());
+        }
     }
 
     void tapReturn() {
@@ -286,10 +339,7 @@ final class PanelLink {
         if (outgoing.size() == 0) notifyAll();
         for (int i = 0; i < text.length(); i++) {
             int[] keys = MacKeyMap.textKeys(text.charAt(i));
-            ByteBuffer packet = ByteBuffer.allocate(keys.length * 20).order(ByteOrder.LITTLE_ENDIAN);
-            for (int k : keys)
-                packet.putInt(KEY).putInt(PAGE_KEYBOARD).putInt(Math.abs(k)).putInt(k > 0 ? 1 : 0).putInt(0);
-            outgoing.text(packet.array(), keys[0] == MacKeyMap.HID_LALT);
+            outgoing.text(chord(PAGE_KEYBOARD, keys).array(), keys[0] == MacKeyMap.HID_LALT);
         }
         return true;
     }
@@ -303,15 +353,17 @@ final class PanelLink {
     }
 
     /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
-    void ringer(boolean ring) {
+    synchronized void ringer(boolean ring) {
         if (ringerSet && ringer == ring) return;
         ringer = ring;
         ringerSet = true;
         sendRinger();
     }
 
-    private void sendRinger() {  // the telephony page's Ringer key, down at ring
-        hidKey(0x0B, 0x2E, ringer);
+    // Read the switch under the same lock as the enqueue. Otherwise a reconnect
+    // can read silent, wait for a change to ring to be queued, then undo it.
+    private synchronized void sendRinger() {
+        hidKey(0x0B, 0x2E, ringer);  // the telephony page's Ringer key, down at ring
     }
 
     synchronized void keyboardKey(long nanos, int slot, int page, int usage, boolean down) {
@@ -329,10 +381,33 @@ final class PanelLink {
                 device == null ? 0 : device.getProductId(), flags, uuid, device == null ? null : device.getName()));
     }
 
+    synchronized void screenKeyboard(int slot, String uuid) {
+        // IDKB: present and left Shift. No Android device or indicator LEDs.
+        send(devicePacket(KEYBOARD, slot, 0, 0, 1 | (1 << 9), uuid, "iDroid Keyboard"));
+    }
+
+    // Hold the writer lock across the chord so a reconnect cannot keep a modifier down.
+    synchronized void screenKey(int slot, int usage, boolean shifted) {
+        if (shifted) keyboardKey(0, slot, PAGE_KEYBOARD, MacKeyMap.HID_LSHIFT, true);
+        keyboardKey(0, slot, PAGE_KEYBOARD, usage, true);
+        keyboardKey(0, slot, PAGE_KEYBOARD, usage, false);
+        if (shifted) keyboardKey(0, slot, PAGE_KEYBOARD, MacKeyMap.HID_LSHIFT, false);
+    }
+
     synchronized void mouseDevice(int slot, MouseState.Device device) {
         if (!inputReady) return;
         send(device == null ? devicePacket(MOUSE_DEVICE, slot, 0, 0, 0, null, null)
                 : devicePacket(MOUSE_DEVICE, slot, device.vendor, device.product, device.flags(), device.uuid, device.name));
+    }
+
+    /** A magic as the links' records have them: 'I', then three of A-Z and 0-9 (kernel/panel_reader.h). */
+    static boolean linkMagic(int magic) {
+        if ((magic & 0xFF) != 'I') return false;
+        for (int shift = 8; shift < 32; shift += 8) {
+            int c = (magic >>> shift) & 0xFF;
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return false;
+        }
+        return true;
     }
 
     private static ByteBuffer devicePacket(int magic, int slot, int vendor, int product, int flags, String uuid, String name) {
@@ -379,6 +454,7 @@ final class PanelLink {
 
     synchronized void mouseReport(long nanos, int slot, int buttons, float dx, float dy, float sx, float sy) {
         if (!inputReady) return;
+        if (buttons != 0) pressed();
         if (outgoing.size() == 0) notifyAll();
         outgoing.mouse(nanos, MOUSE_REPORT, slot, buttons, dx, dy, sx, sy);
     }
@@ -444,6 +520,7 @@ final class PanelLink {
                 sensors.seedHostOrientation();
                 keyboard.connected();
                 gamepad.connected(this);
+                LocationLink.attach(context, this);
                 listener.onConnection(this, connection);
                 notified = true;
                 DataInputStream in = new DataInputStream(s.getInputStream());
@@ -481,7 +558,8 @@ final class PanelLink {
                     } else if (magic == GAMEPAD_MOTOR) {
                         gamepad.vibrate(this, c, a, b);
                     } else if (magic == SENSOR_RATE) {
-                        sensors.rate(a, b);
+                        if (a == LOCATION_SENSOR) LocationLink.setDemand(context, this, b);
+                        else sensors.rate(a, b);
                     } else if (magic == FRAME && a > 0 && b > 0 && a <= 8192 && b <= 8192) {
                         readFrame(in, a, b);
                     } else if (magic == CURSOR_IMAGE && a > 0 && b > 0 && a <= 1024 && b <= 1024) {
@@ -510,15 +588,19 @@ final class PanelLink {
                         int panelH = (c >>> 16) & 0x7FFF;
                         boolean visible = (c & 0x80000000) != 0;
                         listener.onCursorPos(x, y, w, hPx, panelW, panelH, visible);
-                    } else {
+                    } else if (magic == FRAME || magic == CURSOR_IMAGE || !linkMagic(magic)) {
+                        // No record, or a picture of a size that is none: its pixels may follow.
                         throw new IOException("unexpected message " + Integer.toHexString(magic));
                     }
+                    // Else a record of a newer ikernel's: its 16 bytes are passed over. One
+                    // with bytes after them is sent only to a client that asked for it.
                 }
             } catch (IOException e) {
                 // Not running yet, or gone: try again.
             } finally {
                 releaseFrameBuffer();
                 sensors.off();
+                LocationLink.setDemand(context, this, 0);
                 synchronized (this) {
                     socket = null;
                     output = null;

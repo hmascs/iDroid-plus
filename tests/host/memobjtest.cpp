@@ -87,12 +87,35 @@ void logf(const char* fmt, ...) {
   abort();
 }
 
+int create_host_thread(pthread_t* t, const pthread_attr_t* attr, void* (*main)(void*), void* arg) {
+  return pthread_create(t, attr, main, arg);
+}
+
 namespace isa_compat {  // (memobj tells it what happens to the images' memory)
 static std::atomic<uint64_t> forgotten{0};
 void forget(uint64_t addr, uint64_t) { forgotten.store(addr, std::memory_order_relaxed); }
 void forget_all() {}
 void reset_after_fork() {}
 }  // namespace isa_compat
+
+namespace gpu {
+static bool (*g_prepare_write_hook)(uint64_t, uint64_t) = nullptr;
+static bool (*g_is_watched_writable_hook)(uint64_t, uint64_t) = nullptr;
+static void (*g_on_protect_hook)(uint64_t, uint64_t, int) = nullptr;
+static void (*g_on_unmap_hook)(uint64_t, uint64_t) = nullptr;
+bool prepare_write(uint64_t addr, uint64_t len) {
+  return g_prepare_write_hook ? g_prepare_write_hook(addr, len) : false;
+}
+bool is_watched_writable(uint64_t lo, uint64_t hi) {
+  return g_is_watched_writable_hook ? g_is_watched_writable_hook(lo, hi) : false;
+}
+void on_protect(uint64_t addr, uint64_t len, int new_prot) {
+  if (g_on_protect_hook) g_on_protect_hook(addr, len, new_prot);
+}
+void on_unmap(uint64_t addr, uint64_t len) {
+  if (g_on_unmap_hook) g_on_unmap_hook(addr, len);
+}
+}  // namespace gpu
 namespace path {
 static char g_shm_dir[256];
 const char* shm_dir() { return g_shm_dir; }
@@ -239,6 +262,15 @@ using namespace idroid;
 
 static int g_pass = 0;
 static int g_fail = 0;
+
+// kernel/entry.S's, without its answer to a fault: this test gives it only memory it can write.
+extern "C" int idroid_guest_cas32(uint32_t* addr, uint32_t* expected, uint32_t desired) {
+  return __atomic_compare_exchange_n(addr, expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) ? 1 : 0;
+}
+
+// For memory whose pages are counted: with huge pages, one write brings in many, and a collapse
+// fills holes again. A kernel without them may refuse this.
+static void small_pages(void* p, size_t n) { (void)madvise(p, n, MADV_NOHUGEPAGE); }
 
 static void check(bool ok, const char* msg) {
   if (ok) {
@@ -1117,7 +1149,8 @@ int main() {
     src_insn[0] = 0x528002a0u;
     src_insn[1] = 0xd65f03c0u;
     __builtin___clear_cache(reinterpret_cast<char*>(code_src), reinterpret_cast<char*>(code_src + 8));
-    check(mprotect(reinterpret_cast<void*>(code_src), vm::kPage, PROT_READ | PROT_EXEC) == 0,
+    // As the guest does it: make_entry trusts that it hears of every protection change.
+    check(vm::protect(code_src, vm::kPage, PROT_READ | PROT_EXEC) == 0,
           "exec entry: mark source page RX");
 
     using Fn = int (*)();
@@ -1353,7 +1386,7 @@ int main() {
     mix_code[1] = 0xd65f03c0u;  // ret
     mix_data[0] = 0x12345678u;
     __builtin___clear_cache(reinterpret_cast<char*>(mix_base), reinterpret_cast<char*>(mix_base + 8));
-    check(mprotect(reinterpret_cast<void*>(mix_base), vm::kPage, PROT_READ | PROT_EXEC) == 0,
+    check(vm::protect(mix_base, vm::kPage, PROT_READ | PROT_EXEC) == 0,
           "multi-VMA make_entry: mark page 0 RX while page 1 stays RW");
 
     uint64_t mix_sz = 2 * vm::kPage;
@@ -2841,6 +2874,174 @@ int main() {
     vm::release(rw_src, vm::kPage);
     vm::release(ro_src, vm::kPage);
     vm::release(none_src, vm::kPage);
+  }
+
+  // Background threshold collector (ik-memobj-gc): runs off the caller's thread once started.
+  {
+    static pthread_t caller_tid;
+    static std::atomic<int> caller_scans{0};
+    static std::atomic<int> bg_scans{0};
+    caller_tid = pthread_self();
+    proc::g_host_pids_hook = [](int32_t* out, int cap) -> int {
+      if (pthread_equal(pthread_self(), caller_tid))
+        caller_scans.fetch_add(1, std::memory_order_relaxed);
+      else
+        bg_scans.fetch_add(1, std::memory_order_relaxed);
+      if (cap <= 0) return 0;
+      out[0] = static_cast<int32_t>(getpid());
+      return 1;
+    };
+    memobj::start_collector();
+    uint32_t p1 = 0, p2 = 0;
+    uint64_t sz1 = 33ull << 20, sz2 = vm::kPage;
+    int kr1 = memobj::make_entry(&sz1, 0, PROT_READ | PROT_WRITE | 0x020000u /*NAMED_CREATE*/, 0, &p1);
+    if (kr1 == 0 && p1) ipc::port_deallocate(p1);
+    int kr2 = memobj::make_entry(&sz2, 0, PROT_READ | PROT_WRITE | 0x020000u /*NAMED_CREATE*/, 0, &p2);
+    const int sync_scans = caller_scans.load(std::memory_order_relaxed);
+    int32_t de = -1;
+    int64_t db = -1;
+    for (int wait = 0; wait < 200; ++wait) {
+      memobj::dead_counters(&de, &db);
+      if (de == 0 && db == 0 && bg_scans.load(std::memory_order_relaxed) > 0) break;
+      usleep(5000);
+    }
+    memobj::stop_collector();
+    proc::g_host_pids_hook = nullptr;
+    check(kr1 == 0 && kr2 == 0 && sync_scans == 0 && bg_scans.load(std::memory_order_relaxed) > 0 &&
+              de == 0 && db == 0,
+          "async collector: threshold GC runs on background thread and reclaims orphan entries");
+    if (p2) ipc::port_deallocate(p2);
+  }
+
+  // A second mapping of JIT memory, made before there is code in it, brings none of it in; one made
+  // after does what is there. Only on a host with 4 KB pages, where the kernel asks which are in.
+  if (sysconf(_SC_PAGESIZE) == 4096) {
+    constexpr uint64_t kSrc = 0x400900000ull, kPages = 600, kLen = kPages * vm::kPage;
+    const int rwx = PROT_READ | PROT_WRITE | PROT_EXEC;
+    void* m = mmap(reinterpret_cast<void*>(kSrc), kLen, rwx, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (m == MAP_FAILED) {
+      printf("ok JIT remap: skipped (the host refuses shared executable memory: %s)\n", strerror(errno));
+    } else {
+      small_pages(m, kLen);
+      vm::mark(kSrc, kLen, true);
+      memobj::bump_maps_gen();
+      std::vector<unsigned char> in(kLen / static_cast<size_t>(sysconf(_SC_PAGESIZE)));
+      const auto held = [&] {
+        size_t n = 0;
+        if (mincore(m, kLen, in.data()) != 0) return SIZE_MAX;
+        for (unsigned char c : in) n += c & 1;
+        return n;
+      };
+      uint64_t alias = 0, later = 0;
+      int cur = 0, max = 0;
+      const int kr = memobj::remap(&alias, kLen, 0, 1, kSrc, false, &cur, &max);
+      const size_t before = held();
+      constexpr uint64_t kAt = 300 * vm::kPage;
+      bool ran = false;
+      if (kr == 0) {
+        small_pages(reinterpret_cast<void*>(alias), kLen);
+        auto* code = reinterpret_cast<uint32_t*>(alias + kAt);
+        code[0] = 0x528000E0u;  // mov w0, #7
+        code[1] = 0xD65F03C0u;  // ret
+        __builtin___clear_cache(reinterpret_cast<char*>(code), reinterpret_cast<char*>(code + 2));
+        ran = memobj::remap(&later, kLen, 0, 1, kSrc, false, &cur, &max) == 0 &&
+              reinterpret_cast<int (*)()>(later + kAt)() == 7;
+      }
+      check(kr == 0 && before == 0 && ran && held() == 1, "a second mapping of JIT memory does not fill it");
+      if (alias) vm::release(alias, kLen);
+      if (later) vm::release(later, kLen);
+      vm::release(kSrc, kLen);
+    }
+  }
+
+  // MADV_ZERO of shared anonymous memory, as JIT memory is: zeroes in every mapping, and the pages
+  // go back to the host. A page before it that is not in the range stays.
+  {
+    constexpr size_t kPages = 600, kLen = kPages * vm::kPage;
+    void* m = mmap(nullptr, kLen, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (m != MAP_FAILED) small_pages(m, kLen);  // its second mapping is made alike
+    void* twice = m == MAP_FAILED ? MAP_FAILED : mremap(m, 0, kLen, MREMAP_MAYMOVE);
+    bool ok = m != MAP_FAILED && twice != MAP_FAILED;
+    size_t held = 0, wrong = 0;
+    if (ok) {
+      memset(m, 5, kLen);
+      ok = memobj::zero(reinterpret_cast<uint64_t>(m) + vm::kPage, kLen - vm::kPage) == 0;
+      std::vector<unsigned char> in(kLen / static_cast<size_t>(sysconf(_SC_PAGESIZE)));
+      ok &= mincore(m, kLen, in.data()) == 0;
+      for (unsigned char c : in) held += c & 1;
+      held *= static_cast<size_t>(sysconf(_SC_PAGESIZE));
+      const auto* b = static_cast<const uint8_t*>(twice);
+      for (size_t i = 0; i < kLen; ++i) wrong += b[i] != (i < vm::kPage ? 5 : 0);
+    }
+    check(ok && held == vm::kPage && wrong == 0, "MADV_ZERO of shared anonymous memory gives its pages back");
+    if (twice != MAP_FAILED) munmap(twice, kLen);
+    if (m != MAP_FAILED) munmap(m, kLen);
+  }
+
+  // Large aligned mach_vm_copy into a watch-protected GPU Shared mapping restores writability
+  // before classify_copy_target instead of failing with KERN_PROTECTION_FAILURE.
+  {
+    constexpr uint64_t kSrc = 0x400a00000ull, kDst = 0x400b00000ull;
+    constexpr size_t kLen = 128 * 1024;
+    void* src_m = mmap(reinterpret_cast<void*>(kSrc), kLen, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    void* dst_m = mmap(reinterpret_cast<void*>(kDst), kLen, PROT_READ | PROT_WRITE,
+                       MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    check(src_m == reinterpret_cast<void*>(kSrc) && dst_m == reinterpret_cast<void*>(kDst),
+          "alloc buffers for watched vm_copy test");
+    vm::mark(kSrc, kLen, true);
+    vm::mark(kDst, kLen, true);
+    memset(src_m, 0x3c, kLen);
+    memset(dst_m, 0x00, kLen);
+    // Simulate GPU Shared pool write-protection on the destination mapping.
+    check(mprotect(dst_m, kLen, PROT_READ) == 0, "mprotect(PROT_READ) on simulated GPU pool dst");
+    memobj::bump_maps_gen();
+    static uint64_t watched_lo = 0, watched_hi = 0;
+    static std::atomic<int> prepare_hits{0};
+    watched_lo = kDst;
+    watched_hi = kDst + kLen;
+    prepare_hits.store(0, std::memory_order_relaxed);
+    gpu::g_prepare_write_hook = [](uint64_t addr, uint64_t len) -> bool {
+      if (addr + len <= watched_lo || addr >= watched_hi) return false;
+      prepare_hits.fetch_add(1, std::memory_order_relaxed);
+      return mprotect(reinterpret_cast<void*>(watched_lo), watched_hi - watched_lo,
+                      PROT_READ | PROT_WRITE) == 0;
+    };
+    const int kr = memobj::vm_copy(kSrc, kLen, kDst);
+    gpu::g_prepare_write_hook = nullptr;
+    const bool bytes_ok = memcmp(src_m, dst_m, kLen) == 0;
+    check(kr == 0 && bytes_ok && prepare_hits.load(std::memory_order_relaxed) >= 1,
+          "large aligned vm_copy into watch-protected Shared mapping prepares write and succeeds");
+    // Also verify concurrent reprotection between initial prepare_write and classify_copy_target:
+    // on call 1 (vm_copy's pre-classify prepare_write), simulate a concurrent Doorbell reprotecting
+    // dst back to PROT_READ; classify_copy_target must still accept via gpu::is_watched_writable,
+    // and copy_bytes' prepare_write (call 2) restores RW so the copy succeeds!
+    check(mprotect(dst_m, kLen, PROT_READ) == 0, "re-protect dst for concurrent vm_copy test");
+    memset(src_m, 0x7a, kLen);
+    memobj::bump_maps_gen();
+    prepare_hits.store(0, std::memory_order_relaxed);
+    gpu::g_is_watched_writable_hook = [](uint64_t lo, uint64_t hi) -> bool {
+      return lo >= watched_lo && hi <= watched_hi;
+    };
+    gpu::g_prepare_write_hook = [](uint64_t addr, uint64_t len) -> bool {
+      if (addr + len <= watched_lo || addr >= watched_hi) return false;
+      const int hit = prepare_hits.fetch_add(1, std::memory_order_relaxed) + 1;
+      if (hit == 1) {
+        // Simulate concurrent Doorbell immediately re-protecting dst to PROT_READ.
+        return mprotect(reinterpret_cast<void*>(watched_lo), watched_hi - watched_lo, PROT_READ) == 0;
+      }
+      return mprotect(reinterpret_cast<void*>(watched_lo), watched_hi - watched_lo,
+                      PROT_READ | PROT_WRITE) == 0;
+    };
+    const int kr2 = memobj::vm_copy(kSrc, kLen, kDst);
+    const int lprot = memobj::logical_prot(kDst, PROT_READ);
+    gpu::g_prepare_write_hook = nullptr;
+    gpu::g_is_watched_writable_hook = nullptr;
+    check(kr2 == 0 && memcmp(src_m, dst_m, kLen) == 0 && prepare_hits.load() >= 2 &&
+              (lprot & PROT_WRITE) != 0,
+          "concurrent reprotection between prepare_write and classify_copy_target still succeeds");
+    vm::release(kDst, kLen);
+    vm::release(kSrc, kLen);
   }
 
   cleanup_dir(path::g_shm_dir);

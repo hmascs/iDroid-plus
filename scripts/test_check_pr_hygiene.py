@@ -208,6 +208,8 @@ class PrHygieneTest(unittest.TestCase):
 
     def test_spdx_valid_positions_and_zones(self):
         self.write("kernel/new.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
+        self.write("app/src/Page.kt", "// SPDX-License-Identifier: GPL-3.0-or-later\nclass Page\n")
+        self.write("app/build.gradle.kts", "// SPDX-License-Identifier: GPL-3.0-or-later\nplugins {}\n")
         self.write("tests/guest/shader.metal", "// SPDX-License-Identifier: GPL-3.0-or-later\nkernel void k() {}\n")
         self.write("gpu/host/fns.inc", "// SPDX-License-Identifier: GPL-3.0-or-later\nFN(Foo)\n")
         self.write("scripts/tool.sh", "#!/bin/sh\n# SPDX-License-Identifier: GPL-3.0-or-later\necho hi\n")
@@ -231,6 +233,9 @@ class PrHygieneTest(unittest.TestCase):
             "#!/usr/bin/env python3\n# SPDX-License-Identifier: GPL-2.0-or-later OR LGPL-3.0-or-later\n",
         )
         self.write("tools/fwprep/aea/extra.go", "// SPDX-License-Identifier: MIT\npackage aea\n")
+        self.write(
+            "tools/fwprep/lzraven/extra.go", "// SPDX-License-Identifier: GPL-2.0-or-later\npackage lzraven\n"
+        )
         # Non-enforced and skipped paths:
         self.write("docs/notes.md", "# Notes without SPDX\n")
         self.write("kernel/gen/generated.c", "/* generated table */\n")
@@ -248,6 +253,8 @@ class PrHygieneTest(unittest.TestCase):
     def test_spdx_missing_wrong_zone_and_misplaced(self):
         cases = [
             ("kernel/missing.cpp", "int x;\n", "missing SPDX-License-Identifier: GPL-3.0-or-later"),
+            ("app/src/Page.kt", "class Page\n", "missing SPDX-License-Identifier: GPL-3.0-or-later"),
+            ("app/build.gradle.kts", "plugins {}\n", "missing SPDX-License-Identifier: GPL-3.0-or-later"),
             (
                 "tests/guest/missing.metal",
                 "kernel void k() {}\n",
@@ -289,6 +296,11 @@ class PrHygieneTest(unittest.TestCase):
                 "expected MIT",
             ),
             (
+                "tools/fwprep/lzraven/wrong.go",
+                "// SPDX-License-Identifier: GPL-3.0-or-later\npackage lzraven\n",
+                "expected GPL-2.0-or-later",
+            ),
+            (
                 "scripts/late.py",
                 "#!/usr/bin/env python3\n\n# SPDX-License-Identifier: GPL-3.0-or-later\n",
                 "must be on line 1 (or line 2 after #!)",
@@ -308,6 +320,28 @@ class PrHygieneTest(unittest.TestCase):
         self.write("kernel/headed.cpp", "int x;\nint y;\n")
         self.commit("drop the header", signoff=True)
         self.assert_fails("--base", self.base, contains="SPDX-License-Identifier header was removed")
+
+    def test_spdx_license_changed_on_an_existing_file_names_the_license(self):
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
+        self.commit("add a file with its header", signoff=True)
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: MIT\nint x;\n")
+        self.commit("change the license", signoff=True)
+        self.assert_fails(
+            "--base",
+            self.base,
+            contains="wrong SPDX-License-Identifier 'MIT' (expected GPL-3.0-or-later)",
+        )
+
+    def test_spdx_header_moved_out_of_its_zone_says_where_it_belongs(self):
+        self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")
+        self.commit("add a file with its header", signoff=True)
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.write(
+            "kernel/headed.cpp", "int x;\n\n// SPDX-License-Identifier: GPL-3.0-or-later\n"
+        )
+        self.commit("move the header", signoff=True)
+        self.assert_fails("--base", self.base, contains="must be on line 1")
 
     def test_a_modified_file_that_keeps_its_header_is_fine(self):
         self.write("kernel/headed.cpp", "// SPDX-License-Identifier: GPL-3.0-or-later\nint x;\n")

@@ -52,7 +52,8 @@ parser.add_argument("--burst", action="store_true", help="request two stills in 
 args = parser.parse_args()
 run_as = ["adb", "shell", "-T", "run-as", args.package]
 inventory = json.loads(subprocess.check_output([*run_as, "cat", "files/camera-capabilities.json"]))
-lenses = [(name, mode) for name, mode in (("Back Camera", 5), ("Front Camera", 7)) if name in inventory]
+ports = (("Back Camera", 5), ("Front Camera", 7), ("Back Ultra Wide Camera", 6), ("Back Telephoto Camera", 12))
+lenses = [(name, mode) for name, mode in ports if name in inventory]
 if not lenses:
     parser.exit(message="No front or rear YUV camera in the inventory.\n")
 for name, mode in [*lenses, lenses[0]]:

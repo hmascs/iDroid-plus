@@ -53,8 +53,7 @@ const TRIAGE_LABELS = {
 };
 const TRIAGE_LABEL_NAMES = Object.values(TRIAGE_LABELS).map(label => label.name);
 const LOGS_LABEL = { name: 'needs-logs', color: 'FBCA04', description: 'A bug report waiting for its logs' };
-// What counts as logs given: a link to an uploaded file or a gist, in the issue or in a comment
-// of its author's. A ZIP's name alone is not: it is what is left when the upload failed.
+// A ZIP's name alone is what is left when the upload failed. Look for an upload or gist URL.
 const LOGS = /(github\.com\/user-attachments\/files\/|github\.com\/[^/ ]+\/[^/ ]+\/files\/|gist\.github\.com\/)/i;
 const ATTACHMENT = /https:\/\/github\.com\/user-attachments\/files\/\d+\/[^\s)\]>"'`]+/g;
 // The issue form's fields (ISSUE_TEMPLATE/bug.yml), as GitHub renders them.
@@ -99,6 +98,23 @@ function clip(text, limit) {
     return value.length > limit ? `${value.slice(0, limit)}\n[… ${value.length - limit} more characters]` : value;
 }
 
+// Logs as text puts the device first, then the GPU probe, then the newest ikernel
+// lines. A prefix alone can stop in the probe. Keep whole lines at both ends.
+function logContext(text) {
+    const limit = MAX_COMMENT_CONTEXT;
+    if (!text || text.length <= limit) return text ?? '';
+    const kernel = /^--- ikernel\.log ---\r?\n/m.exec(text);
+    if (!kernel) return clip(text, limit);
+    const gap = '[… omitted …]\n';
+    const head = text.lastIndexOf('\n', limit / 4 - 1) + 1;
+    // Keep the section label even if both the probe and the kernel log are cut.
+    const budget = limit - head - kernel[0].length - 2 * gap.length;
+    const tail = text.indexOf('\n', text.length - budget - 1) + 1;
+    if (!head || !tail || tail === text.length) return clip(text, limit);
+    const middle = head <= kernel.index && kernel.index < tail ? gap + kernel[0] + gap : gap;
+    return text.slice(0, head) + middle + text.slice(tail);
+}
+
 // The reporter's own words are what a new triage answers; others' comments are context only.
 function authorComments(issue, comments) {
     return comments.filter(comment => !isBot(comment.user) && comment.user?.login === issue.user?.login);
@@ -140,6 +156,12 @@ function answers(comments, env) {
     return triageComments(comments, env).filter(comment => !isStaleComment(comment));
 }
 
+function completedAnswers(comments, env) {
+    // A pending comment is an attempt whose closing failed. A retry finishes that round.
+    const pending = new RegExp(`^${marker('[a-f0-9]{64}', 'pending')}$`, 'm');
+    return answers(comments, env).filter(comment => !pending.test(comment.body));
+}
+
 function hasTriage(comments, id, env) {
     return triageComments(comments, env).some(comment =>
         comment.body.includes(marker(id)) || comment.body.includes(marker(id, 'closed')));
@@ -149,23 +171,116 @@ function pendingTriage(comments, id, env) {
     return triageComments(comments, env).find(comment => comment.body.includes(marker(id, 'pending')));
 }
 
+function logPrefix(filename) {
+    if (filename === 'ikernel.log') return /^ikernel:\s+\S/;
+    if (filename === 'gpu-probe.log') return /^(gpu-host|libidroid_vulkan):\s+\S/;
+    return null;
+}
+
+// LogShare.excerpt emits up to 100 lines per section. A heading or one quoted error
+// on its own is too little to distinguish an excerpt from a description.
+function containsLogs(body) {
+    if (!body) return false;
+    if (LOGS.test(body)) return true;
+    let prefix, remaining = 0, matches = 0;
+    for (const line of body.split(/\r?\n/)) {
+        const text = line.trim();
+        if (text.startsWith('--- ')) {
+            prefix = logPrefix(/^--- (\S+) ---$/.exec(text)?.[1]);
+            remaining = 100;
+            matches = 0;
+        } else if (prefix && remaining > 0) {
+            remaining--;
+            if (prefix.test(text) && ++matches === 2) return true;
+        }
+    }
+    return false;
+}
+
+// A reporter may paste ikernel.log directly, without the app's section heading.
+// Require a block at the start of the Logs field or reply, not lines quoted in prose.
+function rawKernelLog(text) {
+    const lines = (text ?? '').trimStart().split(/\r?\n/, 3);
+    return lines.length === 3 && lines.every(line => /^ikernel:\s+\S/.test(line));
+}
+
+// An opening fence may have a language. Its closing line may only have more
+// of the same delimiter and whitespace.
+function codeFence(line, fence) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)\r?$/.exec(line);
+    if (!marker) return fence;
+    if (fence) return marker[1].startsWith(fence) && /^[ \t]*$/.test(marker[2]) ? null : fence;
+    return marker[1][0] === '~' || !marker[2].includes('`') ? marker[1] : null;
+}
+
+// Reporters also put a filename on its own line just above a fenced excerpt.
+// Only count diagnostics inside the same complete block.
+function fencedLog(text) {
+    let fence, prefix, remaining, matches;
+    for (const line of (text ?? '').split(/\r?\n/)) {
+        const content = line.trim();
+        const next = codeFence(line, fence);
+        if (fence) {
+            if (!next) {
+                if (remaining >= 0 && matches >= 2) return true;
+                fence = prefix = null;
+            } else if (--remaining >= 0 && prefix?.test(content)) {
+                matches++;
+            }
+        } else if (next) {
+            fence = next;
+            remaining = 100;
+            matches = 0;
+        } else if (content) {
+            const heading = /^`([^`]+)`(?:\s+\(tail(?:, [^()]+)?\))?$/.exec(content);
+            prefix = logPrefix(heading?.[1]);
+        }
+    }
+    return false;
+}
+
 function hasLogs(issue, comments) {
-    return LOGS.test(issue.body || '') || authorComments(issue, comments).some(comment => LOGS.test(comment.body || ''));
+    if (containsLogs(issue.body)) return true;
+    const logs = fieldValue(issue.body, FIELDS.logs);
+    // Only the fenced check needs to see a closing delimiter beyond the snapshot limit.
+    return rawKernelLog(clip(logs, MAX_COMMENT_CONTEXT)) || fencedLog(logs)
+        || authorComments(issue, comments).some(comment =>
+            containsLogs(comment.body) || rawKernelLog(comment.body) || fencedLog(comment.body));
+}
+
+// Separate uploads often arrive alphabetically, putting ikernel.log and
+// logcat.txt after several setup logs. Prefer a full archive, then the
+// runtime diagnostics, when the snapshot cannot fit every file.
+function attachmentPriority(url) {
+    if (/\.zip$/i.test(url)) return 0;
+    if (/\/(ikernel\.log|logcat\.txt)$/.test(url)) return 1;
+    if (/\/(device\.txt|gpu-host\.log|gpu-probe\.log)$/.test(url)) return 2;
+    return 3;
 }
 
 function attachments(issue, comments) {
     const texts = [issue.body || '', ...authorComments(issue, comments).map(comment => comment.body || '')];
     const urls = texts.flatMap(text => text.match(ATTACHMENT) || []);
-    return [...new Set(urls)].slice(0, MAX_ATTACHMENTS);
+    const unique = [...new Set(urls)];
+    if (unique.length <= MAX_ATTACHMENTS) return unique;
+    return unique.sort((a, b) => attachmentPriority(a) - attachmentPriority(b)).slice(0, MAX_ATTACHMENTS);
+}
+
+function fieldValue(body, heading) {
+    const title = text => `^###[ \\t]*${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*$`;
+    // Reporters use headings inside What happens (#5367). Only Logs follows that textarea.
+    const end = heading === FIELDS.what ? title(FIELDS.logs) : '^###\\s';
+    const match = new RegExp(`${title(heading)}([\\s\\S]*?)(?=${end}|(?![\\s\\S]))`, 'm').exec(body || '');
+    const value = match ? match[1].trim() : '';
+    return value && value !== '_No response_' ? value : null;
 }
 
 function parseFields(body) {
     const fields = {};
     for (const [key, heading] of Object.entries(FIELDS)) {
-        const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const match = new RegExp(`^###[ \\t]*${escaped}[ \\t]*$([\\s\\S]*?)(?=^###\\s|(?![\\s\\S]))`, 'm').exec(body || '');
-        const value = match ? match[1].trim() : '';
-        fields[key] = value && value !== '_No response_' ? clip(value, MAX_COMMENT_CONTEXT) : null;
+        const value = fieldValue(body, heading);
+        if (!value) fields[key] = null;
+        else fields[key] = key === 'logs' ? logContext(value) : clip(value, MAX_COMMENT_CONTEXT);
     }
     return fields;
 }
@@ -210,7 +325,7 @@ function skipReason(issue, comments, { skipError = false, env = process.env, tim
     const exempt = exemptReason(issue, comments, timeline);
     if (exempt) return exempt;
     if (skipError && labelNames(issue).includes(TRIAGE_LABELS.error.name)) return `it has the ${TRIAGE_LABELS.error.name} label`;
-    if (answers(comments, env).length >= MAX_ROUNDS) return `it was triaged ${MAX_ROUNDS} times already`;
+    if (completedAnswers(comments, env).length >= MAX_ROUNDS) return `it was triaged ${MAX_ROUNDS} times already`;
     if (issue.state !== 'open') return reopenable(issue, comments, env, timeline) ? null : 'it is closed';
     return null;
 }
@@ -451,8 +566,7 @@ function releaseReason(issue, comments, release, env) {
     if (!version) return 'its form gives no readable version';
     if (!olderThan(version, release.tag)) return `it was reported on ${release.tag} or later`;
     if (!hasLogs(issue, comments)) return 'it has no logs';
-    // A pending comment is an attempt whose closing failed, not an answer: a retry finishes it.
-    const triaged = answers(comments, env).filter(comment => !/:pending -->/.test(comment.body));
+    const triaged = completedAnswers(comments, env);
     if (!triaged.length) return 'the bot never triaged it';
     const published = Date.parse(release.published_at || 0);
     if (triaged.some(comment => Date.parse(comment.created_at || 0) >= published)) return `it was triaged since ${release.tag}`;
@@ -558,7 +672,8 @@ async function prepareTriage({ github, context, core, env = process.env }) {
             by_reporter: comment.user?.login === issue.user?.login,
             association: comment.author_association,
             created_at: comment.created_at,
-            body: clip(comment.body, MAX_COMMENT_CONTEXT),
+            body: comment.user?.login === issue.user?.login
+                ? logContext(comment.body) : clip(comment.body, MAX_COMMENT_CONTEXT),
         })),
         previous_triage: previous ? { created_at: previous.created_at, body: clip(previous.body, MAX_COMMENT_CONTEXT) } : null,
         releases: await listReleases(github, context.repo),
@@ -698,17 +813,81 @@ function decide(result, live, target, env) {
     };
 }
 
-function sanitize(text, repository) {
+// URLs already in code are plain text. Adding backticks there changes
+// the command the reporter copies into a terminal (#4408).
+function quoteLinks(text, repository) {
     const allowed = `https://github.com/${repository}`;
-    return text
+    const result = [], paragraph = [];
+    function flush() {
+        if (!paragraph.length) return;
+        // Equal runs of backticks can enclose several lines in one paragraph.
+        // In prose, only links to this repository may stay clickable.
+        result.push(paragraph.join('\n').replace(
+            /(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)|\b(?:https?:\/\/|www\.)[^\s)\]>`]+/gs,
+            (part, code) => code || part === allowed || part.startsWith(`${allowed}/`)
+                || part.startsWith(`${allowed}#`) ? part : `\`\`${part}\`\``));
+        paragraph.length = 0;
+    }
+    // On the next line, a quote needs another '>' and a list item needs
+    // indentation in place of its marker. They can nest in either order.
+    const quote = /^ {0,3}> ?/;
+    const item = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?=\S)/;
+    const containers = [];
+    let fence;
+    for (const line of text.split('\n')) {
+        // A tab can finish a list indent and leave columns for the next
+        // container or fence. Expand to four-column stops only for matching.
+        let content = line.split('\t').reduce((left, right) =>
+            left + ' '.repeat(4 - left.length % 4) + right);
+        let depth = 0;
+        for (const container of containers) {
+            const prefix = container === '>' ? quote.exec(content)?.[0] : container;
+            // Blank lines in list items need no indentation.
+            if (!prefix || (!content.startsWith(prefix) && content.trim())) break;
+            content = content.slice(prefix.length);
+            depth++;
+        }
+        // Leaving a container ends its fence. Within it additional markers
+        // are literal parts of the example.
+        if (fence && depth === containers.length) {
+            fence = codeFence(content, fence);
+            result.push(line);
+            continue;
+        }
+        containers.length = depth;
+        for (;;) {
+            const marker = quote.exec(content) || item.exec(content);
+            if (!marker) break;
+            const prefix = marker[0];
+            containers.push(prefix.includes('>') ? '>' : ' '.repeat(prefix.length));
+            content = content.slice(prefix.length);
+        }
+        fence = codeFence(content);
+        // A Setext underline or thematic break ends the paragraph without a blank line.
+        const divider = /^ {0,3}(?:=+|-+|([*_-])(?:[ \t]*\1){2,})[ \t]*\r?$/.test(content);
+        if (!content.trim() || fence || divider) {
+            flush();
+            result.push(line);
+            continue;
+        }
+        // An ATX heading has inline content of its own, separate from both neighbors.
+        const heading = /^ {0,3}#{1,6}(?:[ \t]|\r?$)/.test(content);
+        if (containers.length > depth || heading) flush();
+        paragraph.push(line);
+        if (heading) flush();
+    }
+    flush();
+    return result.join('\n');
+}
+
+function sanitize(text, repository) {
+    const cleaned = text
         .replaceAll(SIGNATURE, 'iDroid Bot')
         // No raw HTML: no hidden markers, no images loaded from elsewhere.
         .replace(/</g, '&lt;')
         // No notifications: GitHub notifies whoever an @name names.
-        .replace(/(^|[^\w`])@(?=[A-Za-z0-9])/g, '$1@\u200b')
-        // Links go to this repository only; anything else stays visible but not clickable.
-        .replace(/\b(?:https?:\/\/|www\.)[^\s)\]>`]+/g, url => url === allowed || url.startsWith(`${allowed}/`)
-            || url.startsWith(`${allowed}#`) ? url : `\`\`${url}\`\``);
+        .replace(/(^|[^\w`])@(?=[A-Za-z0-9])/g, '$1@\u200b');
+    return quoteLinks(cleaned, repository);
 }
 
 const TEXT = {
@@ -1111,7 +1290,7 @@ function reopenReason(thread, env) {
     if (!closedByBot(issue, env)) return 'the bot did not close it';
     const last = triageComments(comments, env)[0];
     if (!last || !isStaleComment(last)) return 'the stale rule did not close it';
-    if (!projectAnswered(comments) && answers(comments, env).length < MAX_ROUNDS && hasLogs(issue, comments)) {
+    if (!projectAnswered(comments) && completedAnswers(comments, env).length < MAX_ROUNDS && hasLogs(issue, comments)) {
         return 'triage answers the reply';
     }
     const exempt = exemptReason(issue, comments, timeline, { projectThreads: true });

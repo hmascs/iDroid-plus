@@ -3,6 +3,8 @@
 package dev.idroid.panel;
 
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
@@ -40,7 +42,8 @@ import java.util.zip.ZipException;
  * in chunks of CHUNK bytes, up to the number the user chose at a time (FirmwareConnections;
  * Apple's servers give one connection only so much speed); files/firmware/NAME.part.chunks
  * says how much of each chunk is on the storage, so a download goes on from where it stopped.
- * When all are there, its CRC (the zip's) is checked and it is renamed NAME. Run by
+ * When all are there, its CRC (the zip's) is checked and it is renamed NAME. Where Apple has
+ * only an OTA update (Device.ota) that is the one member, the whole file. Run by
  * DownloadService; the guide shows `status`.
  */
 final class FirmwareDownload {
@@ -59,6 +62,7 @@ final class FirmwareDownload {
         volatile long done;
         volatile double speed;     // bytes a second, smoothed
         volatile int retryIn;      // seconds, while WAITING
+        volatile boolean metered;  // while WAITING: for a network that is not metered
         volatile String error;     // while FAILED
         volatile boolean noSpace;  // while FAILED
     }
@@ -74,18 +78,21 @@ final class FirmwareDownload {
     private final int connectTimeoutMs;
     private final int readTimeoutMs;
     private final long deadlineNanos;  // 0 when unbounded
+    /** The guide said that the network is metered, and the user started this on it: any will do. */
+    private final boolean anyNetwork;
     private volatile boolean stopped;
     private volatile boolean timedOut;
     private final Set<HttpURLConnection> connections = Collections.synchronizedSet(new HashSet<>());
     private String etag;
 
-    FirmwareDownload(Context c) {
+    FirmwareDownload(Context c, boolean anyNetwork) {
         context = c.getApplicationContext();
         device = Device.current(context);
         rangeConnections = FirmwareConnectionChooser.get(context);
         connectTimeoutMs = 20000;
         readTimeoutMs = 30000;
         deadlineNanos = 0;
+        this.anyNetwork = anyNetwork;
     }
 
     private FirmwareDownload(Device device, int connectTimeoutMs, int readTimeoutMs, long deadlineNanos) {
@@ -95,6 +102,21 @@ final class FirmwareDownload {
         this.connectTimeoutMs = connectTimeoutMs;
         this.readTimeoutMs = readTimeoutMs;
         this.deadlineNanos = deadlineNanos;
+        this.anyNetwork = true;  // its caller looks at the network
+    }
+
+    /** Whether the network Android would use now is metered. A lost one, or one it says nothing of, is not. */
+    static boolean metered(Context c) {
+        try {
+            ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
+            NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            // Android calls a VPN metered unless its app says otherwise, on Wi-Fi as well: by what it runs over.
+            return caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    && (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR));
+        } catch (RuntimeException e) {  // some phones throw here
+            return false;
+        }
     }
 
     static File dir(Context c) {
@@ -126,7 +148,7 @@ final class FirmwareDownload {
      * How many bytes, from its start, of each chunk of the member's .part are there. A .part
      * without a list is one an earlier build wrote from its start, as far as its length.
      */
-    private static long[] chunksGot(Context c, String member, long size) {
+    private static long[] chunksGot(Context c, String member, long size) throws Failed {
         File part = part(c, member), list = chunks(c, member);
         long[] got = new long[(int) ((size + CHUNK - 1) / CHUNK)];
         if (!part.exists()) return got;
@@ -140,8 +162,10 @@ final class FirmwareDownload {
         try {
             text = new String(readAll(list), StandardCharsets.US_ASCII);
         } catch (IOException e) {
-            Log.w(TAG, "cannot read " + list, e);
-            return got;
+            // Zero progress tells fetch to discard the part and its log.
+            Failed failure = new Failed("cannot read " + list.getName(), isNoSpace(e));
+            failure.initCause(e);
+            throw failure;
         }
         // Only lines ended by a newline: one cut short when the app was ended ("1" of "12",
         // "12+3" of "12+33554432") says more than is there. What it was about is fetched again.
@@ -168,6 +192,13 @@ final class FirmwareDownload {
         return n;
     }
 
+    /** A failed read can leave files to discard even when no bytes can be counted. */
+    static boolean hasDownload(Context c) {
+        for (String m : Device.current(c).members)
+            if (file(c, m).exists() || part(c, m).exists() || chunks(c, m).exists()) return true;
+        return false;
+    }
+
     static boolean downloaded(Context c) {
         for (String m : Device.current(c).members) if (!file(c, m).exists()) return false;
         return true;
@@ -176,9 +207,15 @@ final class FirmwareDownload {
     /** How much is on the device: what the guide shows before a download starts again. */
     static long have(Context c) {
         long n = 0;
-        for (String m : Device.current(c).members) {
-            long size = sizeOf(c, m);
-            n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
+        Device d = Device.current(c);  // once: it can become another meanwhile
+        for (int i = 0; i < d.members.length; i++) {
+            String m = d.members[i];
+            long size = d.sizes[i];
+            try {
+                n += file(c, m).exists() ? size : bytes(chunksGot(c, m, size));
+            } catch (Failed unreadable) {
+                // Only count known progress here. The download reports the failure.
+            }
         }
         return n;
     }
@@ -200,12 +237,6 @@ final class FirmwareDownload {
             }
         }
         return deleted;
-    }
-
-    private static long sizeOf(Context c, String member) {
-        Device d = Device.current(c);
-        for (int i = 0; i < d.members.length; i++) if (d.members[i].equals(member)) return d.sizes[i];
-        throw new IllegalArgumentException(member);
     }
 
     /** Ends the download where it is (from any thread); run() returns with PAUSED. */
@@ -235,6 +266,13 @@ final class FirmwareDownload {
         Failed(String why, boolean noSpace) {
             super(why);
             this.noSpace = noSpace;
+        }
+    }
+
+    /** The download began on a network that is not metered, and there is only a metered one now. */
+    private static final class Metered extends IOException {
+        Metered() {
+            super("the network is metered now");
         }
     }
 
@@ -281,6 +319,7 @@ final class FirmwareDownload {
                 // The network, most likely: again, after a while that grows to half a minute.
                 Log.w(TAG, "firmware download: " + e + "; again in " + wait + " s");
                 status.speed = 0;
+                status.metered = e instanceof Metered;
                 status.phase = Phase.WAITING;
                 for (int s = wait; s > 0 && !stopped; s--) {
                     status.retryIn = s;
@@ -306,10 +345,12 @@ final class FirmwareDownload {
 
     // ---- the archive ----
 
+    private static final long NO_CRC = -1;
+
     static final class Member {
         String name;
         int method;       // 0 stored, 8 deflated
-        long crc, size, compressedSize, header;  // header: the local header's offset
+        long crc, size, compressedSize, header;  // crc: or NO_CRC; header: the local header's offset
         long data;        // the data's offset, from the local header
     }
 
@@ -320,15 +361,20 @@ final class FirmwareDownload {
 
     private List<Member> plan(String onlyMember) throws IOException {
         etag = null;
+        if (device.ota()) {
+            // An encrypted Apple Archive, fetched whole. fwprep checks all of it as it reads it.
+            if (!"AEA1".equals(new String(get(0, 4), StandardCharsets.US_ASCII)))
+                throw new Failed("not an encrypted Apple Archive", false);
+            Member m = new Member();
+            m.name = device.members[0];
+            m.size = m.compressedSize = device.ipswSize;
+            m.crc = NO_CRC;
+            return Collections.singletonList(m);
+        }
         long tailFrom = FirmwareRange.tailStart(device.ipswSize, 65536);
         byte[] tail = get(tailFrom, (int) (device.ipswSize - tailFrom));  // also takes the archive's strong ETag, if any
         ByteBuffer b = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN);
-        int eocd = -1;
-        for (int i = tail.length - 22; i >= 0; i--)
-            if (b.getInt(i) == 0x06054b50) {
-                eocd = i;
-                break;
-            }
+        int eocd = FirmwareRange.findEocd(b);
         if (eocd < 0) throw new Failed("not a zip archive", false);
         long cdSize = b.getInt(eocd + 12) & 0xffffffffL, cdOffset = b.getInt(eocd + 16) & 0xffffffffL;
         if (cdOffset == 0xffffffffL || cdSize == 0xffffffffL) {
@@ -343,36 +389,40 @@ final class FirmwareDownload {
             cdOffset = r.getLong(48);
         }
         if (cdSize <= 0 || cdSize > (16 << 20)) throw new Failed("central directory of " + cdSize + " bytes", false);
+        if (cdOffset < 0 || cdOffset > device.ipswSize || cdSize > device.ipswSize - cdOffset)
+            throw new Failed("central directory outside archive", false);
         ByteBuffer cd = ByteBuffer.wrap(get(cdOffset, (int) cdSize)).order(ByteOrder.LITTLE_ENDIAN);
+        Set<String> wanted = new HashSet<>();
+        if (onlyMember == null) {
+            Collections.addAll(wanted, device.members);
+        } else {
+            wanted.add(onlyMember);
+        }
+        List<FirmwareRange.ZipEntryInfo> entries;
+        try {
+            entries = FirmwareRange.parseCentralDirectory(cd, device.ipswSize, wanted);
+        } catch (IOException e) {
+            throw new Failed(e.getMessage(), false);
+        }
         List<Member> plan = new ArrayList<>();
-        for (int p = 0; p + 46 <= cd.limit() && cd.getInt(p) == 0x02014b50; ) {
-            Member m = new Member();
-            m.method = cd.getShort(p + 10) & 0xffff;
-            m.crc = cd.getInt(p + 16) & 0xffffffffL;
-            m.compressedSize = cd.getInt(p + 20) & 0xffffffffL;
-            m.size = cd.getInt(p + 24) & 0xffffffffL;
-            int nameLen = cd.getShort(p + 28) & 0xffff, extraLen = cd.getShort(p + 30) & 0xffff,
-                    commentLen = cd.getShort(p + 32) & 0xffff;
-            m.header = cd.getInt(p + 42) & 0xffffffffL;
-            m.name = new String(cd.array(), p + 46, nameLen, StandardCharsets.UTF_8);
-            // The ZIP64 extra field holds, in this order, those of the three that did not fit.
-            for (int e = p + 46 + nameLen; e + 4 <= p + 46 + nameLen + extraLen; ) {
-                int id = cd.getShort(e) & 0xffff, len = cd.getShort(e + 2) & 0xffff;
-                if (id == 1) {
-                    int f = e + 4;
-                    if (m.size == 0xffffffffL) { m.size = cd.getLong(f); f += 8; }
-                    if (m.compressedSize == 0xffffffffL) { m.compressedSize = cd.getLong(f); f += 8; }
-                    if (m.header == 0xffffffffL) m.header = cd.getLong(f);
-                }
-                e += 4 + len;
-            }
-            for (int i = 0; i < device.members.length; i++)
-                if (device.members[i].equals(m.name) && (onlyMember == null || onlyMember.equals(m.name))) {
-                    if (m.compressedSize != device.sizes[i] || (m.method != 0 && m.method != 8))
-                        throw new Failed(m.name + " is not as expected", false);
+        Set<String> seen = new HashSet<>();
+        for (FirmwareRange.ZipEntryInfo entry : entries) {
+            for (int i = 0; i < device.members.length; i++) {
+                if (device.members[i].equals(entry.name) && (onlyMember == null || onlyMember.equals(entry.name))) {
+                    if (!seen.add(entry.name))
+                        throw new Failed("duplicate member " + entry.name, false);
+                    if (entry.compressedSize != device.sizes[i] || (entry.method != 0 && entry.method != 8))
+                        throw new Failed(entry.name + " is not as expected", false);
+                    Member m = new Member();
+                    m.name = entry.name;
+                    m.method = entry.method;
+                    m.crc = entry.crc;
+                    m.compressedSize = entry.compressedSize;
+                    m.size = entry.size;
+                    m.header = entry.header;
                     plan.add(m);
                 }
-            p += 46 + nameLen + extraLen + commentLen;
+            }
         }
         int expected = onlyMember == null ? device.members.length : 1;
         if (plan.size() != expected) throw new Failed("the archive lacks members iDroid needs", false);
@@ -380,8 +430,11 @@ final class FirmwareDownload {
         java.util.Collections.sort(plan, (x, y) -> Long.compare(x.compressedSize, y.compressedSize));
         for (Member m : plan) {
             ByteBuffer h = ByteBuffer.wrap(get(m.header, 30)).order(ByteOrder.LITTLE_ENDIAN);
-            if (h.getInt(0) != 0x04034b50) throw new Failed("bad local header of " + m.name, false);
-            m.data = m.header + 30 + (h.getShort(26) & 0xffff) + (h.getShort(28) & 0xffff);
+            try {
+                m.data = FirmwareRange.memberDataOffset(h, m.header, m.compressedSize, device.ipswSize);
+            } catch (IOException e) {
+                throw new Failed(e.getMessage() + ": " + m.name, false);
+            }
         }
         return plan;
     }
@@ -590,7 +643,7 @@ final class FirmwareDownload {
             list.delete();
             Log.i(TAG, "firmware: " + m.name + " downloaded");
             return;
-        } else if (crc(part) != m.crc) {
+        } else if (m.crc != NO_CRC && crc(part) != m.crc) {
             addDone(-part.length());
             part.delete();
             list.delete();
@@ -808,6 +861,9 @@ final class FirmwareDownload {
         if (stopped) throw new Stopped();
         if (from < 0 || to < from || to >= device.ipswSize)
             throw new Failed("bad archive range", false);
+        // Started on Wi-Fi and now on mobile data: gigabytes of it are the user's to agree to
+        // (pause and resume), so run() waits for the Wi-Fi.
+        if (!anyNetwork && metered(context)) throw new Metered();
         long now = System.nanoTime();
         int connect = FirmwareRange.remainingTimeoutMs(connectTimeoutMs, deadlineNanos, now);
         int read = FirmwareRange.remainingTimeoutMs(readTimeoutMs, deadlineNanos, now);
@@ -838,6 +894,8 @@ final class FirmwareDownload {
             if (!FirmwareRange.sameArchive(FirmwareRange.singleContentRange(headers),
                     device.ipswSize, from, to))
                 throw new Failed("the firmware on Apple's server is not the expected one", false);
+            // The network may have changed while this connected.
+            if (!anyNetwork && metered(context)) throw new Metered();
             if (etag == null) etag = FirmwareRange.strongETag(headers);
             return c;
         } catch (IOException e) {

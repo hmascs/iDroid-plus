@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host tests of the Safari download handoff and getdirentries64 (kernel/bsd_fd.cpp).
+// Host tests of the Safari download handoff, and of getdirentries64 and the room
+// F_PREALLOCATE reserves (kernel/bsd_fd.cpp).
 // The entries come back as Darwin's struct dirent (64-bit inode), and basep is
 // the offset the block starts at. XNU's
 // getdirentries_common returns loff, the offset before the read
@@ -118,6 +119,49 @@ static void download_snapshot(const char* root) {
   close(tail);
   check(download::snapshot(in, st) == 0 && st.st_size == 2, "snapshot includes last block after close");
   close(in);
+}
+
+// Reserves `length` for fd: true when that worked, was told in whole blocks, and left the length alone.
+static bool reserves(int fd, int64_t length) {
+  struct stat before{}, after{};
+  int64_t got = -1;
+  return !fstat(fd, &before) && !bsd_fd::reserve(fd, length, &got) && !fstat(fd, &after) && got >= length &&
+         got % 512 == 0 && after.st_size == before.st_size;
+}
+
+static void reserved_room(const char* root) {
+  char file[600];
+  snprintf(file, sizeof file, "%s/reserved", root);
+  constexpr int64_t kRoom = 1024 * 1024;
+  int fd = open(file, O_CREAT | O_RDWR | O_TRUNC, 0600);
+  auto bytes = [&] {
+    struct stat st{};
+    return fstat(fd, &st) ? int64_t{-1} : static_cast<int64_t>(st.st_blocks) * 512;
+  };
+  check(fd >= 0 && pwrite(fd, "hello", 5, 0) == 5 && reserves(fd, kRoom) && bytes() > kRoom, "reserve: behind a few bytes");
+  const int64_t once = bytes();
+  check(reserves(fd, kRoom) && bytes() == once, "reserve: the same room once more");
+  char back[5];
+  check(pwrite(fd, "world", 5, kRoom) == 5 && pread(fd, back, 5, 0) == 5 && !memcmp(back, "hello", 5) &&
+            pread(fd, back, 5, kRoom) == 5 && !memcmp(back, "world", 5) && bytes() == once,
+        "reserve: the file grows into its room");
+  check(reserves(fd, kRoom) && bytes() >= 2 * kRoom, "reserve: new room for the file as it is now");
+  // Emptied, by whatever call, a file has no room, and asks for no more than it is asked for.
+  check(ftruncate(fd, 0) == 0 && reserves(fd, 4096) && bytes() < kRoom, "reserve: a file cut since");
+  check(ftruncate(fd, 64 * kRoom) == 0 && reserves(fd, kRoom) && bytes() >= kRoom && bytes() < 2 * kRoom, "reserve: behind a hole");
+  // What does not fit is not begun.
+  const int64_t had = bytes();
+  int64_t got = -1;
+  check(bsd_fd::reserve(fd, int64_t{1} << 60, &got) == darwin::ENOSPC_ && got == 0 && bytes() == had,
+        "reserve: more than the volume has is refused, and nothing taken");
+  check(bsd_fd::reserve(fd, INT64_MAX, &got) == darwin::ENOSPC_ && got == 0, "reserve: as much as can be said");
+  check(bsd_fd::reserve(fd, 0, &got) == 0 && got == 0, "reserve: nothing");
+  check(bsd_fd::reserve(fd, -1, &got) == darwin::EINVAL_ && got == 0, "reserve: less than nothing");
+  close(fd);
+  fd = open(file, O_RDONLY);
+  check(bsd_fd::reserve(fd, 4096, &got) != 0 && got == 0, "reserve: nothing is told of what the host refuses");
+  close(fd);
+  unlink(file);
 }
 
 int main() {
@@ -328,30 +372,17 @@ int main() {
   int graph = openat(fd, "model", O_RDWR | O_CREAT | O_TRUNC, 0600);
   check(graph >= 0, "create model cache file");
   if (graph >= 0) {
-    bsd_fd::Fstore request{6, 3, 0, 16384, -1};
+    int64_t got = 0;
     struct stat st{};
-    check(bsd_fd::preallocate(graph, request) == 0 && request.bytesalloc == 16384 &&
+    check(bsd_fd::reserve(graph, 16384, &got) == 0 && got >= 16384 &&
           fstat(graph, &st) == 0 && st.st_size == 0, "F_PREALLOCATE reserves space without extending EOF");
-    const char header[] = "model";
+    const char header[] = "model graph";
     char copy[sizeof header]{};
     check(write(graph, header, sizeof header) == sizeof header &&
-          bsd_fd::preallocate(graph, request) == 0 && lseek(graph, 0, SEEK_CUR) == sizeof header &&
+          bsd_fd::reserve(graph, 16384, &got) == 0 && lseek(graph, 0, SEEK_CUR) == sizeof header &&
           pread(graph, copy, sizeof copy, 0) == sizeof copy && !memcmp(header, copy, sizeof copy) &&
           fstat(graph, &st) == 0 && st.st_size == sizeof header,
           "F_PREALLOCATE preserves existing data and the current offset");
-    request = {0, 3, 0, 0, -1};
-    check(bsd_fd::preallocate(graph, request) == 0 && request.bytesalloc == 0, "empty reservation");
-    for (bsd_fd::Fstore invalid : {bsd_fd::Fstore{1, 3, 0, 10, 0}, {0, 3, 0, -1, 0},
-                                  {0, 0, 0, 10, 0}, {0, 3, 1, 10, 0}, {0, 4, 0, 10, 0}})
-      check(bsd_fd::preallocate(graph, invalid) == darwin::EINVAL_, "invalid F_PREALLOCATE request");
-    request.length = INT64_MAX;
-    check(bsd_fd::preallocate(graph, request) == darwin::err(EFBIG), "reservation past maximum EOF");
-    request.length = 4096;
-    int ro = openat(fd, "model", O_RDONLY);
-    check(ro >= 0 && bsd_fd::preallocate(ro, request) == darwin::EBADF_, "read-only reservation denied");
-    check(bsd_fd::preallocate(fd, request) == darwin::EBADF_, "directory reservation denied");
-    check(bsd_fd::preallocate(-1, request) == darwin::EBADF_, "bad reservation descriptor");
-    if (ro >= 0) close(ro);
     close(graph);
     unlinkat(fd, "model", 0);
   }
@@ -364,6 +395,7 @@ int main() {
     unlink(p);
   }
   download_snapshot(root);
+  reserved_room(root);
   rmdir(root);
 
   if (failures) {

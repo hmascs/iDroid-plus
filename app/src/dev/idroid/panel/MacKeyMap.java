@@ -2,6 +2,10 @@
 
 package dev.idroid.panel;
 
+import java.util.BitSet;
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * Pure USB HID Keyboard/Keypad usage page (0x07) mapping for Android KeyCodes, Linux evdev
  * scan codes and typed characters, kept free of Android framework imports so host-side unit
@@ -62,6 +66,95 @@ final class MacKeyMap {
         return usage >= HID_LCTRL && usage <= HID_RGUI;
     }
 
+    // The guest sees one keyboard, even when two Android devices hold the same usage.
+    static final class HeldKeys {
+        private final Map<Integer, BitSet> devices = new HashMap<>();
+
+        boolean get(int usage) {
+            for (BitSet keys : devices.values()) if (keys.get(usage)) return true;
+            return false;
+        }
+
+        boolean isEmpty() {
+            return devices.isEmpty();
+        }
+
+        boolean hasModifier() {
+            for (BitSet keys : devices.values()) if (keys.nextSetBit(HID_LCTRL) >= 0) return true;
+            return false;
+        }
+
+        boolean pressedBy(int device, int usage) {
+            BitSet keys = devices.get(device);
+            return keys != null && keys.get(usage);
+        }
+
+        boolean pressOrRepeat(int device, int usage) {
+            // A held Caps Lock is one toggle, not a new toggle on each Android repeat.
+            if (pressedBy(device, usage)) return !isModifier(usage) && usage != HID_CAPS_LOCK;
+            return press(device, usage);
+        }
+
+        boolean press(int device, int usage) {
+            boolean first = !get(usage);
+            devices.computeIfAbsent(device, ignored -> new BitSet()).set(usage);
+            return first;
+        }
+
+        boolean release(int device, int usage) {
+            BitSet keys = devices.get(device);
+            if (keys == null || !keys.get(usage)) return false;
+            keys.clear(usage);
+            if (keys.isEmpty()) devices.remove(device);
+            return !get(usage);
+        }
+
+        BitSet removeDevice(int device) {
+            BitSet released = devices.remove(device);
+            if (released == null) return new BitSet();
+            for (BitSet remaining : devices.values()) released.andNot(remaining);
+            return released;
+        }
+
+        // Only the final release of a non-modifier uses a one-shot shortcut.
+        static boolean consumesLatch(BitSet released) {
+            for (int key = released.nextSetBit(0); key >= 0; key = released.nextSetBit(key + 1))
+                if (!isModifier(key)) return true;
+            return false;
+        }
+
+        void clear(int usage) {
+            devices.values().removeIf(keys -> {
+                keys.clear(usage);
+                return keys.isEmpty();
+            });
+        }
+
+        /** Moves here all that `from` has of each keyboard that holds either key there. */
+        void takeKeyboardsHolding(HeldKeys from, int key, int orKey) {
+            from.devices.entrySet().removeIf(held -> {
+                BitSet keys = held.getValue();
+                if (!keys.get(key) && !keys.get(orKey)) return false;
+                keys.stream().forEach(usage -> press(held.getKey(), usage));
+                return true;
+            });
+        }
+
+        /** Forgets every hold, telling each with its keyboard. */
+        void drain(java.util.function.BiConsumer<Integer, Integer> each) {
+            Map<Integer, BitSet> held = new HashMap<>(devices);
+            devices.clear();
+            held.forEach((device, keys) -> keys.stream().forEach(key -> each.accept(device, key)));
+        }
+
+        BitSet clear() {
+            BitSet released = new BitSet();
+            for (BitSet keys : devices.values()) released.or(keys);
+            devices.clear();
+            return released;
+        }
+    }
+
     // Terminal can consume the UTF-16 halves of a supplementary character
     // separately and silently drop them. Validate the entire commit first.
     private static boolean canType(int c) {
@@ -73,6 +166,14 @@ final class MacKeyMap {
     // Cyrillic) and multi-character IME commits are never a single shortcut.
     static boolean canTypeShortcut(CharSequence text) {
         return text.length() == 1 && text.charAt(0) < 128 && charKey(text.charAt(0)) != 0;
+    }
+
+    // Direct key input needs a mapping for every character before sending the first one.
+    // Check CR and LF separately here. The send loop folds CRLF into one Return.
+    static boolean canTypeKeys(CharSequence text) {
+        for (int i = 0; i < text.length(); i++)
+            if (charKey(text.charAt(i)) == 0) return false;
+        return true;
     }
 
     static boolean canTypeText(CharSequence text) {
@@ -199,6 +300,7 @@ final class MacKeyMap {
             case 123: return HID_LANG2_EISU;         // KEY_HANJA
             case 127: return HID_MENU;               // KEY_COMPOSE
             case 99: return HID_SYSRQ;               // KEY_SYSRQ
+            case 58: return HID_CAPS_LOCK;           // KEY_CAPSLOCK
             case 70: return HID_SCROLL_LOCK;         // KEY_SCROLLLOCK
             case 119: return HID_PAUSE;              // KEY_PAUSE
             case 110: return HID_INSERT;             // KEY_INSERT
@@ -218,6 +320,13 @@ final class MacKeyMap {
         0x08, 0x04, 0x2F, 0x1A, 0x1B, 0x0C, 0x12, 0x30, 0x16, 0x10,
         0x34, 0x37, 0x1D,
     };
+
+    /** One text commit may use CRLF for a single line break. */
+    static int charKey(CharSequence text, int index) {
+        char c = text.charAt(index);
+        if (c == '\n' && index > 0 && text.charAt(index - 1) == '\r') return 0;
+        return charKey(c);
+    }
 
     /** The usage of the key charKey answers with. */
     static int charUsage(int key) {

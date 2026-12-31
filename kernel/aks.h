@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "sep.h"
@@ -610,6 +611,20 @@ struct RefKeyRegistry {
   virtual int32_t check_key(const uint8_t id[kRefKeyIdSize]) = 0;
   virtual int32_t revoke_key(const uint8_t id[kRefKeyIdSize]) = 0;
 };
+// An operation name as it can be logged: the bytes come from the request, so only printable
+// ASCII is kept, and a long one is cut. A guest that sends a newline in the name cannot then
+// forge a line in the kernel log.
+inline std::string printable_op(const std::string& op) {
+  std::string out;
+  for (char c : op) {
+    if (out.size() == 16) {
+      out += "...";
+      break;
+    }
+    out += (c >= 0x20 && c < 0x7f) ? c : '?';
+  }
+  return out;
+}
 
 // Handles AppleKeyStore selector 43 (0x2b): input is a DER dictionary carrying operation "o"
 // and operation parameters; output is written to `out`. `root` is the SEP device root that
@@ -619,7 +634,8 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t /*keybag_handle
                               const uint8_t* req_in, size_t in_len,
                               std::vector<uint8_t>& out, RandomFn rng = default_random,
                               bool passcode_set = false, bool passcode_unlocked = true,
-                              RefKeyRegistry* registry = nullptr, uint32_t akpu_epoch = 0) {
+                              RefKeyRegistry* registry = nullptr, uint32_t akpu_epoch = 0,
+                              std::string* unsupported_op = nullptr) {
   out.clear();
   const DerView req{req_in, in_len};
   if (!dict_validate(req)) return kReturnBadArgument;
@@ -720,6 +736,8 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t /*keybag_handle
     return kReturnSuccess;
   }
 
+  if (unsupported_op)
+    unsupported_op->assign(reinterpret_cast<const char*>(op_str.data), op_str.len);
   return kReturnUnsupported;
 }
 

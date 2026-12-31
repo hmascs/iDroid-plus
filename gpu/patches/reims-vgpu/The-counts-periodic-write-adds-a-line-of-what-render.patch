@@ -19,34 +19,34 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: weishu <twsxtd@gmail.com>
 ---
  crates/reims-vgpu-vulkan/src/answer.rs        |  2 +
- .../src/rt_platform/device.rs                 | 54 +++++++++++++++++++
- 2 files changed, 56 insertions(+)
+ .../src/rt_platform/device.rs                 | 66 +++++++++++++++++++
+ 2 files changed, 68 insertions(+)
 
 diff --git a/crates/reims-vgpu-vulkan/src/answer.rs b/crates/reims-vgpu-vulkan/src/answer.rs
-index 1e75b6b4aa1b13d87e87ac19b5ff379f927d3962..dcb6567025c00a8ad61728515444e0ea265a6e32 100644
+index 78d1bda588767713ca765c4634593a0ab7936a82..abc608b814b54d352562dc83bf5d7c52f18f1612 100644
 --- a/crates/reims-vgpu-vulkan/src/answer.rs
 +++ b/crates/reims-vgpu-vulkan/src/answer.rs
-@@ -484,6 +484,7 @@ pub fn write_counts() {
-     {
+@@ -676,6 +676,7 @@ pub fn write_counts() {
+     if !crate::os::threads_ended() {
          crate::rt_platform::device::fold_metrics();
          crate::rt_platform::diag::write();
 +        crate::rt_platform::device::write_pass_line();
      }
-     write_counts_line();
+     write_counts_lines(|_, written, lines| written != lines);
  }
-@@ -501,6 +502,7 @@ pub const COUNTS_REWRITE: std::time::Duration = std::time::Duration::from_secs(6
- /// [`COUNTS_REWRITE`].
- pub fn write_changed_counts() {
+@@ -710,6 +711,7 @@ fn counts_due(looks: &mut u32, changed: bool, new: bool) -> bool {
+ /// `reims-vgpu`'s thread of the counts asks it every [`COUNTS_REWRITE`].
+ pub fn write_changed_counts(looks: &mut u32) {
      crate::rt_platform::device::fold_metrics();
 +    crate::rt_platform::device::write_pass_line();
-     write_counts_line();
- }
- 
+     write_counts_lines(|counts, written, lines| {
+         let new = |(code, _): &(String, u64)| !written.contains(&format!(" {code} "));
+         counts_due(looks, written != lines, counts.iter().flatten().any(new))
 diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-index 6ef77c3d3d94510c9874fded7dc51688bb66582e..e38fb30b487ed4e782918630cf5312b85522770b 100644
+index a1ad3a6f8f26d52203c70018932c2df2fce686cd..16b999abcfc2786bb163482b9e7058e161ea8613 100644
 --- a/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
 +++ b/crates/reims-vgpu-vulkan/src/rt_platform/device.rs
-@@ -2263,6 +2263,60 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
+@@ -826,6 +826,72 @@ pub(super) fn metrics() -> Option<rt::Metrics> {
      (COUNTERS.lock().as_ref()).map(|(counters, ..)| counters.metrics())
  }
  
@@ -93,12 +93,24 @@ index 6ef77c3d3d94510c9874fded7dc51688bb66582e..e38fb30b487ed4e782918630cf5312b8
 +    let Some((then, was)) = before else {
 +        return;
 +    };
-+    let d: Vec<u64> = (now.1.iter()).zip(was.iter()).map(|(a, b)| a.saturating_sub(*b)).collect();
++    let d: Vec<u64> = (now.1.iter())
++        .zip(was.iter())
++        .map(|(a, b)| a.saturating_sub(*b))
++        .collect();
 +    let mib = |b: u64| b as f64 / 1048576.0;
 +    let line = format!(
 +        "reims-vgpu: passes over {:.1} s: {} passes, {} restarts ({} skipped), {} in-pass barriers, {} in-place reads, {} shadow copies ({:.1} MiB), {} plane copies ({:.1} MiB), {} resolves, GPU {:.1} ms\n",
 +        now.0.duration_since(then).as_secs_f64(),
-+        d[0], d[1], d[2], d[3], d[4], d[5], mib(d[6]), d[7], mib(d[8]), d[9],
++        d[0],
++        d[1],
++        d[2],
++        d[3],
++        d[4],
++        d[5],
++        mib(d[6]),
++        d[7],
++        mib(d[8]),
++        d[9],
 +        d[10] as f64 / 1e6,
 +    );
 +    let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());

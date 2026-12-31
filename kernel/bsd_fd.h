@@ -19,6 +19,7 @@ int64_t getdirentries64(int fd, uint8_t* out, size_t cap, int64_t* base, int* er
 struct Listed {
   uint64_t ino;
   uint16_t namlen;
+  uint8_t type;  // DT_*
   const char* name;
 };
 
@@ -32,14 +33,10 @@ bool listed_at(const uint8_t* block, size_t used, size_t* at, Listed* out);
 // path built from one names a folder other than the one the listing is of.
 bool listed_is_dot(const Listed& e);
 
-// fstore_t from the Darwin sys/fcntl.h ABI. F_PREALLOCATE reserves space
-// for the caller's next writes without publishing a new logical EOF.
-struct Fstore {
-  uint32_t flags;
-  int32_t posmode;
-  int64_t offset, length, bytesalloc;
-};
-static_assert(sizeof(Fstore) == 32);
-int preallocate(int fd, Fstore& request);  // zero or a Darwin errno
+// fcntl(F_PREALLOCATE)'s room: the regular file fd has blocks for `length` bytes behind its end
+// after this, in whole blocks; its length stays. Returns 0 or a Darwin errno, and in *got how much
+// that is, nothing when it failed. Room that an earlier request reserved there counts for it: a
+// host does not say where a file's room ends (an Android app may not ask for its extents).
+int reserve(int fd, int64_t length, int64_t* got);
 
 }  // namespace idroid::bsd_fd

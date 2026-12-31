@@ -17,9 +17,11 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <notify.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
@@ -32,6 +34,33 @@
 
 extern xpc_connection_t mach_listener(const char*, dispatch_queue_t, uint64_t)
     __asm__("_xpc_connection_create_mach_service");
+
+enum { kTypeA = 1, kTypeAAAA = 28, kTypeHTTPS = 65, kClassIN = 1 };
+static const struct in6_addr loopback6 = IN6ADDR_LOOPBACK_INIT;
+
+// RFC 6761 assigns localhost and its subdomains to the local loopback interfaces.
+static bool localhost_name(const char* name, size_t len) {
+  static const char label[] = "localhost";
+  size_t label_len = sizeof(label) - 1;
+  if (len && name[len - 1] == '.') --len;
+  // A dot escaped in a DNS-SD presentation name is part of a label.
+  // Leave escaped names to the existing resolver, which rejects backslashes.
+  if (len < label_len || memchr(name, '\\', len)) return false;
+  size_t start = len - label_len;
+  return (!start || name[start - 1] == '.') && !strncasecmp(name + start, label, label_len);
+}
+
+static size_t resolve_ipv4(const char* name, size_t len, bool local, uint32_t addresses[16]) {
+  if (local) {
+    addresses[0] = htonl(INADDR_LOOPBACK);
+    return 1;
+  }
+  const size_t capacity = 16 * sizeof(*addresses);
+  size_t bytes = capacity;
+  if (sysctlbyname("net.idroid.resolve4", addresses, &bytes, (void*)name, len) || bytes > capacity)
+    return 0;
+  return bytes / sizeof(*addresses);
+}
 
 static void answer(xpc_connection_t peer, xpc_object_t request);
 static int serve_queries(void);
@@ -51,6 +80,24 @@ static void start_udp(void* unused) {
                    dispatch_get_main_queue(), NULL, start_udp);
 }
 
+#ifdef IDROID_DNS_EMBEDDED
+void idroid_dns_bridge_start(void) {
+  static xpc_connection_t g_dns_listener;
+  start_udp(NULL);
+  g_dns_listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
+  if (!g_dns_listener) return;
+  xpc_connection_set_event_handler(g_dns_listener, ^(xpc_object_t peer) {
+    if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
+    xpc_connection_set_event_handler(peer, ^(xpc_object_t request) {
+      xpc_type_t type = xpc_get_type(request);
+      if (type == XPC_TYPE_DICTIONARY) answer(peer, request);
+      else if (type == XPC_TYPE_ERROR) xpc_connection_cancel(peer);
+    });
+    xpc_connection_resume(peer);
+  });
+  xpc_connection_resume(g_dns_listener);
+}
+#else
 int main(void) {
   start_udp(NULL);
   xpc_connection_t listener = mach_listener("com.apple.dnssd.service", NULL, XPC_CONNECTION_MACH_SERVICE_LISTENER);
@@ -66,14 +113,15 @@ int main(void) {
   xpc_connection_resume(listener);
   dispatch_main();
 }
+#endif
 
-static void add_record(xpc_object_t results, const char* name, int type, const void* addr) {
+static void add_record(xpc_object_t results, const char* name, int type, const void* addr, size_t len) {
   xpc_object_t rr = xpc_dictionary_create(NULL, NULL, 0);
   xpc_dictionary_set_uint64(rr, "flags", 2);
-  xpc_dictionary_set_uint64(rr, "rclass", 1);
+  xpc_dictionary_set_uint64(rr, "rclass", kClassIN);
   xpc_dictionary_set_uint64(rr, "interface_index", 0);
   xpc_dictionary_set_int64(rr, "error", addr ? 0 : -65554);
-  xpc_dictionary_set_data(rr, "rdata", addr ? addr : "", addr ? 4 : 0);
+  xpc_dictionary_set_data(rr, "rdata", addr ? addr : "", len);
   xpc_dictionary_set_uint64(rr, "rtype", type);
   xpc_dictionary_set_string(rr, "rname", name);
   xpc_dictionary_set_uint64(rr, "rprotocol", 1);
@@ -113,15 +161,15 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
   q.want_svcb = xpc_dictionary_get_value(params, "service_scheme") != NULL;
   xpc_retain(peer);
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-    uint32_t addresses[16] = {0};
-    size_t len = sizeof addresses;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &len, (void*)q.host, q.host_len) || len < 4)
-      len = 0;
+    uint32_t addresses[16];
+    bool local = localhost_name(q.host, q.host_len);
+    size_t count = resolve_ipv4(q.host, q.host_len, local, addresses);
     xpc_object_t results = xpc_array_create(NULL, 0);
-    if (q.want_svcb) add_record(results, q.name, 65, NULL);
-    add_record(results, q.name, 28, NULL);
-    if (!len) add_record(results, q.name, 1, NULL);
-    for (size_t i = 0; i < len / 4; ++i) add_record(results, q.name, 1, &addresses[i]);
+    if (q.want_svcb) add_record(results, q.name, kTypeHTTPS, NULL, 0);
+    add_record(results, q.name, kTypeAAAA, local ? &loopback6 : NULL, local ? sizeof(loopback6) : 0);
+    if (!count) add_record(results, q.name, kTypeA, NULL, 0);
+    for (size_t i = 0; i < count; ++i)
+      add_record(results, q.name, kTypeA, &addresses[i], sizeof(addresses[i]));
     xpc_object_t event = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_uint64(event, "id", q.req_id);
     xpc_dictionary_set_value(event, "results", results);
@@ -132,8 +180,8 @@ static void answer(xpc_connection_t peer, xpc_object_t request) {
   });
 }
 
-// DNS queries (RFC 1035) on 127.0.0.1:53, for mDNSResponder: an A question is answered from
-// Android's resolver, any other with no records (IPv4 only, as Network.framework's answers).
+// DNS queries (RFC 1035) on 127.0.0.1:53, for mDNSResponder: both loopback families are local.
+// For other names, ask Android's resolver for A records, as for Network.framework's answers.
 // The kernel keeps the port to iDroid (a local socket in the app's own directory).
 enum { kDnsHeader = 12, kDnsMax = 512, kDnsTtl = 60 };
 
@@ -144,6 +192,17 @@ struct Query {
   size_t len;
   uint8_t packet[kDnsMax + 1];  // distinguish an oversized datagram from an exact fit
 };
+
+static bool append_address(uint8_t* out, size_t* len, uint16_t type, const void* addr, size_t size) {
+  // The owner is the question's name (a pointer to offset 12).
+  const uint8_t rr[12] = {0xc0, kDnsHeader, 0, (uint8_t)type, 0, kClassIN,
+                          0, 0, 0, kDnsTtl, 0, (uint8_t)size};
+  if (*len + sizeof(rr) + size > kDnsMax) return false;
+  memcpy(out + *len, rr, sizeof(rr));
+  memcpy(out + *len + sizeof(rr), addr, size);
+  *len += sizeof(rr) + size;
+  return true;
+}
 
 static void reply(struct Query* q) {
   const uint8_t* p = q->packet;
@@ -184,17 +243,18 @@ static void reply(struct Query* q) {
   size_t len = rcode ? kDnsHeader : (size_t)qend;
   uint16_t type = rcode ? 0 : (uint16_t)(p[at + 1] << 8 | p[at + 2]);
   uint16_t qclass = rcode ? 0 : (uint16_t)(p[at + 3] << 8 | p[at + 4]);
-  if (!rcode && type == 1 && qclass == 1 && name_len) {
-    uint32_t addresses[16];
-    size_t size = sizeof addresses;
+  if (!rcode && qclass == kClassIN && name_len) {
     name[name_len] = 0;
-    if (sysctlbyname("net.idroid.resolve4", addresses, &size, name, name_len)) size = 0;
-    for (size_t i = 0; i < size / 4 && len + 16 <= sizeof out; ++i, ++count) {
-      // The name is the question's (a pointer to offset 12), class IN, a minute.
-      const uint8_t rr[12] = {0xc0, kDnsHeader, 0, 1, 0, 1, 0, 0, 0, kDnsTtl, 0, 4};
-      memcpy(out + len, rr, sizeof rr);
-      memcpy(out + len + sizeof rr, &addresses[i], 4);
-      len += 16;
+    bool local = localhost_name(name, name_len);
+    if (type == kTypeA) {
+      uint32_t addresses[16];
+      size_t found = resolve_ipv4(name, name_len, local, addresses);
+      for (size_t i = 0; i < found; ++i) {
+        if (!append_address(out, &len, type, &addresses[i], sizeof(addresses[i]))) break;
+        ++count;
+      }
+    } else if (type == kTypeAAAA && local) {
+      count = append_address(out, &len, type, &loopback6, sizeof(loopback6));
     }
   }
   out[7] = (uint8_t)count;
@@ -245,16 +305,20 @@ static int serve_queries(void) {
 }
 
 // en0's service in configd's store: State:/Network/Service/<id>/IPv4 and DNS. IPMonitor
-// makes a service with an address and router primary. A direct link gets a supplemental
-// resolver instead. Looked at again every few seconds, as nothing
-// tells this daemon when Android's network changes; published again when it has, or when the
-// store has lost it (configd started again).
+// only marks a service routable and elects it primary when IPv4 carries a Router; without
+// a primary service, configd drops a lone supplemental DNS resolver and leaves mDNSResponder
+// with no DNS configuration. Direct routed links (cellular, 464XLAT CLAT, TUN VPNs) have no
+// next-hop IPv4 gateway, so publishing en0's own IPv4 address as Router tells IPMonitor the
+// default route is on-link. Looked at again every few seconds, as nothing tells this daemon
+// when Android's network changes; published again when it has, or when the store has lost
+// it (configd started again).
 //
 // The iOS SDK marks configd's store unavailable (it is the system's own interface there) and
-// has no <net/route.h>, so the store's functions, its key and property names, and the routing
-// messages' layout are declared here: the names as SystemConfiguration exports them and its
-// schema spells them, the layout as Darwin's routing sysctl writes it (struct rt_msghdr in
-// XNU's bsd/net/route.h).
+// has no <net/route.h>, so the store's functions, its key and property names, the routing
+// messages' layout, and the NECP client action/result constants are declared here: the names
+// as SystemConfiguration exports them and its schema spells them, the routing layout as
+// Darwin's routing sysctl writes it (struct rt_msghdr and RTF_*/RTAX_* in XNU's
+// bsd/net/route.h), and the NECP action, TLV, and flag values from XNU's bsd/net/necp.h.
 typedef const struct __SCDynamicStore* SCDynamicStoreRef;
 extern SCDynamicStoreRef store_create(CFAllocatorRef, CFStringRef, void*, void*) __asm__("_SCDynamicStoreCreate");
 extern Boolean store_set(SCDynamicStoreRef, CFDictionaryRef, CFArrayRef, CFArrayRef)
@@ -270,7 +334,23 @@ extern int necp_client_action(int necp_fd, uint32_t action, uint8_t* client_id,
 #define SERVICE_KEY "State:/Network/Service/dev.idroid.en0/"
 #define PROXY_KEY "State:/Network/Global/Proxies"
 
-enum { kNetRtFlags = 2, kRtfGateway = 0x2, kRtaxDst = 0, kRtaxGateway = 1, kRtaxMax = 8 };
+enum {
+  kNetRtDump = 1,
+  kRtfUp = 0x1,
+  kRtfHost = 0x4,
+  kAfInet = 2,
+  kAfLink = 18,
+  kRtaxDst = 0,
+  kRtaxGateway = 1,
+  kRtaxNetmask = 2,
+  kRtaxMax = 8,
+  kNecpActionAdd = 1,
+  kNecpActionCopyUpdatedResult = 16,
+  kNecpTlvInterfaceIndex = 5,
+  kNecpTlvFlags = 7,
+  kNecpFlagHasIpv4 = 0x4u,
+  kNecpFlagSatisfied = 0x20u,
+};
 struct RouteMessage {
   uint16_t msglen;
   uint8_t version, type;
@@ -303,9 +383,94 @@ static void read_host_dns4(struct DnsServers* out) {
   }
 }
 
+static bool is_zero_netmask(const uint8_t* sa) {
+  if (!sa) return false;
+  size_t len = sa[0];
+  if (len > 8) len = 8;
+  for (size_t i = 4; i < len; ++i) {
+    if (sa[i] != 0) return false;
+  }
+  return true;
+}
+
+// Parses a Darwin PF_ROUTE NET_RT_DUMP buffer for index's IPv4 default route.
+// Returns 1 and writes the next-hop gateway (or local_addr for a direct AF_LINK
+// default route) to *out_router, or 0 if no IPv4 default route exists on index.
+static int parse_default_router(const uint8_t* table, size_t size, unsigned index,
+                                struct in_addr local_addr, struct in_addr* out_router) {
+  bool direct = false;
+  for (size_t off = 0; off + sizeof(struct RouteMessage) <= size;) {
+    struct RouteMessage rtm;
+    memcpy(&rtm, table + off, sizeof rtm);
+    if (rtm.msglen < sizeof rtm || off + rtm.msglen > size) break;
+    size_t end = off + rtm.msglen;
+    const uint8_t* found[kRtaxMax] = {0};
+    size_t sa = off + sizeof rtm;
+    // Each message: its header, then its addresses in RTA_ bit order, each rounded up to 4 bytes.
+    for (int bit = 0; bit < kRtaxMax && sa + 2 <= end; ++bit) {
+      if (!(rtm.addrs & (1 << bit))) continue;
+      size_t sa_len = table[sa];
+      size_t need = sa_len ? sa_len : 4;
+      if (sa + need > end) break;
+      found[bit] = table + sa;
+      size_t step = sa_len ? ((sa_len + 3) & ~(size_t)3) : 4;
+      if (sa + step > end) {
+        sa = end;
+        break;
+      }
+      sa += step;
+    }
+    const uint8_t* dst = found[kRtaxDst];
+    const uint8_t* gw = found[kRtaxGateway];
+    const uint8_t* mask = found[kRtaxNetmask];
+    if (rtm.index == index && (rtm.flags & kRtfUp) && !(rtm.flags & kRtfHost) && dst &&
+        dst[0] >= 8 && dst[1] == kAfInet && is_zero_netmask(mask) && gw && gw[0] >= 2) {
+      uint32_t dst_ip = 0;
+      memcpy(&dst_ip, dst + 4, sizeof dst_ip);
+      if (dst_ip == 0) {
+        if (gw[1] == kAfInet && gw[0] >= 8) {
+          uint32_t gw_ip = 0;
+          memcpy(&gw_ip, gw + 4, sizeof gw_ip);
+          if (gw_ip != 0) {
+            out_router->s_addr = gw_ip;
+            return 1;
+          }
+        } else if (gw[1] == kAfLink) {
+          direct = true;
+        }
+      }
+    }
+    off = end;
+  }
+  if (direct) {
+    *out_router = local_addr;
+    return 1;
+  }
+  return 0;
+}
+
+// Extracts the routed IPv4 interface index from a Darwin NECP client result TLV buffer.
+static unsigned necp_result_routed_ifindex(const uint8_t* buf, size_t len) {
+  uint32_t flags = 0, ifindex = 0;
+  for (size_t off = 0; off + 5 <= len;) {
+    uint8_t type = buf[off];
+    uint32_t vlen = 0;
+    memcpy(&vlen, buf + off + 1, sizeof vlen);
+    if (vlen > len - off - 5) break;
+    if (type == kNecpTlvFlags && vlen == sizeof flags)
+      memcpy(&flags, buf + off + 5, sizeof flags);
+    else if (type == kNecpTlvInterfaceIndex && vlen == sizeof ifindex)
+      memcpy(&ifindex, buf + off + 5, sizeof ifindex);
+    off += 5 + vlen;
+  }
+  if ((flags & (kNecpFlagHasIpv4 | kNecpFlagSatisfied)) == (kNecpFlagHasIpv4 | kNecpFlagSatisfied))
+    return ifindex;
+  return 0;
+}
+
 // 1 for a complete lease, 0 for no service. A failed snapshot (-1) must not
 // withdraw the working resolver while a link change is still being observed.
-static int read_lease(struct Lease* lease) {
+static int read_lease(struct Lease* lease, unsigned necp_routed_ifindex) {
   memset(lease, 0, sizeof *lease);
   struct ifaddrs* list = NULL;
   if (getifaddrs(&list) != 0) return -1;
@@ -318,39 +483,21 @@ static int read_lease(struct Lease* lease) {
   freeifaddrs(list);
   if (!lease->addr.s_addr) return 0;
   unsigned index = if_nametoindex("en0");
-  int mib[6] = {CTL_NET, PF_ROUTE, 0, AF_INET, kNetRtFlags, kRtfGateway};
+  int mib[6] = {CTL_NET, PF_ROUTE, 0, AF_INET, kNetRtDump, 0};
   size_t size = 0;
   if (!index || sysctl(mib, 6, NULL, &size, NULL, 0) != 0) return -1;
-  if (!size) return 1;
-  char* table = malloc(size);
-  if (!table || sysctl(mib, 6, table, &size, NULL, 0) != 0) {
+  if (size) {
+    uint8_t* table = malloc(size);
+    if (!table || sysctl(mib, 6, table, &size, NULL, 0) != 0) {
+      free(table);
+      return -1;
+    }
+    parse_default_router(table, size, index, lease->addr, &lease->router);
     free(table);
-    return -1;
   }
-  // Each message: its header, then its addresses in RTA_ bit order, each rounded up to 4 bytes.
-  for (char* at = table; at + sizeof(struct RouteMessage) <= table + size;) {
-    struct RouteMessage* rtm = (struct RouteMessage*)at;
-    if (rtm->msglen < sizeof *rtm || at + rtm->msglen > table + size) break;
-    char* end = at + rtm->msglen;
-    struct sockaddr* found[kRtaxMax] = {0};
-    char* sa = (char*)(rtm + 1);
-    for (int bit = 0; bit < kRtaxMax && sa + 2 <= end; ++bit) {
-      if (!(rtm->addrs & (1 << bit))) continue;
-      size_t sa_len = (uint8_t)sa[0];
-      if (sa + (sa_len ? sa_len : 4) > end) break;
-      found[bit] = (struct sockaddr*)sa;
-      sa += sa_len ? ((sa_len + 3) & ~(size_t)3) : 4;
-    }
-    struct sockaddr* dst = found[kRtaxDst];
-    struct sockaddr* gw = found[kRtaxGateway];
-    if (rtm->index == index && dst && dst->sa_family == AF_INET && dst->sa_len >= 8 && gw &&
-        gw->sa_family == AF_INET && gw->sa_len >= 8 && !((struct sockaddr_in*)dst)->sin_addr.s_addr) {
-      lease->router = ((struct sockaddr_in*)gw)->sin_addr;
-      break;
-    }
-    at = end;
-  }
-  free(table);
+  // A split-exclusion VPN routes Internet traffic over en0 without publishing a /0
+  // route in NET_RT_DUMP; NECP still reports en0 as satisfied with IPv4.
+  if (!lease->router.s_addr && necp_routed_ifindex == index) lease->router = lease->addr;
   return 1;
 }
 
@@ -401,8 +548,9 @@ static int publish(SCDynamicStoreRef store, const struct Lease* lease, const str
                router = one_address(lease->router), servers = server_addresses(dns_list);
     const void* ipv4_keys[] = {CFSTR("Addresses"), CFSTR("SubnetMasks"), CFSTR("InterfaceName"), CFSTR("Router")};
     const void* ipv4_values[] = {addresses, masks, CFSTR("en0"), CFArrayGetValueAtIndex(router, 0)};
-    // Direct links have no router for IPMonitor to elect as primary. Ask
-    // configd for a supplemental resolver matching the root domain instead.
+    // Routed links carry a Router (gateway or en0's own IPv4 for direct routes) so
+    // IPMonitor elects dev.idroid.en0 primary; fall back to a supplemental root-domain
+    // resolver only when no route is present.
     const void* root = CFSTR("");
     CFArrayRef domains = CFArrayCreate(NULL, &root, 1, &kCFTypeArrayCallBacks);
     const void* dns_keys[] = {CFSTR("ServerAddresses"), CFSTR("SupplementalMatchDomains")};
@@ -631,6 +779,21 @@ static int still_published(SCDynamicStoreRef store, const struct DnsServers* dns
 
 static void publish_service(void) {
   dispatch_queue_t queue = dispatch_queue_create("dev.idroid.dns.service", NULL);
+  // Subscribe to NECP route/DNS notifications before the first sync so network
+  // switches publish immediately and split-route VPNs can confirm en0's routed state.
+  static uint8_t client_id[16];
+  int necp_fd = necp_open(0);
+  dispatch_source_t necp_src = NULL;
+  if (necp_fd >= 0) {
+    uint8_t dummy = 0;
+    if (necp_client_action(necp_fd, kNecpActionAdd, client_id, sizeof client_id, &dummy, 1) == 0) {
+      necp_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)necp_fd, 0, queue);
+    }
+    if (!necp_src) {
+      close(necp_fd);
+      necp_fd = -1;
+    }
+  }
   // The session is the queue's: one that failed (configd gone, or back without it) is let go,
   // and the next look opens another and publishes again.
   __block SCDynamicStoreRef store = NULL;
@@ -639,7 +802,16 @@ static void publish_service(void) {
   memset(&last, 0, sizeof last);
   memset(&last_dns, 0, sizeof last_dns);
   __block int have = -1;  // what the store has: -1 unknown, 0 nothing, 1 the lease in last
+  __block unsigned necp_routed_ifindex = 0;
   void (^sync_now)(void) = ^{
+    if (necp_fd >= 0) {
+      uint8_t buf[512];
+      int n;
+      while ((n = necp_client_action(necp_fd, kNecpActionCopyUpdatedResult, client_id,
+                                     sizeof client_id, buf, sizeof buf)) > 0) {
+        necp_routed_ifindex = necp_result_routed_ifindex(buf, (size_t)n);
+      }
+    }
     if (!store && !(store = store_create(NULL, CFSTR("dev.idroid.dns"), NULL, NULL))) {
       fprintf(stderr, "idroid-dns: no configd store: %s\n", sc_error_string(sc_error()));
       return;
@@ -650,7 +822,7 @@ static void publish_service(void) {
     (void)publish_proxy(store);
 #endif
     struct Lease now;
-    int up = read_lease(&now);
+    int up = read_lease(&now, necp_routed_ifindex);
     if (up < 0) return;
     struct DnsServers dns;
     memset(&dns, 0, sizeof dns);
@@ -678,28 +850,8 @@ static void publish_service(void) {
                             NSEC_PER_SEC);
   dispatch_resume(timer);
 
-  // Also subscribe to NECP route/DNS notifications so network switches publish immediately.
-  int necp_fd = necp_open(0);
-  if (necp_fd >= 0) {
-    static uint8_t client_id[16];
-    uint8_t dummy = 0;
-    if (necp_client_action(necp_fd, 1 /* ADD */, client_id, sizeof client_id, &dummy, 1) == 0) {
-      dispatch_source_t necp_src =
-          dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)necp_fd, 0, queue);
-      if (necp_src) {
-        dispatch_source_set_event_handler(necp_src, ^{
-          uint8_t buf[128];
-          while (necp_client_action(necp_fd, 16 /* COPY_UPDATED_RESULT */, client_id,
-                                    sizeof client_id, buf, sizeof buf) > 0) {
-          }
-          sync_now();
-        });
-        dispatch_resume(necp_src);
-      } else {
-        close(necp_fd);
-      }
-    } else {
-      close(necp_fd);
-    }
+  if (necp_src) {
+    dispatch_source_set_event_handler(necp_src, sync_now);
+    dispatch_resume(necp_src);
   }
 }

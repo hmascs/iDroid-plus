@@ -645,10 +645,133 @@ func TestPhonePatchesAreTheIPhonesAlone(t *testing.T) {
 			}
 		}
 		selectCodePatches(dir)
-		if len(activePatches) != c.want || activePatches[0].addr != 0x1000 {
-			t.Errorf("%s: patches %v, want %d", c.name, activePatches, c.want)
+		// The phone also gets inventory-dependent camera patches. They must
+		// never follow the generic patch onto another or an unknown cache.
+		camera := 0
+		for _, patch := range activePatches {
+			if patch.camera {
+				camera++
+			}
+		}
+		if (camera > 0) != (c.name == "iPhone") || len(activePatches)-camera != c.want ||
+			activePatches[0].addr != 0x1000 || (c.want == 2 && activePatches[1].addr != 0x2000) {
+			t.Errorf("%s: got %d patches (%d camera), want %d non-camera patches", c.name, len(activePatches), camera, c.want)
 		}
 	}
+}
+
+func macIconRetryFixture(t *testing.T) (string, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	write := func(rel string, data []byte) {
+		t.Helper()
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("System/Library/CoreServices/SystemVersion.plist", []byte(`<plist version="1.0"><dict><key>ProductName</key><string>macOS</string></dict></plist>`))
+	write("System/Library/Caches/idroid/cache-patches.version", []byte("mac-4\n"))
+	header := make([]byte, 0x2000)
+	copy(header, "dyld_v1  arm64e")
+	uuid, _ := hex.DecodeString("c208f2eb29b03d9eba5645fd90e37b16")
+	copy(header[0x58:], uuid)
+	le.PutUint32(header[0x10:], 0x100)
+	le.PutUint32(header[0x14:], 1)
+	le.PutUint64(header[0x100:], macNativeGlyphAddr&^0xfff)
+	le.PutUint64(header[0x108:], 0x1000)
+	le.PutUint64(header[0x110:], 0x1000)
+	le.PutUint32(header[0x1000+(macNativeGlyphAddr&0xfff):], 0x5280001A)
+	write("System/Library/dyld/dyld_shared_cache_arm64e", header)
+	const index = "private/var/folders/ab/user/C/com.apple.iconservices/store.index"
+	write(index, []byte("stale"))
+	return root, filepath.Join(root, index), filepath.Join(root, filepath.Dir(index))
+}
+
+// A retry state that cannot be written must not defer the removal to a later
+// boot: that boot would take an index IconServices rebuilt after the patch for
+// a stale one and delete it.
+func TestMacIconIndexRemovedWhenRetryStateCannotBeWritten(t *testing.T) {
+	root, index, _ := macIconRetryFixture(t)
+	// The state file is replaced by an atomic rename, which cannot replace a
+	// directory, so this makes the write fail while the stamp's directory stays
+	// writable.
+	if err := os.MkdirAll(filepath.Join(root, macIconIndexRetryFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshMacCachePatches(root); err != nil {
+		t.Fatalf("a retry state that cannot be written must not fail the upgrade: %v", err)
+	}
+	if _, err := os.Stat(index); !os.IsNotExist(err) {
+		t.Fatalf("expected the index to be removed, got %v", err)
+	}
+	stamp, err := os.ReadFile(filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stamp) != macCachePatchVersion {
+		t.Fatalf("expected the upgrade stamp to advance to %q, got %q", macCachePatchVersion, stamp)
+	}
+}
+
+func TestMacIconIndexRetriesOnlyUnchangedIndexes(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes")
+	}
+	old := activePatches
+	defer func() { activePatches = old }()
+
+	t.Run("retry failed removal", func(t *testing.T) {
+		root, index, indexDir := macIconRetryFixture(t)
+		if err := os.Chmod(indexDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(indexDir, 0o755) })
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(index); err != nil {
+			t.Fatalf("expected failed removal to leave index for retry: %v", err)
+		}
+		if err := os.Chmod(indexDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(index); !os.IsNotExist(err) {
+			t.Fatalf("stale icon index survived retry: %v", err)
+		}
+	})
+
+	t.Run("keep regenerated index", func(t *testing.T) {
+		root, index, indexDir := macIconRetryFixture(t)
+		if err := os.Chmod(indexDir, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(indexDir, 0o755) })
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(indexDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(index, index+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(index, []byte("fresh"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := refreshMacCachePatches(root); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(index); err != nil || string(b) != "fresh" {
+			t.Fatalf("regenerated icon index was removed or changed: %q, %v", b, err)
+		}
+	})
 }
 
 func TestMacIconIndexUpgrade(t *testing.T) {
@@ -709,6 +832,115 @@ func TestMacIconIndexUpgrade(t *testing.T) {
 		if got, err := os.ReadFile(filepath.Join(root, rel)); err != nil || string(got) != "kept" {
 			t.Errorf("lost %s after second boot: %q, %v", rel, got, err)
 		}
+	}
+}
+
+// A mac-5 root gets the vibrant text's opacity patch, and nothing else is done to it
+// again: neither the data repairs nor the removal of the icon indexes, but for one that
+// failed before and whose index is still the old one.
+func TestMacVibrantTextUpgrade(t *testing.T) {
+	old := activePatches
+	defer func() { activePatches = old }()
+	const addr, at = 0x18DEB6E6C, 0x1000 + 0x18DEB6E6C&0xfff
+	const nop = 0xD503201F // stands in for the firmware's two instructions
+	i := slices.IndexFunc(macCodePatches, func(p codePatch) bool { return p.addr == addr })
+	if i < 0 {
+		t.Fatal("no patch of the vibrant text")
+	}
+	sum := macCodePatches[i].sum
+	defer func() { macCodePatches[i].sum = sum }()
+	digest := sha256.Sum256(le.AppendUint32(le.AppendUint32(nil, nop), nop))
+	macCodePatches[i].sum = hex.EncodeToString(digest[:])
+
+	for _, c := range []struct {
+		name                 string
+		pending, regenerated bool
+		want                 string // what the index holds afterwards; "" for none
+	}{
+		{name: "no pending removal", want: "stale"},
+		{name: "pending removal", pending: true},
+		{name: "pending removal of a regenerated index", pending: true, regenerated: true, want: "fresh"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, index, _ := macIconRetryFixture(t)
+			stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
+			if err := os.WriteFile(stamp, []byte("mac-5\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cache := filepath.Join(root, "System/Library/dyld/dyld_shared_cache_arm64e")
+			b, err := os.ReadFile(cache)
+			if err != nil {
+				t.Fatal(err)
+			}
+			le.PutUint64(b[0x100:], addr&^0xfff)
+			le.PutUint32(b[at:], nop)
+			le.PutUint32(b[at+4:], nop)
+			if err := os.WriteFile(cache, b, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			// Another user's index, which no removal is pending for.
+			other := filepath.Join(root, "private/var/folders/cd/other/C/com.apple.iconservices/store.index")
+			if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(other, []byte("kept"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.pending {
+				rel, err := filepath.Rel(root, index)
+				if err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Lstat(index)
+				if err != nil {
+					t.Fatal(err)
+				}
+				item, err := iconIndexIdentity(rel, info)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := writeMacIconIndexRetries(root, []macIconIndexIdentity{item}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.regenerated {
+				if err := os.Rename(index, index+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(index, []byte("fresh"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := refreshMacCachePatches(root); err != nil {
+				t.Fatal(err)
+			}
+			if b, err = os.ReadFile(cache); err != nil {
+				t.Fatal(err)
+			}
+			if a, c := le.Uint32(b[at:]), le.Uint32(b[at+4:]); a != 0xF9416E68 || c != 0xFD401101 {
+				t.Fatalf("patched words = %#08x %#08x", a, c)
+			}
+			if got, err := os.ReadFile(stamp); err != nil || string(got) != macCachePatchVersion {
+				t.Fatalf("stamp = %q (%v), want %q", got, err, macCachePatchVersion)
+			}
+			got, err := os.ReadFile(index)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if string(got) != c.want {
+				t.Errorf("the icon index holds %q, want %q", got, c.want)
+			}
+			if got, err := os.ReadFile(other); err != nil || string(got) != "kept" {
+				t.Errorf("another user's icon index = %q (%v)", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(root, macIconIndexRetryFile)); !os.IsNotExist(err) {
+				t.Errorf("a removal is still pending: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "Users")); !os.IsNotExist(err) {
+				t.Errorf("the data repairs ran again: %v", err)
+			}
+		})
 	}
 }
 
@@ -785,7 +1017,7 @@ func TestMacCodePatchesAppliedAndNotRestored(t *testing.T) {
 	}
 }
 
-func TestPhoneAndPadDisplayPatches(t *testing.T) {
+func TestPhoneAndPadCachePatches(t *testing.T) {
 	old := activePatches
 	defer func() { activePatches = old }()
 	dir := t.TempDir()
@@ -804,12 +1036,120 @@ func TestPhoneAndPadDisplayPatches(t *testing.T) {
 		if found := slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == 0x1A88B49DC }); found != (uuid != unknown) {
 			t.Errorf("cache %s selected snapshot gamut patch: %t", uuid, found)
 		}
-		for _, addr := range []uint64{0x18BFF7CAC, 0x18C07A738, 0x227045778, 0x2270457B8, 0x1C5B15168, layeredIconPC} {
+		for _, addr := range []uint64{0x18BFF7CAC, 0x18C07A738, 0x227045778, 0x2270457B8, 0x1C5B15168, layeredIconPC, fullScreenPC, 0x222CE8D14, 0x222CE8D5C, 0x222CE8D74, 0x1A5F10D10} {
 			found := slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == addr })
 			if found != (uuid == phoneCacheUUID) {
 				t.Errorf("cache %s selected patch %#x: %t", uuid, addr, found)
 			}
 		}
+	}
+}
+
+// Which apps fill the screen: the patch's own instructions, run with SpringBoard's answers to
+// the three messages they send. Every caller-saved register is lost in a call.
+func TestFullScreenApps(t *testing.T) {
+	const (
+		app, info  = 0x1000, 0x2000
+		ownChoice  = 0x226A192E8
+		screenSize = 0x226A192B8 // mov x19, #-1
+		garbage    = 0xDEAD0000DEAD
+	)
+	words := fullScreenApps()
+	if end := fullScreenPC + 4*uint64(len(words)); end != screenSize {
+		t.Fatalf("the patch ends at %#x, not at %#x", end, uint64(screenSize))
+	}
+	fills := func(t *testing.T, storyboard bool, screenType, appTypes uint64) bool {
+		var x [32]uint64
+		for i := range x {
+			x[i] = garbage
+		}
+		x[0], x[19] = app, app
+		pc := uint64(fullScreenPC)
+		for pc >= fullScreenPC && pc < screenSize {
+			w := words[(pc-fullScreenPC)/4]
+			next := pc + 4
+			switch {
+			case w == 0xF9405800: // ldr x0, [x0, #0xb0]
+				if x[0] != app {
+					t.Fatalf("%#x: loads from %#x", pc, x[0])
+				}
+				x[0] = info
+			case w&0xFFE0FFE0 == 0xAA0003E0: // mov xD, xM
+				x[w&31] = x[w>>16&31]
+			case w&0xFFE00000 == 0x52800000: // mov wD, #imm16
+				x[w&31] = uint64(w >> 5 & 0xFFFF)
+			case w&0x7E000000 == 0x34000000: // cbz and cbnz, w or x
+				v := x[w&31]
+				if w>>31 == 0 {
+					v = uint64(uint32(v))
+				}
+				if (v != 0) == (w>>24&1 == 1) {
+					next = pc + uint64(int64(int32(w<<8)>>13)*4)
+				}
+			case w>>26 == 0x25: // bl
+				receiver, arg := x[0], x[2]
+				for i := range 19 {
+					x[i] = garbage
+				}
+				is := func(v bool) uint64 {
+					if v {
+						return 1
+					}
+					return 0
+				}
+				switch to := pc + uint64(int64(int32(w<<6)>>6)*4); {
+				case to == 0x2281192D0 && receiver == info:
+					x[0] = is(storyboard)
+				case to == 0x2280C7630 && receiver == app:
+					x[0] = screenType
+				case to == 0x2280C7640 && receiver == app:
+					x[0] = is(appTypes&arg != 0)
+				default:
+					t.Fatalf("%#x: calls %#x of %#x", pc, to, receiver)
+				}
+			default:
+				t.Fatalf("%#x: instruction %#08x", pc, w)
+			}
+			pc = next
+		}
+		if pc != ownChoice && pc != screenSize {
+			t.Fatalf("left for %#x", pc)
+		}
+		if x[19] != app {
+			t.Fatalf("x19 is %#x", x[19])
+		}
+		return pc == screenSize
+	}
+
+	// The types SpringBoard gives an app, and its type for a screen (0: a size it does not know).
+	const (
+		oldIPhone = 0x1D      // an SDK before iOS 11's
+		iPhone    = 0x5D      // iOS 11's
+		newIPhone = 0x7FFD    // a recent one
+		iPad      = 1<<32 | 2 // an iPad's alone
+	)
+	for _, c := range []struct {
+		name       string
+		storyboard bool
+		screen     uint64
+		types      uint64
+		want       bool
+	}{
+		{"recent app, unknown screen", true, 0, newIPhone, true},
+		{"iOS 11 app, unknown screen", true, 0, iPhone, true},
+		{"iPhone and iPad app, unknown screen", true, 0, newIPhone | iPad, true},
+		{"iOS 10 app, unknown screen", true, 0, oldIPhone, false},
+		{"iPad app, unknown screen", true, 0, iPad, false},
+		{"no launch storyboard, unknown screen", false, 0, newIPhone, false},
+		{"recent app, an iPhone's screen", true, 0x20, newIPhone, false},
+		{"iOS 11 app, an iPhone's screen", true, 0x20, iPhone, false},
+		{"recent app, an iPad's screen", true, 1 << 32, newIPhone, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := fills(t, c.storyboard, c.screen, c.types); got != c.want {
+				t.Errorf("fills the screen: %t, want %t", got, c.want)
+			}
+		})
 	}
 }
 
@@ -1189,5 +1529,221 @@ func TestRefreshSoftPacgaMacOS(t *testing.T) {
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/soft-pacga.version")
 	if sb, err := os.ReadFile(stamp); err != nil || string(sb) != softPacgaVersion {
 		t.Fatalf("stamp %q, %v", sb, err)
+	}
+}
+
+func TestCloneCachePreservesSource(t *testing.T) {
+	src := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(src, alias); err != nil {
+		t.Fatal(err)
+	}
+	const name = "dyld_shared_cache_arm64e"
+	for _, dir := range []string{src, alias} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := cloneCache(src, dir); err == nil {
+			t.Errorf("accepted source directory as destination: %s", dir)
+		}
+		if b, err := os.ReadFile(filepath.Join(src, name)); err != nil || string(b) != "original" {
+			t.Errorf("source after clone to %s: %q, %v", dir, b, err)
+		}
+	}
+	dst := t.TempDir()
+	if err := cloneCache(src, dst); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dst, name)); err != nil || string(b) != "original" {
+		t.Fatalf("copied cache: %q, %v", b, err)
+	}
+}
+
+func TestMacHFPDelay(t *testing.T) {
+	// Synthetic dispatch_time call, error logger and retry edge.
+	const base = 0x10000
+	text := make([]byte, 512)
+	put := func(i int, w uint32) { le.PutUint32(text[i:], w) }
+	put(0, 0xd2800000) // mov x0, #0
+	put(4, 0x52800001|(1_000_000_000&65535)<<5)
+	put(8, 0x72a00001|(1_000_000_000>>16)<<5)
+	put(12, 0x94000000)
+	put(64, branch(64, 128)|0x80000000)
+	put(68, branch(68, 0))
+	page, add := adrpAdd(base+148, 3, base+256)
+	put(148, page)
+	put(152, add)
+	copy(text[256:], "Error getting controller info to determine HFP support")
+	p, ok := macHFPDelay(text, base)
+	if !ok || p.addr != base+4 {
+		t.Fatal("missing retry delay")
+	}
+	delay := uint64(p.words[0]>>5&65535)<<16 | uint64(p.words[1]>>5&65535)<<32
+	if delay != 60_000_000_000&^65535 {
+		t.Fatalf("delay %d ns", delay)
+	}
+	// Exercise selection and patching through the main cache's image table.
+	oldPatches, oldAudio := activePatches, macBluetoothAudio
+	defer func() { activePatches, macBluetoothAudio = oldPatches, oldAudio }()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	cache := make([]byte, 4096+len(text))
+	copy(cache, "dyld_v1  arm64e")
+	id, err := hex.DecodeString(macCacheUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(cache[0x58:], id)
+	le.PutUint32(cache[0x10:], 0x200)
+	le.PutUint32(cache[0x14:], 1)
+	le.PutUint64(cache[0x200:], base)
+	le.PutUint64(cache[0x208:], uint64(len(text)))
+	le.PutUint64(cache[0x210:], 4096)
+	le.PutUint32(cache[0x21c:], 5)
+	le.PutUint32(cache[0x1c0:], 0x300)
+	le.PutUint32(cache[0x1c4:], 1)
+	le.PutUint64(cache[0x300:], base)
+	le.PutUint32(cache[0x318:], 0x400)
+	copy(cache[0x400:], "/System/Library/PrivateFrameworks/BluetoothAudio.framework/Versions/A/BluetoothAudio")
+	copy(cache[4096:], text)
+	if err := os.WriteFile(path, cache, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 2; pass++ {
+		if err := patchCache(dir); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		le.PutUint32(cache[4100:], p.words[0])
+		le.PutUint32(cache[4104:], p.words[1])
+		if !bytes.Equal(got, cache) {
+			t.Fatalf("unexpected cache contents after pass %d", pass)
+		}
+	}
+	put(4, p.words[0])
+	put(8, p.words[1])
+	if q, ok := macHFPDelay(text, base); !ok || !slices.Equal(q.words, p.words) {
+		t.Fatal("not idempotent")
+	}
+	for _, i := range []int{0, 4, 8, 68, 152, 256} {
+		text[i] ^= 1
+		if _, ok := macHFPDelay(text, base); ok {
+			t.Fatalf("matched modified offset %d", i)
+		}
+		text[i] ^= 1
+	}
+}
+
+// The stamps are flushed as they are written, so what they stand for has to be flushed first: a
+// phone that restarts right after must not keep the stamp and lose the changed instructions.
+func TestCacheFlushedBeforeStamp(t *testing.T) {
+	const patched = 0x1846BA540 // CAMetalContextCreate's: the words of the firmware are not checked
+	const text, foff, size = patched &^ 0xFFFF, 0x4000, 0x20000
+	const pacgaInsn, udfInsn = 0x9AC23020, 0x8820
+	flush := syncCache
+	defer func() { syncCache = flush }()
+	differ := func() []coreCode { return []coreCode{{0, 1 << 32, false}, {1, 2 << 32, false}} }
+	for _, c := range []struct {
+		name, product, dir, stamp, version string
+		refresh                            func(string) error
+		done                               func(b []byte) bool
+	}{
+		{"code patches", "iPhone OS", "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+			"cache-patches.version", phoneCachePatchVersion, refreshCachePatches,
+			func(b []byte) bool { return le.Uint32(b[foff+patched-text:]) == 0xD2800000 }},
+		{"macOS code patches", "macOS", "System/Library/dyld",
+			"cache-patches.version", macCachePatchVersion, refreshMacCachePatches,
+			func(b []byte) bool { return le.Uint32(b[foff+patched-text:]) == 0xD2800000 }},
+		{"PACGA", "iPhone OS", "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+			"soft-pacga.version", softPacgaVersion, func(root string) error { return refreshSoftPacga(root, differ) },
+			func(b []byte) bool { return le.Uint32(b[0x1000+foff:]) == udfInsn }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, c.dir)
+			state := filepath.Join(root, "System/Library/Caches/idroid")
+			for _, d := range []string{dir, state, filepath.Join(root, "System/Library/CoreServices")} {
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writePlist(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"),
+				map[string]any{"ProductName": c.product}); err != nil {
+				t.Fatal(err)
+			}
+			b := make([]byte, foff+size)
+			base := uint64(text)
+			if c.name == "PACGA" {
+				var m mapping
+				b, m = pauthImage(pacgaImages[0])
+				base = m.addr
+				le.PutUint32(b[m.foff+0x1000:], pacgaInsn)
+				if m.foff != foff {
+					t.Fatalf("the image is at %#x", m.foff)
+				}
+				le.PutUint32(b[0x1C0:], 0x300)
+				le.PutUint32(b[0x1C4:], 1)
+				le.PutUint64(b[0x300:], m.addr)
+				le.PutUint32(b[0x318:], 0x400)
+				copy(b[0x400:], pacgaImages[0]+"\x00")
+			}
+			copy(b, "dyld_v1  arm64e")
+			le.PutUint32(b[0x10:], 0x200)
+			le.PutUint32(b[0x14:], 1)
+			le.PutUint64(b[0x200:], base)
+			le.PutUint64(b[0x208:], uint64(len(b)-foff))
+			le.PutUint64(b[0x210:], foff)
+			le.PutUint32(b[0x218:], 5)
+			le.PutUint32(b[0x21C:], 5)
+			main := filepath.Join(dir, "dyld_shared_cache_arm64e")
+			if err := os.WriteFile(main, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			stamp := filepath.Join(state, c.stamp)
+			// mac-6: code patches alone are behind, not the data repairs.
+			if err := os.WriteFile(stamp, []byte("mac-6\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			flushes := 0
+			syncCache = func(d string) error {
+				flushes++
+				b, err := os.ReadFile(main)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if d != dir || !c.done(b) {
+					t.Errorf("flushed %s before it was changed", d)
+				}
+				if s, _ := os.ReadFile(stamp); string(s) == c.version {
+					t.Error("stamped before the flush")
+				}
+				if flushes > 1 {
+					return flush(d)
+				}
+				// The first cannot read the directory.
+				if err := os.Rename(d, d+".away"); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Rename(d+".away", d)
+				return flush(d)
+			}
+			if err := c.refresh(root); err == nil {
+				t.Error("a cache that could not be flushed is not reported")
+			}
+			if s, _ := os.ReadFile(stamp); string(s) == c.version {
+				t.Error("stamped though the flush failed")
+			}
+			for range 2 { // the second finds the stamp
+				if err := c.refresh(root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if s, _ := os.ReadFile(stamp); string(s) != c.version || flushes != 2 {
+				t.Errorf("stamp %q after %d flushes", s, flushes)
+			}
+		})
 	}
 }

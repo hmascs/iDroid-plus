@@ -8,7 +8,7 @@
 # `. gpu/env.sh`:
 #   cargo test --no-run --target aarch64-linux-android -p reims-vgpu-vulkan \
 #     -p reims-vgpu-graphics -p reims-vgpu -p reims-vgpu-c -p reims-vgpu-window \
-#     --features reims-vgpu-vulkan/testkit,reims-vgpu/testkit,reims-vgpu/vulkan,reims-vgpu-c/vulkan \
+#     --features reims-vgpu-vulkan/testkit,reims-vgpu/testkit \
 #     --message-format=json-render-diagnostics > build.json
 set -eu
 SERIAL=$1; JSON=$2; OUT=$3; JOBS=${4:-4}; ONLY=${5:-}
@@ -19,8 +19,10 @@ A="adb -s $SERIAL"
 mkdir -p "$OUT"
 $A shell "mkdir -p $D/bin $D/src $D/run"
 $A push "$HERE/lib-tests-device.sh" "$D/run-list.sh" > /dev/null
-# The sources the tests read at run time (CARGO_MANIFEST_DIR): the crates and the tests' shaders.
-tar -C "$RVG" -cf - crates tests | $A shell "tar -C $D/src -xf -"
+# The queue-ownership check scans both Rust source trees from the workspace root.
+# Window tests also read the list of tests in the macOS walk script.
+COPYFILE_DISABLE=1 tar -C "$RVG" -cf - Cargo.toml crates tests xtask scripts/internal/walk_window_macos.sh \
+    | $A shell "tar -C $D/src -xf -"
 python3 -I - "$JSON" > "$OUT/binaries.txt" <<'PY'
 import json, sys
 for line in open(sys.argv[1]):

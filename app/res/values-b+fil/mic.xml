@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="mic_input">Mikropono</string>
+    <string name="mic_denied">Payagan ang access sa mikropono para sa iDroid sa mga setting ng Android, pagkatapos ay bumalik dito at i-on ang mikropono.</string>
+</resources>

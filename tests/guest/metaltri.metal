@@ -141,6 +141,12 @@ vertex Vertex tiles_vertex(uint id [[vertex_id]], constant uint2& tiles [[buffer
   return out;
 }
 
+// metalxr reads through a second XR10 view while its storage writer is live.
+kernel void xr_alpha(texture2d<float, access::read> image [[texture(0)]],
+                     device uchar* alpha [[buffer(0)]], uint2 pos [[thread_position_in_grid]]) {
+  alpha[pos.y * image.get_width() + pos.x] = uchar(image.read(pos).a * 255.0f);
+}
+
 kernel void triple_plus_one(const device uint* in [[buffer(0)]], device uint* out [[buffer(1)]],
                             uint id [[thread_position_in_grid]]) {
   out[id] = in[id] * 3 + 1;
@@ -167,4 +173,43 @@ fragment float4 route_seed(RouteVertex in [[stage_in]], uint sample [[sample_id]
 
 fragment float4 route_fetch(float4 prior [[color(0)]]) {
   return float4(prior.g, prior.r, prior.b, 1);
+}
+
+struct PhotoPlanes {
+  texture2d<float> source [[id(0)]];
+  texture2d<float, access::write> dest [[id(1)]];
+};
+
+kernel void photo_planes(constant PhotoPlanes& planes [[buffer(0)]], device float4* result [[buffer(1)]],
+                         uint x [[thread_position_in_grid]]) {
+  constexpr sampler linear(coord::normalized, address::clamp_to_edge, filter::linear);
+  float4 value = planes.source.read(uint2(x, 0));
+  result[x * 2] = value;
+  result[x * 2 + 1] = planes.source.sample(linear, float2(0.5));
+  planes.dest.write(value, uint2(1 - x, 0));
+}
+
+// metalmoon: exercise the whole signed 13-bit fraction grid and all packed codes.
+
+kernel void xr_store(texture2d<float, access::write> dst [[texture(0)]],
+                     uint2 p [[thread_position_in_grid]]) {
+  float f = float(int(p.y * 256 + p.x) - 32768) / 8192.0f;
+  dst.write(float4(f, f, f, 1), p);
+}
+
+kernel void xr_sample(texture2d<float> src [[texture(0)]], device float4 *o [[buffer(0)]],
+                      uint2 p [[thread_position_in_grid]]) {
+  constexpr sampler n(coord::normalized, address::clamp_to_edge, filter::nearest);
+  float2 xy = (float2(p) + 0.5f) / 256.f;
+  float4 r = src.read(p);
+  float4 t = src.sample(n, xy);
+  o[p.y * 256 + p.x] = float4(r.r, t.r, r.a, t.a);
+}
+
+// metalpvrtc: the centre of each block in the top-left 2 × 2, with no filtering.
+kernel void pvrtc_centres(texture2d<float> t [[texture(0)]], device uchar4* out [[buffer(0)]],
+                          uint i [[thread_position_in_grid]]) {
+    constexpr sampler s(coord::pixel, filter::nearest);
+    float2 p = float2(i % 2, i / 2) * 4.0f + 2.5f;
+    out[i] = uchar4(round(t.sample(s, p) * 255.0f));
 }

@@ -47,7 +47,7 @@ PREAMBLE = r'''
 #include <utility>
 #include <vector>
 #include "reims_graphics_wire.h"
-#include "RgfxSharedEventPorts.hpp"
+#include "RgfxSharedEventNames.hpp"
 #include "gpu/host/display_events.hpp"
 #include "kernel/gpu_link.h"
 using idroid::DisplayEvents;
@@ -121,7 +121,11 @@ class Host {
   uint32_t import_status = RGFX_STATUS_OK;
   uint64_t import_value = 0;
   std::function<void()> import_hook;
-  struct Output { bool showing(bool) { return true; } } output, *display_out_ = &output;
+  struct Output {
+    bool showing(bool) { return true; }
+    void begin_unname(uint64_t) {}
+    void end_unname(uint64_t) {}
+  } output, *display_out_ = &output;
   struct Hint { template<class F> void before_wait(F f) { (void)f(); } } frame_hint_;
   bool display_start() { return start_ok; }
   void post(Bytes, uint32_t expected = 0, std::vector<uint8_t>* reply = nullptr) {

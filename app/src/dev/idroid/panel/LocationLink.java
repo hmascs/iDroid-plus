@@ -9,9 +9,11 @@ import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
+import android.location.LocationRequest;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 
 import java.nio.ByteBuffer;
@@ -32,12 +34,65 @@ final class LocationLink {
     static final int MAGIC = 0x434c4449;          // 'IDLC'
     static final int REQUEST = 41;                // Activity.requestPermissions' code
     private static final long INTERVAL_MS = 1000;
+    private static final long HIGH_ACCURACY_HOLD_NS = 3_000_000_000L;
+    private static final float HIGH_ACCURACY_MAX_M = 25f;
+    private static final float COARSE_REJECT_MIN_M = 60f;
     private static final String ASKED = "location-asked";  // the "panel" preferences' key
     private static final String WIFI_ASKED = "wifi-location-asked";
 
+    static final int DEMAND_OFF = 0;
+    static final int DEMAND_BALANCED = 1;
+    static final int DEMAND_HIGH = 2;
+
+    private static Context activeApp;
     private static LocationListener listener;
+    private static boolean foreground;
+    private static int demandLevel;
+    private static PanelLink demandOwner;
+    private static boolean carPlayNavActive;
+    private static boolean highAccuracyActive;
+    private static long lastPreciseFixNs;
 
     private LocationLink() {}
+
+    /**
+     * Clamps future-dated fix timestamps against the current monotonic boot clock, matching
+     * kernel/sensors.cpp so a bogus future timestamp cannot freeze the filter window.
+     */
+    static long clampFixTimeNs(long fixTimeNs, long nowNs) {
+        return (nowNs > 0 && fixTimeNs > nowNs) ? nowNs : fixTimeNs;
+    }
+
+    static boolean isValidAccuracy(boolean hasAccuracy, float accuracyM) {
+        return hasAccuracy && Float.isFinite(accuracyM) && accuracyM > 0f;
+    }
+
+    static float filterAltitude(boolean hasAltitude, double altitudeM) {
+        if (!hasAltitude || !Double.isFinite(altitudeM)) return Float.NaN;
+        float f = (float) altitudeM;
+        return Float.isFinite(f) ? f : Float.NaN;
+    }
+
+    static float filterVerticalAccuracy(boolean hasVerticalAccuracy, float verticalAccuracyM) {
+        return (hasVerticalAccuracy && Float.isFinite(verticalAccuracyM) && verticalAccuracyM >= 0f)
+                ? verticalAccuracyM : -1f;
+    }
+
+    /**
+     * Rejects out-of-order older fixes (e.g. delayed Fused callbacks arriving behind a newer GNSS
+     * fix) and suppresses coarse cell/Wi-Fi jumps (> 60 m) for 3 s after a fresh high-precision
+     * fix (<= 25 m). Falls back immediately when GNSS goes dark in tunnels or underground garages.
+     */
+    static boolean shouldAcceptFix(boolean hasAccuracy, float accuracyM, long fixTimeNs, long lastHighAccNs) {
+        if (lastHighAccNs <= 0 || fixTimeNs <= 0) return true;
+        if (fixTimeNs < lastHighAccNs) return false;
+        if (fixTimeNs - lastHighAccNs > HIGH_ACCURACY_HOLD_NS) return true;
+        return isValidAccuracy(hasAccuracy, accuracyM) && accuracyM <= COARSE_REJECT_MIN_M;
+    }
+
+    private static boolean carPlayNavigationActive(Context c) {
+        return Device.current(c) == Device.PHONE && CarPlay.route() != null;
+    }
 
     /**
      * Asks for the permission once, at the first start where it is not granted: a no is
@@ -73,16 +128,82 @@ final class LocationLink {
                 || c.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED;
     }
 
-    /** Fixes from now on, where the permission is granted. */
+    /** Fixes from now on, where the permission is granted and the guest asks for location. */
     static synchronized void start(Context c) {
+        activeApp = c.getApplicationContext();
+        foreground = true;
+        reconcileLocked(true, null);
+    }
+
+    /**
+     * Binds location demand ownership to the newly connected PanelLink so neither late positive
+     * messages nor cleanup from a retired reader can interfere with the replacement connection.
+     */
+    static synchronized void attach(Context c, PanelLink owner) {
+        // An old reader can finish connecting after its replacement. Check the volatile
+        // stop flag here, under the same lock as the handover.
+        if (owner.stopped() || demandOwner == owner) return;
+        if (c != null && activeApp == null) activeApp = c.getApplicationContext();
+        demandOwner = owner;
+        if (demandLevel != DEMAND_OFF) {
+            demandLevel = DEMAND_OFF;
+            reconcileLocked(true, null);
+        }
+    }
+
+    /**
+     * Called when the guest reports its location demand tier (0 off, 1 balanced, 2 high).
+     * Only the current owner may update demand. Its final cleanup can still turn it off.
+     */
+    static synchronized void setDemand(Context c, PanelLink owner, int level) {
+        if (owner != demandOwner || (level > DEMAND_OFF && owner.stopped())) return;
+        if (c != null && activeApp == null) activeApp = c.getApplicationContext();
+        int clamped = level <= 0 ? DEMAND_OFF : (level >= DEMAND_HIGH ? DEMAND_HIGH : DEMAND_BALANCED);
+        if (demandLevel == clamped) return;
+        demandLevel = clamped;
+        reconcileLocked(true, null);
+    }
+
+    private static void reconcileLocked(boolean resetFilter, Location fix) {
+        if (activeApp == null) return;
+        boolean carPlayNav = carPlayNavigationActive(activeApp);
+        boolean want = foreground && (demandLevel != DEMAND_OFF || carPlayNav) && granted(activeApp);
+        if (!want) {
+            removeUpdatesLocked(activeApp, true);
+            return;
+        }
+        // A fix from the current listener can be the first sign of a route change.
+        // Accept it while demand and permission still hold, before replacing providers.
+        if (fix != null) sendLocked(activeApp, fix);
+        boolean wantHigh = carPlayNav || demandLevel >= DEMAND_HIGH;
+        if (listener == null) {
+            startInternal(activeApp, carPlayNav, wantHigh, resetFilter);
+        } else if (carPlayNav != carPlayNavActive || wantHigh != highAccuracyActive) {
+            removeUpdatesLocked(activeApp, false);
+            startInternal(activeApp, carPlayNav, wantHigh, false);
+        }
+    }
+
+    private static void removeUpdatesLocked(Context app, boolean resetFilter) {
+        if (listener == null) return;
+        LocationManager lm = app.getSystemService(LocationManager.class);
+        if (lm != null) lm.removeUpdates(listener);
+        listener = null;
+        carPlayNavActive = false;
+        highAccuracyActive = false;
+        if (resetFilter) lastPreciseFixNs = 0;
+    }
+
+    private static void startInternal(Context c, boolean carPlayNav, boolean highAccuracy, boolean resetFilter) {
         if (listener != null || !granted(c)) return;
         Context app = c.getApplicationContext();
         LocationManager lm = app.getSystemService(LocationManager.class);
         if (lm == null) return;
+        if (resetFilter) lastPreciseFixNs = 0;
         LocationListener l = new LocationListener() {
             @Override
             public void onLocationChanged(Location loc) {
-                send(app, loc);
+                onFix(this, loc);
             }
 
             // (Abstract before Android 11: these three have no default there.)
@@ -95,46 +216,114 @@ final class LocationLink {
             @Override
             public void onProviderDisabled(String provider) {}
         };
+        boolean fine = c.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        boolean hasFused = Build.VERSION.SDK_INT >= 31 && lm.hasProvider(LocationManager.FUSED_PROVIDER);
+        java.util.List<String> available = lm.getAllProviders();
         boolean any = false;
-        try {
-            // The fused provider (Android 12) is GPS and the networks together; else each.
-            String[] providers = Build.VERSION.SDK_INT >= 31 && lm.hasProvider(LocationManager.FUSED_PROVIDER)
-                    ? new String[] {LocationManager.FUSED_PROVIDER}
-                    : new String[] {LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER};
-            Location best = null;
+        Location best = null;
+        // During active CarPlay display streaming, pair direct GNSS (GPS_PROVIDER) for 1 Hz
+        // speed/course updates with FUSED_PROVIDER fallback for tunnels and garages. If fine
+        // permission is held and FUSED_PROVIDER fails or is missing during CarPlay, fall back
+        // to NETWORK_PROVIDER even when GPS registration succeeded. Otherwise try fused first
+        // when available (Android 12+), falling back to direct providers if registration fails.
+        // Isolate per-provider errors so coarse-only users or a failing provider never drop
+        // other working providers or an earlier last-known fix.
+        boolean fusedOk = false;
+        String[][] passes = carPlayNav
+                ? new String[][] {
+                    hasFused
+                            ? (fine
+                                    ? new String[] {LocationManager.GPS_PROVIDER, LocationManager.FUSED_PROVIDER}
+                                    : new String[] {LocationManager.FUSED_PROVIDER})
+                            : LocationProviders.direct(fine, Build.VERSION.SDK_INT),
+                    hasFused
+                            ? (fine
+                                    ? new String[] {LocationManager.NETWORK_PROVIDER}
+                                    : LocationProviders.direct(false, Build.VERSION.SDK_INT))
+                            : new String[0],
+                }
+                : new String[][] {
+                    LocationProviders.primary(hasFused, fine, Build.VERSION.SDK_INT),
+                    LocationProviders.fallback(hasFused, fine, Build.VERSION.SDK_INT),
+                };
+        for (int pass = 0; pass < passes.length; pass++) {
+            String[] providers = passes[pass];
+            boolean runCarPlayFallback = pass > 0 && carPlayNav && hasFused && fine && !fusedOk;
+            if ((any && !runCarPlayFallback) || providers.length == 0) continue;
             for (String p : providers) {
-                if (!lm.getAllProviders().contains(p)) continue;
-                lm.requestLocationUpdates(p, INTERVAL_MS, 0f, l, Looper.getMainLooper());
-                any = true;
-                Location known = lm.getLastKnownLocation(p);
-                // The newest by when each was made (the clock the record carries, not the
-                // wall clock, which may have been set since).
-                if (known != null && (best == null || known.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos()))
-                    best = known;
+                if (available == null || !available.contains(p)) continue;
+                try {
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        int quality = (highAccuracy && fine)
+                                ? LocationRequest.QUALITY_HIGH_ACCURACY
+                                : LocationRequest.QUALITY_BALANCED_POWER_ACCURACY;
+                        LocationRequest req = new LocationRequest.Builder(INTERVAL_MS)
+                                .setMinUpdateIntervalMillis(INTERVAL_MS)
+                                .setQuality(quality)
+                                .build();
+                        lm.requestLocationUpdates(p, req, app.getMainExecutor(), l);
+                    } else {
+                        lm.requestLocationUpdates(p, INTERVAL_MS, 0f, l, Looper.getMainLooper());
+                    }
+                    any = true;
+                    if (LocationManager.FUSED_PROVIDER.equals(p)) fusedOk = true;
+                    if (resetFilter) {
+                        Location known = lm.getLastKnownLocation(p);
+                        // The newest by when each was made (the clock the record carries, not the
+                        // wall clock, which may have been set since).
+                        if (known != null && (best == null || known.getElapsedRealtimeNanos() > best.getElapsedRealtimeNanos()))
+                            best = known;
+                    }
+                } catch (SecurityException | IllegalArgumentException e) {
+                    Log.w(TAG, "no location updates from " + p, e);
+                }
             }
-            if (best != null) send(app, best);  // something at once, until the first fresh fix
-        } catch (SecurityException | IllegalArgumentException e) {
-            Log.w(TAG, "no location updates", e);
         }
-        if (any) listener = l;
+        if (best != null) sendLocked(app, best);  // something at once, until the first fresh fix
+        if (any) {
+            activeApp = app;
+            listener = l;
+            carPlayNavActive = carPlayNav;
+            highAccuracyActive = highAccuracy;
+        }
+    }
+
+    /** Reconciles providers immediately when CarPlay publishes or clears its route. */
+    static synchronized void onCarPlayRouteChanged() {
+        reconcileLocked(false, null);
+    }
+
+    private static synchronized void onFix(LocationListener current, Location loc) {
+        if (listener == current) reconcileLocked(false, loc);
     }
 
     static synchronized void stop(Context c) {
-        if (listener == null) return;
-        LocationManager lm = c.getApplicationContext().getSystemService(LocationManager.class);
-        if (lm != null) lm.removeUpdates(listener);
-        listener = null;
+        foreground = false;
+        Context app = activeApp != null ? activeApp : (c != null ? c.getApplicationContext() : null);
+        if (app != null) removeUpdatesLocked(app, true);
     }
 
-    private static void send(Context app, Location loc) {
+    private static void sendLocked(Context app, Location loc) {
         if (loc == null) return;
+        long fixNs = clampFixTimeNs(loc.getElapsedRealtimeNanos(), SystemClock.elapsedRealtimeNanos());
+        boolean rawHasAcc = loc.hasAccuracy();
+        float rawAcc = rawHasAcc ? loc.getAccuracy() : 0f;
+        boolean hasAcc = isValidAccuracy(rawHasAcc, rawAcc);
+        float acc = hasAcc ? rawAcc : 65f;
+        if (!shouldAcceptFix(hasAcc, acc, fixNs, lastPreciseFixNs)) return;
+        if (hasAcc && acc <= HIGH_ACCURACY_MAX_M && fixNs > lastPreciseFixNs) {
+            lastPreciseFixNs = fixNs;
+        }
         ByteBuffer b = ByteBuffer.allocate(48).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(MAGIC);
         b.putDouble(loc.getLatitude());
         b.putDouble(loc.getLongitude());
-        b.putFloat(loc.hasAltitude() ? (float) loc.getAltitude() : Float.NaN);
-        b.putFloat(loc.hasAccuracy() && loc.getAccuracy() > 0 ? loc.getAccuracy() : 65f);
-        b.putFloat(Build.VERSION.SDK_INT >= 26 && loc.hasVerticalAccuracy() ? loc.getVerticalAccuracyMeters() : -1f);
+        boolean hasAlt = loc.hasAltitude();
+        b.putFloat(filterAltitude(hasAlt, hasAlt ? loc.getAltitude() : Double.NaN));
+        b.putFloat(acc);
+        boolean hasVertAcc = Build.VERSION.SDK_INT >= 26 && loc.hasVerticalAccuracy();
+        b.putFloat(filterVerticalAccuracy(hasVertAcc, hasVertAcc ? loc.getVerticalAccuracyMeters() : -1f));
         boolean hasSpeed = loc.hasSpeed();
         float rawSpeed = hasSpeed ? loc.getSpeed() : -1f;
         b.putFloat(MotionAxes.filterSpeed(hasSpeed, rawSpeed));
@@ -142,7 +331,7 @@ final class LocationLink {
                 hasSpeed, rawSpeed));
         // When the fix was made (CLOCK_BOOTTIME, ikernel's clock too): a last known fix, or
         // one replayed to a system booted later, keeps its true age.
-        b.putLong(loc.getElapsedRealtimeNanos());
+        b.putLong(fixNs);
         BatteryLink.post(app, b.array());
     }
 }

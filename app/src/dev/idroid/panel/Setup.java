@@ -2,9 +2,12 @@
 
 package dev.idroid.panel;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.StatFs;
@@ -28,7 +31,8 @@ import java.util.Locale;
  */
 final class Setup {
     private static final String PREFS = "setup";
-    private static final String DONE = "done", PHANTOM_ADB = "phantom-adb";
+    private static final String DONE = "done", PHANTOM_ADB = "phantom-adb",
+            BATTERY_PROMPT_DISMISSED = "battery-prompt-dismissed";
 
     /**
      * Free storage the whole installation needs, measured where the firmware goes: the
@@ -193,6 +197,15 @@ final class Setup {
         return storageNeededWhole(c) - have;
     }
 
+    /** The guide offers Continue after Pause even before the first chunk has recorded any bytes. */
+    static int buttonAfterPause(Context c) {
+        return FirmwareDownload.hasDownload(c) ? R.string.firmware_resume : R.string.firmware_download;
+    }
+
+    static String waitingForWifi(Context c) {
+        return c.getString(R.string.firmware_waiting_wifi, c.getString(buttonAfterPause(c)));
+    }
+
     /** For testing the guide on a device without the room: a file `setup-ignore-space` beside the root. */
     static boolean storageOk(Context c) {
         return storageOk(c, storageNeeded(c));
@@ -215,7 +228,7 @@ final class Setup {
         NONE,
         /** The limit's monitor is off (Developer options, or `settings put`). */
         OFF,
-        /** The user lifted the limit with ADB (device_config, which an app cannot read). */
+        /** Android 12: the user lifted the limit with ADB (device_config, which an app cannot read). */
         ADB,
         ON
     }
@@ -226,7 +239,7 @@ final class Setup {
      * FeatureFlagUtils reads it: the global setting, else the property Developer options'
      * switch ("Disable child process restrictions", Android 14) writes, else on. The limit
      * itself (device_config activity_manager max_phantom_processes, what scripts/demo.sh
-     * raises) cannot be read by an app: the user tells.
+     * raises) cannot be read by an app: on Android 12 the user tells (PhantomGuide.computerOnly).
      */
     static Phantom phantom(Context c) {
         if (Build.VERSION.SDK_INT < 31) return Phantom.NONE;
@@ -239,7 +252,8 @@ final class Setup {
         }
         if (v == null || v.isEmpty()) v = property("persist.sys.fflag.override." + flag);
         if (!flagOn(v)) return Phantom.OFF;
-        return prefs(c).getBoolean(PHANTOM_ADB, false) ? Phantom.ADB : Phantom.ON;
+        return PhantomGuide.computerOnly(Build.VERSION.SDK_INT) && prefs(c).getBoolean(PHANTOM_ADB, false)
+                ? Phantom.ADB : Phantom.ON;
     }
 
     /**
@@ -290,6 +304,39 @@ final class Setup {
         return c.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName());
     }
 
+    /** Opens Android's battery-optimization exemption dialog, falling back to its settings list. */
+    static void requestBatteryUnrestricted(Activity a) {
+        try {
+            a.startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + a.getPackageName())));
+            return;
+        } catch (RuntimeException ignored) { }
+        try {
+            a.startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            return;
+        } catch (RuntimeException ignored) { }
+        try {
+            a.startActivity(new Intent(Settings.ACTION_SETTINGS));
+        } catch (RuntimeException ignored) { }
+    }
+
+    static boolean shouldPromptBatteryOnLaunch(Context c) {
+        SharedPreferences p = prefs(c);
+        boolean unrestricted = batteryUnrestricted(c);
+        boolean dismissed = p.getBoolean(BATTERY_PROMPT_DISMISSED, false);
+        boolean setupByScript = new File(Kernel.home(c), "setup-by-script").exists();
+        BatteryPrompt.LaunchDecision decision = BatteryPrompt.onLaunch(
+                unrestricted, dismissed, setupByScript, WatchActivity.companion);
+        if (decision.clearDismissed) {
+            p.edit().remove(BATTERY_PROMPT_DISMISSED).apply();
+        }
+        return decision.showPrompt;
+    }
+
+    static void dismissBatteryPrompt(Context c) {
+        prefs(c).edit().putBoolean(BATTERY_PROMPT_DISMISSED, true).apply();
+    }
+
     private static String property(String name) {
         try {
             Process p = new ProcessBuilder("/system/bin/getprop", name).redirectErrorStream(true).start();
@@ -313,9 +360,9 @@ final class Setup {
         return String.format(Locale.ROOT, "%.0f KB", n / 1e3);
     }
 
+    /** Words for "about … left": in whole minutes, one at least. */
     static String duration(Context c, long seconds) {
-        if (seconds < 60) return c.getString(R.string.seconds);
-        long minutes = (seconds + 59) / 60;
+        long minutes = Math.max(1, (seconds + 59) / 60);
         if (minutes < 60) return c.getString(R.string.minutes, (int) minutes);
         return c.getString(R.string.hours_minutes, (int) (minutes / 60), (int) (minutes % 60));
     }

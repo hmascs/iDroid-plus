@@ -1,12 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
     <string name="mic_input">Microphone</string>
-    <string name="mic_disabled">Off · The microphone will be hidden the next time iOS starts.</string>
-    <string name="mic_enabled">On · Available from the next iOS startup while iDroid has focus.</string>
     <string name="mic_denied">Allow microphone access for iDroid in Android settings, then return here and turn on the microphone.</string>
-    <string name="mic_revoked">On, permission missing. Tap to turn off.</string>
-    <string name="siri_wake">Listen for “Hey Siri”</string>
-    <string name="siri_wake_mic">Turn on the microphone above, allow recording, then restart iOS.</string>
-    <string name="siri_wake_detail">Listens locally while the iPhone screen is on and iDroid has focus. Enable Press Side Button for Siri in iOS. Wait for Siri to appear before speaking.</string>
-    <string name="siri_wake_error">Voice wake is unavailable. iOS can still use the microphone.</string>
+    <string name="mic_siri_detail">For voice activation, turn on “Hey Siri” in iOS Settings. iOS can use the microphone while the iDroid+ window is in the foreground and has focus.</string>
 </resources>

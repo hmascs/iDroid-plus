@@ -3,7 +3,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -303,7 +305,7 @@ func extract(img *image, from, dest string, opts extractOptions, progress func(f
 			}
 		}()
 	}
-	walkErr := e.dir(walker, top.ID, dest, "", stop)
+	walkErr := e.dirWalk(walker, top.ID, dest, "", stop, map[uint64]bool{}, 0)
 	close(e.jobs)
 	wg.Wait()
 	if walkErr != nil && failure == nil {
@@ -324,11 +326,21 @@ func extract(img *image, from, dest string, opts extractOptions, progress func(f
 }
 
 func (e *extractor) dir(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}) error {
+	return e.dirWalk(r, id, dest, rel, stop, map[uint64]bool{}, 0)
+}
+
+func (e *extractor) dirWalk(r volumeReader, id uint64, dest, rel string, stop <-chan struct{}, walked map[uint64]bool, depth int) error {
 	select {
 	case <-stop:
 		return nil // a worker failed: extract reports its error
 	default:
 	}
+	// APFS has no hard links to directories. One met again is in itself, or in two places,
+	// which a few dozen of them can make into more than any host has room for.
+	if depth > 256 || walked[id] {
+		return fmt.Errorf("%s: APFS directory in a cycle or in two places, or too deep", rel)
+	}
+	walked[id] = true
 	entries, err := r.ReadDirID(id)
 	if err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
@@ -348,18 +360,23 @@ func (e *extractor) dir(r volumeReader, id uint64, dest, rel string, stop <-chan
 			return fmt.Errorf("%s: %w", rel, err)
 		}
 	}
+	seen := map[string]bool{}
 	for _, ent := range entries {
 		childRel := ent.Name
 		if rel != "" {
 			childRel = rel + "/" + ent.Name
 		}
-		if strings.ContainsAny(ent.Name, "/\x00") || ent.Name == "." || ent.Name == ".." {
+		if ent.Name == "" || strings.ContainsAny(ent.Name, "/\x00") || ent.Name == "." || ent.Name == ".." {
 			return fmt.Errorf("unsafe name %q in %s", ent.Name, rel)
 		}
+		if seen[ent.Name] {
+			continue
+		}
+		seen[ent.Name] = true
 		path := filepath.Join(dest, ent.Name)
 		switch ent.Type {
 		case uint16(types.DT_DIR):
-			if err := e.dir(r, ent.ID, path, childRel, stop); err != nil {
+			if err := e.dirWalk(r, ent.ID, path, childRel, stop, walked, depth+1); err != nil {
 				return err
 			}
 		case uint16(types.DT_LNK):
@@ -367,7 +384,7 @@ func (e *extractor) dir(r volumeReader, id uint64, dest, rel string, stop <-chan
 			if err != nil {
 				return fmt.Errorf("%s: %w", childRel, err)
 			}
-			os.Remove(path)
+			unlink(path)
 			if err := os.Symlink(target, path); err != nil {
 				return err
 			}
@@ -398,8 +415,15 @@ func (e *extractor) mkdir(r volumeReader, id uint64, path string, empty bool) er
 	}
 	mode := e.modeOf(f.Mode) | 0o700
 	err = os.Mkdir(path, mode)
-	if err != nil && !os.IsExist(err) {
-		return err
+	if err != nil {
+		if os.IsExist(err) {
+			fi, lerr := os.Lstat(path)
+			if lerr != nil || !fi.IsDir() {
+				return fmt.Errorf("%s: existing entry is not a directory", path)
+			}
+		} else {
+			return err
+		}
 	}
 	if e.meta {
 		if err := markDownload(path, e.quarantine); err != nil {
@@ -444,20 +468,39 @@ func (e *extractor) unpack(r volumeReader, buf []byte, job fileJob) error {
 	return nil
 }
 
-// Android may deny hard links to an app. A copy needs the complete file too.
+// unlink makes way for a link. Unlike os.Remove it leaves an empty folder: the files and the
+// mode it is still to be given would go where the link points.
+func unlink(path string) error {
+	for {
+		err := syscall.Unlink(path)
+		if err == nil {
+			return nil
+		}
+		if err != syscall.EINTR { // as os.Remove does
+			return &os.PathError{Op: "unlink", Path: path, Err: err}
+		}
+	}
+}
+
+// Android may deny hard links to an app. A copy needs the complete file too,
+// along with guest extended attributes (user.*) and modification time.
 func linkOrCopy(from, to string) error {
-	err := os.Link(from, to)
+	return linkOrCopyWith(from, to, os.Link)
+}
+
+func linkOrCopyWith(from, to string, linkFn func(string, string) error) error {
+	err := linkFn(from, to)
 	if err == nil {
 		return nil
 	}
 	// A denied link may not have checked whether the destination exists.
-	if removeErr := os.Remove(to); removeErr != nil && !os.IsNotExist(removeErr) {
+	if removeErr := unlink(to); removeErr != nil && !os.IsNotExist(removeErr) {
 		return removeErr
 	}
-	if os.IsExist(err) && os.Link(from, to) == nil {
+	if os.IsExist(err) && linkFn(from, to) == nil {
 		return nil
 	}
-	return copyFile(from, to)
+	return copyFileMeta(from, to)
 }
 
 func (e *extractor) file(r volumeReader, buf []byte, id uint64, path string) error {
@@ -465,11 +508,14 @@ func (e *extractor) file(r volumeReader, buf []byte, id uint64, path string) err
 	if err != nil {
 		return err
 	}
+	if f.Size < 0 {
+		return errors.New("negative APFS file size")
+	}
 	mode := e.modeOf(f.Mode) | 0o600
 	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	existing := os.IsExist(err)
 	if existing {
-		out, err = os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
+		out, err = os.OpenFile(path, os.O_WRONLY|os.O_TRUNC|syscall.O_NOFOLLOW, 0)
 	}
 	if err != nil {
 		return err
@@ -651,4 +697,140 @@ func copyFile(from, to string) error {
 		return err
 	}
 	return os.Chmod(to, mode)
+}
+
+// copyFileMeta copies a regular file along with its guest extended attributes (user.*)
+// and modification time. Extended attributes are applied via Fsetxattr before Chmod so
+// read-only guest modes (e.g. 0444) do not fail Linux/Android MAY_WRITE checks.
+func copyFileMeta(from, to string) error {
+	return copyFileMetaWith(from, to, copyUserXattrs)
+}
+
+func copyFileMetaWith(from, to string, copyXattrs func(srcFd, dstFd int) error) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	mode := unixMode(info.Mode())
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode|0o600)
+	if err != nil {
+		return err
+	}
+	fail := func(err error) error {
+		out.Close()
+		_ = os.Remove(to)
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		return fail(err)
+	}
+	if err := copyXattrs(int(in.Fd()), int(out.Fd())); err != nil {
+		return fail(err)
+	}
+	if err := out.Chmod(mode); err != nil {
+		return fail(err)
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(to)
+		return err
+	}
+	mt := info.ModTime()
+	_ = os.Chtimes(to, mt, mt)
+	return nil
+}
+
+func readUserXattr(fd int, name string) ([]byte, error) {
+	var err error
+	for range 4 {
+		var n int
+		n, err = unix.Fgetxattr(fd, name, nil)
+		if err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return []byte{}, nil
+		}
+		if n > hfsMaxAttr {
+			return nil, unix.E2BIG
+		}
+		buf := make([]byte, n)
+		n, err = unix.Fgetxattr(fd, name, buf)
+		if err == unix.ERANGE {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		return buf[:n], nil
+	}
+	return nil, err
+}
+
+func copyUserXattrs(srcFd, dstFd int) error {
+	var names []byte
+	var err error
+	for range 4 {
+		var n int
+		n, err = unix.Flistxattr(srcFd, nil)
+		if err == unix.ENOTSUP || err == unix.EOPNOTSUPP {
+			return nil
+		}
+		if err != nil || n == 0 {
+			return err
+		}
+		if n > 1<<20 {
+			return fmt.Errorf("extended attribute list too large (%d bytes)", n)
+		}
+		names = make([]byte, n)
+		n, err = unix.Flistxattr(srcFd, names)
+		if err == unix.ERANGE {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		names = names[:n]
+		break
+	}
+	if err != nil {
+		return err
+	}
+	for _, raw := range bytes.Split(names, []byte{0}) {
+		if len(raw) == 0 {
+			continue
+		}
+		name := string(raw)
+		if !strings.HasPrefix(name, "user.") {
+			continue
+		}
+		val, err := readUserXattr(srcFd, name)
+		if err != nil && name == "user.idroid.owner" {
+			return fmt.Errorf("read %s: %w", name, err)
+		}
+		if err == noXattr || err == unix.ENOTSUP || err == unix.EOPNOTSUPP {
+			continue
+		}
+		if err != nil {
+			if err == unix.E2BIG || err == unix.ENOSPC || err == unix.ERANGE {
+				continue
+			}
+			return fmt.Errorf("read %s: %w", name, err)
+		}
+		if err := unix.Fsetxattr(dstFd, name, val, 0); err != nil {
+			if name == "user.idroid.owner" {
+				return fmt.Errorf("set %s: %w", name, err)
+			}
+			if err == unix.E2BIG || err == unix.ENOSPC || err == unix.ERANGE ||
+				err == unix.ENOTSUP || err == unix.EOPNOTSUPP {
+				continue
+			}
+			return fmt.Errorf("set %s: %w", name, err)
+		}
+	}
+	return nil
 }

@@ -27,6 +27,7 @@ import java.util.Locale;
  */
 final class LocalLogs {
     static final String PREF = "localLogs";
+    static final int REQUEST = 397;
     static final String DIRECTORY = "iDroidLogs";
     private static final long MAX_LOGCAT = 8L << 20;
     private static final long SNAPSHOT_MS = 30_000;
@@ -67,7 +68,7 @@ final class LocalLogs {
                 }
             }
         } else {
-            a.requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 397);
+            a.requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST);
         }
     }
 

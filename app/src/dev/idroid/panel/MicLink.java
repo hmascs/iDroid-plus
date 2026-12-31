@@ -27,18 +27,13 @@ final class MicLink {
     private static final String PCM = "mic-pcm.fifo";
     private static final String DEMAND = "mic-demand.fifo";
     private final MainActivity panel;
-    private final PanelView screen;
     private volatile Thread worker;
-    private volatile boolean sending;
     private final Object gate = new Object();
     private FileDescriptor wakeWriter;  // guarded by gate
 
     static boolean optedIn(Context c) {
         return c.getSharedPreferences("panel", 0).getBoolean(KEY, false);
     }
-
-    /** The host-side “Hey Siri” detector is retired; iOS now wakes Siri natively. */
-    static boolean siriEnabled(Context c) { return false; }
 
     static boolean enabled(Context c) {
         return optedIn(c) &&
@@ -50,18 +45,16 @@ final class MicLink {
             a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST);
             return;
         }
-        android.content.SharedPreferences.Editor edit =
-                a.getSharedPreferences("panel", 0).edit().putBoolean(KEY, on);
-        edit.apply();
+        a.getSharedPreferences("panel", 0).edit().putBoolean(KEY, on).apply();
+        if (Device.current(a) == Device.PHONE) {
+            prepare(a, a.getFilesDir());
+        }
     }
 
-    MicLink(MainActivity panel, PanelView screen) {
-        this.panel = panel;
-        this.screen = screen;
-    }
+    MicLink(MainActivity panel) { this.panel = panel; }
 
-    // 只有冷启动能增加输入设备。重连时只检查现有通道，不给运行中的系统补建。
-    static void prepare(Context c, File home) {
+    // Create or remove the host FIFOs for both cold boot and live hot-plug/hot-unplug.
+    static synchronized void prepare(Context c, File home) {
         if (!enabled(c)) {
             removePipes(home);
             return;
@@ -80,7 +73,11 @@ final class MicLink {
         if (!prepared(home)) removePipes(home);
     }
 
-    private static void removePipes(File home) {
+    private static synchronized void removePipesIfDisabled(Context c) {
+        if (!enabled(c)) removePipes(c.getFilesDir());
+    }
+
+    private static synchronized void removePipes(File home) {
         for (String name : new String[]{PCM, DEMAND}) {
             String path = new File(home, name).getPath();
             try {
@@ -106,11 +103,14 @@ final class MicLink {
         }
     }
 
-    static boolean available(Context c) {
+    static synchronized boolean available(Context c) {
         if (Device.current(c) != Device.PHONE) return false;
         if (!enabled(c)) {
             removePipes(c.getFilesDir());
             return false;
+        }
+        if (!prepared(c.getFilesDir())) {
+            prepare(c, c.getFilesDir());
         }
         return prepared(c.getFilesDir());
     }
@@ -165,8 +165,7 @@ final class MicLink {
         }
     }
 
-    // Only the focused window may own the recorder. A new worker waits for the
-    // previous one to finish releasing it, including after rapid focus changes.
+    // 只有前台窗口读请求，录音设备随客体的输入周期启停。
     private synchronized void serve() {
         Thread current = Thread.currentThread();
         try {
@@ -190,23 +189,6 @@ final class MicLink {
         }
     }
 
-    private SiriWake openWake() {
-        try {
-            File dir = new File(panel.getNoBackupFilesDir(), "siri-wake");
-            if (BundleAssets.install(new File(panel.getPackageCodePath()), "assets/siri/", dir, false) != 5)
-                throw new IOException("Missing wake model");
-            return new SiriWake(dir);
-        } catch (IOException | RuntimeException | LinkageError e) {
-            Log.w("MicLink", "Cannot start local voice wake", e);
-            Thread owner = Thread.currentThread();
-            panel.runOnUiThread(() -> {
-                if (worker == owner) android.widget.Toast.makeText(panel,
-                        R.string.siri_wake_error, android.widget.Toast.LENGTH_LONG).show();
-            });
-            return null;
-        }
-    }
-
     // 游戏会把自身音效从扬声器播出，不加回声消除时麦克风会把它一起录回客体。
     // 平台不支持或创建失败时静默降级为无消除的原始录音。
     private static AcousticEchoCanceler echoCanceller(AudioRecord recorder) {
@@ -225,9 +207,6 @@ final class MicLink {
     private void serveDemand() throws Exception {
         FileDescriptor demand = null, pcm = null;
         AudioRecord recorder = null;
-        SiriWake siri = null;
-        boolean requested = siriEnabled(panel), listen = false;
-        Thread owner = Thread.currentThread();
         AcousticEchoCanceler echo = null;
         FileDescriptor[] wake;
         synchronized (gate) {
@@ -238,22 +217,35 @@ final class MicLink {
         try {
             demand = pipe(DEMAND);
             StructPollfd[] wait = {readable(demand), readable(wake[0])};
-            byte[] requests = new byte[65536];
-            read(demand, requests); // 丢弃切到后台期间积累的请求。
+            byte[] discard = new byte[65536];
+            read(demand, discard); // 丢弃切到后台期间积累的请求。
+            // Each input cycle sends a one-byte heartbeat. Keep the full pipe buffer
+            // for flushing stale PCM only, off the steady-state capture path.
+            byte[] requests = new byte[256];
             short[] samples = new short[480];
             int lead = samples.length * 4;
             byte[] data = new byte[lead * 2];
             int fade = 0;
-            long last = 0, nextCheck = 0;
-            while (worker == owner) {
-                long now = SystemClock.elapsedRealtime();
-                if (now >= nextCheck && (requested || recorder != null)) {
-                    if (!enabled(panel)) return;
-                    requested = siriEnabled(panel);
-                    listen = requested && screen.displayReady();
-                    nextCheck = now + 100;
+            long last = 0, nextCheck = 0, nextDemand = 0;
+            while (worker == Thread.currentThread()) {
+                if (last == 0) {
+                    // 空闲时只等待请求或失焦。
+                    Os.poll(wait, -1);
+                    if (worker != Thread.currentThread() || wait[1].revents != 0) return;
+                    if ((wait[0].revents & OsConstants.POLLIN) == 0) throw new IOException("Mic poll failed");
                 }
-                if (last == 0 && !listen) {
+                long now = SystemClock.elapsedRealtime();
+                // The FIFO is a demand indicator, not an audio clock. Batch heartbeats
+                // instead of repeatedly throwing EAGAIN between 10 ms input cycles.
+                // Check it again before the existing 200 ms stop deadline.
+                if (last == 0 || now >= nextDemand || now - last > 200) {
+                    if (last == 0 || (Os.poll(wait, 0) > 0 && (wait[0].revents & OsConstants.POLLIN) != 0)) {
+                        if (read(demand, requests) > 0) last = now;
+                    }
+                    nextDemand = now + 20;
+                }
+                if (last == 0 || now - last > 200) {
+                    last = 0;
                     if (recorder != null) {
                         if (echo != null) {
                             echo.release();
@@ -261,41 +253,17 @@ final class MicLink {
                         }
                         recorder.release();
                         recorder = null;
-                        if (siri != null) siri.reset();
+                        Os.close(pcm);
+                        pcm = null;
                     }
-                    // Without explicit wake consent, block until iOS requests input
-                    // or focus is lost. While the screen is dark, do not record.
-                    int ready = Os.poll(wait, requested ? 250 : -1);
-                    if (worker != owner || wait[1].revents != 0) return;
-                    if (ready == 0) continue;
-                    if ((wait[0].revents & OsConstants.POLLIN) == 0) throw new IOException("Mic poll failed");
-                    now = SystemClock.elapsedRealtime();
-                }
-                if (read(demand, requests) > 0) last = now;
-                if (last != 0 && now - last > 200) {
-                    last = 0;
-                    sending = false;
-                    close(pcm);
-                    pcm = null;
                     continue;
-                }
-                if (last == 0 && listen && siri == null) {
-                    siri = openWake();
-                    if (siri == null) requested = listen = false;
-                    // Recheck focus, permissions and pending demand after loading.
-                    nextCheck = 0;
-                    continue;
-                }
-                if (last != 0 && pcm == null) {
-                    sending = true;
-                    if (siri != null) siri.reset();
-                    pcm = pipe(PCM);
-                    // 上一段录音结束时宿主可能已多送了几帧，不能带入下一段。
-                    read(pcm, requests);
-                    fade = 0;
                 }
                 if (recorder == null) {
                     if (!enabled(panel)) return;
+                    pcm = pipe(PCM);
+                    // 上一段录音结束时宿主可能已多送了几帧，不能带入下一段。
+                    read(pcm, discard);
+                    fade = 0;
                     int min = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_MONO,
                             AudioFormat.ENCODING_PCM_16BIT);
                     recorder = new AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 48000,
@@ -309,20 +277,16 @@ final class MicLink {
                 }
                 // 设备暂时没有数据时也要响应失焦和客体停止录音，不能阻塞在 read。
                 int n = recorder.read(samples, 0, samples.length, AudioRecord.READ_NON_BLOCKING);
-                if (worker != owner) return;
+                if (worker != Thread.currentThread()) return;
+                // 失焦由 focus 立即处理。录音期间定期复核系统授权，避免逐帧查询。
+                now = SystemClock.elapsedRealtime();
+                if (now >= nextCheck) {
+                    if (!enabled(panel)) return;
+                    nextCheck = now + 100;
+                }
                 if (n < 0) throw new IOException("AudioRecord read failed: " + n);
                 if (n == 0) {
                     Thread.sleep(5);
-                    continue;
-                }
-                // Never send the wake stream to iOS. On guest demand the same
-                // AudioRecord switches to PCM delivery and recognition is suspended.
-                if (pcm == null) {
-                    if (siri != null && siri.accept(samples, n, now)) {
-                        panel.runOnUiThread(() -> {
-                            if (worker == owner && !sending) panel.wakeSiri(this);
-                        });
-                    }
                     continue;
                 }
                 // 首批有效数据与 10 ms 静音一起写入，避免设备预热时提前耗尽缓冲。
@@ -357,8 +321,7 @@ final class MicLink {
             close(demand);
             if (echo != null) echo.release();
             if (recorder != null) recorder.release();
-            sending = false;
-            if (siri != null) siri.close();
+            removePipesIfDisabled(panel);
         }
     }
 }
