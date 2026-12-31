@@ -9,6 +9,7 @@
 use serde_json::{Map, Value};
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -32,8 +33,38 @@ const MAX_CONTROL_BODY: usize = 1 << 20;
 /// panel thread skips decode/encode work entirely and only tracks state.
 const CONSUMER_WINDOW: Duration = Duration::from_secs(2);
 const VIEWER_MAX_WIDTH: u32 = 720;
+/// Concurrent MJPEG streams allowed. Each one costs a thread and a copy of the
+/// newest JPEG per frame, so a stray tab that keeps reconnecting must not be
+/// able to grow the process without bound; past this the request is refused
+/// with a plain 503 instead of being queued behind a stalled viewer.
+const MAX_VIEWERS: usize = 8;
+/// A viewer that stops reading (a suspended tab, a wedged proxy) fills the
+/// socket buffer and blocks the thread in write_all forever. Its stream is
+/// dropped after this long without a completed write, which the frontend
+/// already handles as a reconnect.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 const HTML_PAGE: &str = include_str!("../viewer.html");
+
+// ------------------------------------------------------------- counters
+//
+// The process-wide numbers /api/metrics reports and the shutdown flag the
+// signal handler sets. Atomics rather than state-lock fields: the encoder
+// thread, every viewer thread and the signal handler all touch them.
+
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+static VIEWERS: AtomicUsize = AtomicUsize::new(0);
+static FRAMES_IN: AtomicU64 = AtomicU64::new(0);
+static FRAMES_ENCODED: AtomicU64 = AtomicU64::new(0);
+static FRAMES_DROPPED: AtomicU64 = AtomicU64::new(0);
+static BYTES_OUT: AtomicU64 = AtomicU64::new(0);
+static REFUSED_VIEWERS: AtomicU64 = AtomicU64::new(0);
+static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn uptime() -> Duration {
+    let start = *STARTED.lock().unwrap();
+    start.map(|s| s.elapsed()).unwrap_or_default()
+}
 
 // ---------------------------------------------------------------- state
 
@@ -78,6 +109,7 @@ impl Encoder {
         // A frame still waiting here is stale the moment a newer one
         // arrives: recycle its buffer and keep only the newest.
         if let Some(old) = p.take() {
+            FRAMES_DROPPED.fetch_add(1, Ordering::Relaxed);
             self.recycle(old.rgba);
         }
         *p = Some(job);
@@ -519,6 +551,7 @@ fn read_records(
             st.frames += 1;
             st.frames
         };
+        FRAMES_IN.fetch_add(1, Ordering::Relaxed);
         bridge.enc.submit(Job {
             rgba: buf,
             w: a,
@@ -549,6 +582,7 @@ fn encoder_loop(bridge: Arc<Bridge>) {
         }
         let mut jpg = Vec::with_capacity(64 << 10);
         encode_frame(&rgba, w, h, &mut jpg, &mut tmp);
+        FRAMES_ENCODED.fetch_add(1, Ordering::Relaxed);
         let mut st = bridge.st.lock().unwrap();
         // A newer frame may have landed meanwhile; it will re-encode.
         if st.frames == seq {
@@ -798,8 +832,60 @@ enum Outcome {
     Close,
 }
 
+/// One streaming viewer's slot in MAX_VIEWERS, released however the stream ends.
+struct ViewerGuard;
+
+impl Drop for ViewerGuard {
+    fn drop(&mut self) {
+        VIEWERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn enter_viewer() -> Option<ViewerGuard> {
+    let mut current = VIEWERS.load(Ordering::Relaxed);
+    loop {
+        if current >= MAX_VIEWERS {
+            return None;
+        }
+        match VIEWERS.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return Some(ViewerGuard),
+            Err(now) => current = now,
+        }
+    }
+}
+
+fn metrics_json(bridge: &Arc<Bridge>) -> String {
+    let (connected, width, height, frames) = {
+        let st = bridge.st.lock().unwrap();
+        (st.connected, st.width, st.height, st.frames)
+    };
+    format!(
+        "{{\"uptime_s\": {}, \"connected\": {}, \"width\": {}, \"height\": {}, \"frames\": {}, \
+         \"frames_in\": {}, \"frames_encoded\": {}, \"frames_dropped\": {}, \"viewers\": {}, \
+         \"max_viewers\": {}, \"refused_viewers\": {}, \"bytes_out\": {}}}",
+        uptime().as_secs(),
+        connected,
+        width,
+        height,
+        frames,
+        FRAMES_IN.load(Ordering::Relaxed),
+        FRAMES_ENCODED.load(Ordering::Relaxed),
+        FRAMES_DROPPED.load(Ordering::Relaxed),
+        VIEWERS.load(Ordering::Relaxed),
+        MAX_VIEWERS,
+        REFUSED_VIEWERS.load(Ordering::Relaxed),
+        BYTES_OUT.load(Ordering::Relaxed),
+    )
+}
+
 fn handle_conn(stream: TcpStream, bridge: Arc<Bridge>) {
     let _ = stream.set_nodelay(true); // control latency: Nagle off
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT)); // never block a thread forever
     let read_stream = match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
@@ -1009,6 +1095,19 @@ fn get(req: &Request, bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> 
                 return Outcome::Close;
             }
         }
+        "/api/metrics" => {
+            let payload = metrics_json(bridge);
+            if write_response(
+                out,
+                200,
+                &[("Content-Type", "application/json".to_string())],
+                payload.as_bytes(),
+            )
+            .is_err()
+            {
+                return Outcome::Close;
+            }
+        }
         "/frame.jpg" => {
             bridge.note_consumer();
             match ensure_fresh_jpeg(bridge) {
@@ -1071,6 +1170,13 @@ fn ensure_fresh_jpeg(bridge: &Arc<Bridge>) -> Option<Arc<Vec<u8>>> {
 }
 
 fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcome {
+    // Refuse past MAX_VIEWERS rather than adding another thread and another
+    // JPEG copy per frame; the frontend treats a 503 like any failed stream.
+    let Some(_slot) = enter_viewer() else {
+        REFUSED_VIEWERS.fetch_add(1, Ordering::Relaxed);
+        let _ = write_error(out, 503, "too many viewers");
+        return Outcome::Close;
+    };
     bridge.note_consumer();
     let head = format!(
         "HTTP/1.1 200 OK\r\n\
@@ -1086,6 +1192,9 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
         return Outcome::Close;
     }
     let mut last_seq: u64 = 0;
+    // One buffer for every part, reused across frames: the part is written and
+    // replaced 60 times a second, so its allocation must not be per frame.
+    let mut part: Vec<u8> = Vec::with_capacity(96 << 10);
     loop {
         // A consumer attaching while the screen is static must not wait
         // for a frame the kernel will not send, nor see a stale one from
@@ -1114,21 +1223,50 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
             st.jpeg.clone().unwrap()
         };
         bridge.note_consumer();
-        let mut part = format!(
-            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
-            jpg.len()
-        )
-        .into_bytes();
+        part.clear();
+        part.extend_from_slice(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ");
+        part.extend_from_slice(jpg.len().to_string().as_bytes());
+        part.extend_from_slice(b"\r\n\r\n");
         part.extend_from_slice(&jpg);
         part.extend_from_slice(b"\r\n");
         if out.write_all(&part).is_err() || out.flush().is_err() {
-            break; // viewer went away
+            break; // viewer went away, or stopped reading for WRITE_TIMEOUT
         }
+        BYTES_OUT.fetch_add(part.len() as u64, Ordering::Relaxed);
     }
     Outcome::Close
 }
 
 // ---------------------------------------------------------------- main
+
+// ---------------------------------------------------------------- signals
+
+#[cfg(unix)]
+extern "C" {
+    fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+}
+
+#[cfg(unix)]
+extern "C" fn on_shutdown_signal(_sig: i32) {
+    SHUTDOWN.store(true, Ordering::SeqCst);
+}
+
+/// SIGTERM (tini, `docker stop`) and SIGINT end the accept loop instead of
+/// killing the process mid-response, so viewers get their connection closed by
+/// us and the shutdown line is printed. Only the flag is touched here: a signal
+/// handler may not allocate or lock.
+#[cfg(unix)]
+fn install_signal_handlers() {
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    unsafe {
+        signal(SIGINT, on_shutdown_signal);
+        signal(SIGTERM, on_shutdown_signal);
+    }
+}
+
+#[cfg(not(unix))]
+fn install_signal_handlers() {}
 
 fn main() {
     let mut panel_host = "127.0.0.1".to_string();
@@ -1170,6 +1308,9 @@ fn main() {
             .expect("spawn panel thread");
     }
 
+    *STARTED.lock().unwrap() = Some(Instant::now());
+    install_signal_handlers();
+
     let listener = match TcpListener::bind((listen_host.as_str(), listen_port)) {
         Ok(l) => l,
         Err(e) => {
@@ -1177,16 +1318,43 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // Non-blocking accept so the SIGTERM flag is noticed within one poll
+    // interval instead of only when the next client arrives.
+    if let Err(e) = listener.set_nonblocking(true) {
+        eprintln!("[web-panel] cannot set the listener non-blocking: {e}");
+        std::process::exit(1);
+    }
     println!("[web-panel] listening on http://{listen_host}:{listen_port}");
-    for stream in listener.incoming() {
-        if let Ok(s) = stream {
-            let bridge = bridge.clone();
-            std::thread::Builder::new()
-                .name("http-conn".into())
-                .spawn(move || handle_conn(s, bridge))
-                .ok();
+    while !SHUTDOWN.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((s, _)) => {
+                let _ = s.set_nonblocking(false);
+                let bridge = bridge.clone();
+                std::thread::Builder::new()
+                    .name("http-conn".into())
+                    .spawn(move || handle_conn(s, bridge))
+                    .ok();
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                eprintln!("[web-panel] accept: {e}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
+    println!(
+        "[web-panel] shutting down after {:?}: {} frame(s) in, {} encoded, {} coalesced away, {} viewer(s) still attached",
+        uptime(),
+        FRAMES_IN.load(Ordering::Relaxed),
+        FRAMES_ENCODED.load(Ordering::Relaxed),
+        FRAMES_DROPPED.load(Ordering::Relaxed),
+        VIEWERS.load(Ordering::Relaxed),
+    );
+    // Let the in-flight response of the connection being served finish: closing
+    // the listener alone would leave a half-written part behind.
+    std::thread::sleep(Duration::from_millis(50));
 }
 
 #[cfg(test)]
