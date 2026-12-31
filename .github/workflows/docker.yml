@@ -78,12 +78,121 @@ jobs:
             org.opencontainers.image.licenses=GPL-3.0-or-later
 
       - name: Build and push
+        if: github.event_name == 'push'
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/arm64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=docker-arm64
-          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max,scope=docker-arm64' || '' }}
+          cache-to: type=gha,mode=max,scope=docker-arm64
+
+      # Everything below uses the image loaded into the runner's docker, so what
+      # is checked is the artifact that would be published, not a rebuild of it.
+      - name: Build for the container checks
+        if: github.event_name != 'push'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/arm64
+          push: false
+          load: true
+          tags: idroid:ci
+          cache-from: type=gha,scope=docker-arm64
+
+      - name: The image links turbojpeg statically and keeps the Python fallback
+        if: github.event_name != 'push'
+        run: |
+          docker run --rm --entrypoint sh idroid:ci -c '
+            set -e
+            echo "== dynamic libraries of the panel"
+            ldd /usr/local/bin/web-panel
+            if ldd /usr/local/bin/web-panel | grep -qi turbojpeg; then
+              echo "turbojpeg is linked dynamically: the runtime image would need it"; exit 1
+            fi
+            test -f /opt/idroid/docker/web-panel.py
+            test -x /opt/idroid/docker/web-panel.py
+            python3 -c "import PIL; print(PIL.__version__)"
+            /usr/local/bin/web-panel --help | head -2
+            /usr/local/bin/web-panel --bogus-flag || test $? = 2
+          '
+
+      - name: Panel smoke in the container (endpoints, 503 limit, SIGTERM)
+        if: github.event_name != 'push'
+        run: |
+          set -euxo pipefail
+          python3 docker/web-panel/bench.py source --port 27042 --fps 30 --seconds 0 &
+          SRC=$!
+          trap 'kill $SRC || true; docker rm -f panel >/dev/null 2>&1 || true' EXIT
+          sleep 1
+          docker run -d --name panel --network host --entrypoint /usr/local/bin/web-panel idroid:ci \
+            --panel-host 127.0.0.1 --panel-port 27042 --listen-host 127.0.0.1 --listen-port 18080
+          for i in $(seq 1 50); do
+            curl -fsS http://127.0.0.1:18080/api/status && break || sleep 0.2
+          done
+          curl -fsS -o /tmp/frame.jpg -w 'frame.jpg %{content_type} %{http_code}\n' \
+            http://127.0.0.1:18080/frame.jpg
+          # Decoded by the image's own Pillow, which is the library the Python
+          # fallback panel needs — the runner host has no PIL.
+          docker run --rm -v /tmp:/tmp --entrypoint python3 idroid:ci -c \
+            "from PIL import Image; im = Image.open('/tmp/frame.jpg'); im.load(); print('decodes', im.size, im.mode)"
+          curl -fsS http://127.0.0.1:18080/api/metrics
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/nope)" = 404
+          # Nine stalled viewers: eight are served, the rest get a plain 503.
+          python3 docker/web-panel/bench.py hammer --url http://127.0.0.1:18080 \
+            --connections 9 --read 0 --seconds 4
+          curl -fsS http://127.0.0.1:18080/api/metrics | tee /tmp/metrics.json
+          python3 -c "import json; m = json.load(open('/tmp/metrics.json')); \
+            assert m['impl'] == 'rust', m; \
+            assert m['refused_viewers'] >= 1, m; \
+            print('refused_viewers', m['refused_viewers'], 'queued', m['queued'])"
+          docker kill -s TERM panel
+          for i in $(seq 1 50); do
+            test "$(docker inspect -f '{{.State.Running}}' panel)" = false && break || sleep 0.2
+          done
+          code=$(docker inspect -f '{{.State.ExitCode}}' panel)
+          docker logs panel | tail -5
+          test "$code" = 0
+
+      - name: The entrypoint switches implementation and refuses a bad value
+        if: github.event_name != 'push'
+        run: |
+          set -euxo pipefail
+          mkdir -p /tmp/data/root/private/var
+          touch /tmp/data/root/.system-volume /tmp/data/root/private/var/.data-volume
+          # ikernel itself cannot start without a real rootfs, so every run here is
+          # expected to end non-zero: what is checked is what the entrypoint chose
+          # and printed before that, plus that the panel bound its port.
+          run_panel() { timeout 20 docker run --rm -v /tmp/data:/data "$@" 2>&1 || true; }
+
+          run_panel -e IDROID_WEB_PANEL_IMPL=bogus \
+            --entrypoint /opt/idroid/docker/entrypoint.sh idroid:ci | tee /tmp/bogus.log
+          grep -q 'is not rust, python or auto' /tmp/bogus.log
+          if grep -q 'listening on' /tmp/bogus.log; then
+            echo "a bad IDROID_WEB_PANEL_IMPL still started a panel"; exit 1
+          fi
+
+          run_panel -e IDROID_WEB_PANEL_IMPL=python -e IDROID_WEB_PORT=18081 \
+            --entrypoint /opt/idroid/docker/entrypoint.sh idroid:ci | tee /tmp/pyfallback.log
+          grep -q 'running the Python fallback' /tmp/pyfallback.log
+
+          # The old panel must still serve inside this image, not just be selected:
+          # run it directly, since the entrypoint hands the container to ikernel.
+          docker run -d --name pyfallback --network host --entrypoint python3 idroid:ci \
+            /opt/idroid/docker/web-panel.py --panel-port 27042 --listen-host 0.0.0.0 \
+            --listen-port 18081
+          trap 'docker rm -f pyfallback >/dev/null 2>&1 || true' EXIT
+          status=$(timeout 30 sh -c 'until curl -fsS http://127.0.0.1:18081/api/status; do sleep 0.3; done')
+          echo "python panel said: $status"
+          echo "$status" | grep -q '"power"'
+          docker rm -f pyfallback >/dev/null
+
+          run_panel -e IDROID_WEB_PORT=18082 --entrypoint sh idroid:ci -c \
+            'mv /usr/local/bin/web-panel /tmp/hidden-panel && exec /opt/idroid/docker/entrypoint.sh' \
+            | tee /tmp/autofallback.log
+          grep -q 'running the Python fallback' /tmp/autofallback.log
+          # No "listening on" check here: the entrypoint ends by exec'ing ikernel,
+          # which exits in about 20 ms without a real rootfs, well before the panel
+          # can print its port. The panel binding is proven by the python3 run above.

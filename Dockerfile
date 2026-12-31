@@ -49,7 +49,40 @@ RUN CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o /build/fwpr
       done; \
     } > /build/NOTICES.txt
 
-FROM debian:trixie-slim
+FROM rust:1-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS webpanel-builder
+# The web viewer decodes, downscales and JPEG-encodes every panel frame;
+# libjpeg-turbo is linked statically so the runtime image needs no shared
+# library of its own for it.
+#
+# turbojpeg-sys does not read pkg-config: it wants the library and header in
+# fixed places. The paths Debian installs them to differ per architecture
+# (/usr/lib/x86_64-linux-gnu on amd64, /usr/lib/aarch64-linux-gnu on arm64), so
+# they are linked into one architecture-neutral prefix here — the arm64 build in
+# .github/workflows/docker.yml runs this same stage.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libturbojpeg0-dev \
+ && rm -rf /var/lib/apt/lists/* \
+ && multiarch="$(gcc -dumpmachine)" \
+ && if [ ! -f "/usr/lib/$multiarch/libturbojpeg.a" ]; then \
+      echo "libturbojpeg0-dev has no static libturbojpeg.a for $multiarch"; exit 1; \
+    fi \
+ && mkdir -p /opt/turbojpeg/lib /opt/turbojpeg/include \
+ && ln -sfn "/usr/lib/$multiarch/libturbojpeg.a" /opt/turbojpeg/lib/libturbojpeg.a \
+ && ln -sfn /usr/include/turbojpeg.h /opt/turbojpeg/include/turbojpeg.h
+WORKDIR /src/docker/web-panel
+COPY docker/web-panel ./
+ENV TURBOJPEG_SOURCE=explicit \
+    TURBOJPEG_LIB_DIR=/opt/turbojpeg/lib \
+    TURBOJPEG_INCLUDE_DIR=/opt/turbojpeg/include \
+    TURBOJPEG_STATIC=1
+RUN cargo test --release --locked && cargo build --release --locked && strip target/release/web-panel
+
+# trixie, as the image moved to on main: the Rust panel stage rides along.
+# Pinned by digest: a moving `trixie-slim` once changed the runtime under a build that
+# had already passed. Bump the digest in the same commit that re-runs the smoke job.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+# python3-pil is what the previous (Python) panel needs: it ships alongside the Rust one
+# as the fallback IDROID_WEB_PANEL_IMPL=python selects, so the switch back never depends
+# on a rebuild.
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       ca-certificates \
       zlib1g \
@@ -60,6 +93,7 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
 
 COPY --from=ikernel-builder /build/ikernel /usr/local/bin/ikernel
 COPY --from=fwprep-builder /build/fwprep /usr/local/bin/fwprep
+COPY --from=webpanel-builder /src/docker/web-panel/target/release/web-panel /usr/local/bin/web-panel
 COPY --from=fwprep-builder /build/NOTICES.txt /usr/share/doc/idroid/NOTICES.txt
 COPY LICENSE /usr/share/doc/idroid/LICENSE
 # The Unicode data in ikernel.
@@ -68,7 +102,10 @@ COPY tools/panel.py /opt/idroid/tools/panel.py
 COPY docker/ /opt/idroid/docker/
 RUN chmod +x /opt/idroid/docker/entrypoint.sh /opt/idroid/docker/fetch-firmware.py /opt/idroid/docker/web-panel.py /opt/idroid/tools/panel.py
 
-ENV IDROID_DATA=/data \
+# The Python fallback prints its startup lines; without this they stay in a pipe
+# buffer and are lost when the container stops early.
+ENV PYTHONUNBUFFERED=1 \
+    IDROID_DATA=/data \
     IDROID_DEVICE=iPhone14,7 \
     IDROID_PANEL_BIND=0.0.0.0 \
     IDROID_PANEL_PORT=27042 \

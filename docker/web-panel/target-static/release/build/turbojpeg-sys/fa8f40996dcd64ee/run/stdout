@@ -1,0 +1,34 @@
+cargo:rerun-if-changed=build.rs
+cargo:rerun-if-env-changed=X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_STATIC
+X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_STATIC unset
+cargo:rerun-if-env-changed=TURBOJPEG_STATIC
+TURBOJPEG_STATIC = 1
+cargo:rerun-if-env-changed=X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_DYNAMIC
+X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_DYNAMIC unset
+cargo:rerun-if-env-changed=TURBOJPEG_DYNAMIC
+TURBOJPEG_DYNAMIC = 0
+cargo:rerun-if-env-changed=X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_SHARED
+X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_SHARED unset
+cargo:rerun-if-env-changed=TURBOJPEG_SHARED
+TURBOJPEG_SHARED unset
+cargo:rerun-if-env-changed=X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_SOURCE
+X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_SOURCE unset
+cargo:rerun-if-env-changed=TURBOJPEG_SOURCE
+TURBOJPEG_SOURCE = explicit
+Using TURBOJPEG_LIB_DIR and TURBOJPEG_INCLUDE_DIR to find turbojpeg
+cargo:rerun-if-env-changed=X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_LIB_DIR
+X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_LIB_DIR unset
+cargo:rerun-if-env-changed=TURBOJPEG_LIB_DIR
+TURBOJPEG_LIB_DIR = /opt/libjpeg-turbo/lib64
+cargo:rerun-if-env-changed=X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_INCLUDE_DIR
+X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_INCLUDE_DIR unset
+cargo:rerun-if-env-changed=TURBOJPEG_INCLUDE_DIR
+TURBOJPEG_INCLUDE_DIR = /opt/libjpeg-turbo/include
+cargo:rustc-link-search=native=/opt/libjpeg-turbo/lib64
+cargo:rustc-link-lib=static=turbojpeg
+cargo:rerun-if-env-changed=X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_BINDING
+X86_64_UNKNOWN_LINUX_GNU_TURBOJPEG_BINDING unset
+cargo:rerun-if-env-changed=TURBOJPEG_BINDING
+TURBOJPEG_BINDING unset
+Using pregenerated bindings
+cargo:rerun-if-changed=/home/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/turbojpeg-sys-0.2.3/bindings.rs

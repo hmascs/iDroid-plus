@@ -416,6 +416,30 @@ def structured(text, page, lang, title, description):
 PARTIALS = {}
 
 
+HTML_TAG = re.compile(r"<html\b([^>]*)>", re.I)
+# site/index.html is a hand-written landing page: it has its own <head> and no <!--#head-->,
+# so it only grows the site-wide AdSense snippet, which the account in site/ads.txt expects
+# on every page (check() holds every page to it too).
+ADSENSE_SNIPPET = ('<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'
+                   f'?client=ca-{ADSENSE}" crossorigin="anonymous"></script>')
+
+
+def html_tag(attrs, lang):
+    """The <html> tag of a page, in one language, whatever the source spelled it as.
+
+    The sources are not uniform — site/index.html opens '<html lang="en" data-lang="en">'
+    and the rest '<html lang="en">' — so matching one exact string broke the build as soon
+    as a page gained an attribute. Rewrite lang/data-lang here instead.
+    """
+    found = re.search(r'\slang="([^"]*)"', attrs)
+    if not found:
+        fail("<html> has no lang")
+    if found.group(1) != "en":
+        fail(f"<html> is in {found.group(1)!r}, not 'en'")
+    rest = re.sub(r'\s(?:lang|data-lang)="[^"]*"', "", attrs).rstrip()
+    return f'<html{rest} lang="{HTML_LANG[lang]}" data-lang="{lang}">'
+
+
 def render(source, lang, page, context, paths, catalogs):
     t = (source.replace("<!--#nav-->", PARTIALS["nav"]).replace("<!--#footer-->", PARTIALS["footer"])
          .replace("<!--#crumbs-->", crumbs_html(page, lang))
@@ -428,14 +452,18 @@ def render(source, lang, page, context, paths, catalogs):
         return context[m.group(1)]
     t = re.sub(r"\{\{(\w+)\}\}", value, t)
     t = own_links(t, lang, paths[lang]).replace("<!--#langs-->", langs_html(page, lang))
-    t, n = re.subn(r'<html lang="en">', f'<html lang="{HTML_LANG[lang]}" data-lang="{lang}">', t, count=1)
+    t, n = HTML_TAG.subn(lambda m: html_tag(m.group(1), lang), t, count=1)
     if not n:
-        fail(f'{page["path"]}: no <html lang="en">')
+        fail(f'{page["path"]}: no <html> tag')
     m = re.search(r"<title>(.*?)</title>", t, re.S)
     title = text_of(m.group(1))
     t = t[:m.start()] + f"<title>{html.escape(title, quote=False)}</title>" + t[m.end():]
     description = html.unescape(re.search(r'<meta name="description" content="([^"]*)"', t).group(1))
-    t = t.replace("<!--#head-->", head(page, lang, title, description), 1)
+    if "<!--#head-->" in t:
+        t = t.replace("<!--#head-->", head(page, lang, title, description), 1)
+    elif ADSENSE not in t:
+        # A page that writes its own head still has to carry the site's AdSense account.
+        t = t.replace("</head>", f"{ADSENSE_SNIPPET}\n</head>", 1)
     return structured(t, page, lang, title, description)
 
 
