@@ -108,6 +108,7 @@ enum Device {
     /** The update target. First installation and the running system can differ. */
     final FirmwareRelease firmware;
     private static final String PHONE_RELEASE = "phone-firmware-build";
+    private static final String PHONE_UPDATE_BUILD = "phone-update-build";
     /**
      * FirmwareInstall's weights in step order (system, cryptex, cache, registry, data).
      * The cryptex estimate uses the phone's bytes written, excluding dyld symbols and atlas.
@@ -161,7 +162,11 @@ enum Device {
         if (!iphone()) return firmware;
         PhoneProfile profile = PhoneProfiles.current(c);
         FirmwareRelease latest = profile.latest();
-        if (installed(c)) return latest;
+        if (installed(c)) {
+            // A system update prepares what version selection chose, the latest without one.
+            FirmwareRelease chosen = updateFirmware(c);
+            return chosen != null ? chosen : latest;
+        }
         String saved = c.getSharedPreferences("setup", Context.MODE_PRIVATE)
                 .getString(profile.key(PHONE_RELEASE), null);
         FirmwareRelease selected = profile.release(saved);
@@ -178,6 +183,39 @@ enum Device {
         if (profile.release(release.build) != release) return false;
         c.getSharedPreferences("setup", Context.MODE_PRIVATE).edit()
                 .putString(profile.key(PHONE_RELEASE), release.build).apply();
+        FirmwareDownload.resetStatus();
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        FirmwareInstall.status.error = null;
+        return true;
+    }
+
+    /**
+     * The chosen system-update target of an installed phone, or null to update to the latest.
+     * The choice stands while the installed build is an older one: when the installed build has
+     * become the chosen one, it has served and the latest is the target again.
+     */
+    FirmwareRelease updateFirmware(Context c) {
+        PhoneProfile profile = PhoneProfiles.current(c);
+        String saved = c.getSharedPreferences("setup", Context.MODE_PRIVATE)
+                .getString(profile.key(PHONE_UPDATE_BUILD), null);
+        FirmwareRelease selected = profile.release(saved);
+        return selected == null || selected.build.equals(installedBuild(c)) ? null : selected;
+    }
+
+    /**
+     * Chooses which release a system update prepares, as {@link #chooseFirmware} does for a
+     * first installation. Choosing the installed build clears the choice (the latest again).
+     */
+    boolean chooseUpdateFirmware(Context c, FirmwareRelease release) {
+        if (!iphone() || current(c) != this || !installed(c) || DownloadService.running()
+                || DownloadService.cleaning() || release == null) return false;
+        PhoneProfile profile = PhoneProfiles.current(c);
+        if (profile.release(release.build) != release) return false;
+        android.content.SharedPreferences.Editor edit = c.getSharedPreferences("setup", Context.MODE_PRIVATE)
+                .edit();
+        if (release.build.equals(installedBuild(c))) edit.remove(profile.key(PHONE_UPDATE_BUILD));
+        else edit.putString(profile.key(PHONE_UPDATE_BUILD), release.build);
+        edit.apply();
         FirmwareDownload.resetStatus();
         FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
         FirmwareInstall.status.error = null;

@@ -30,7 +30,8 @@ import kotlinx.coroutines.withContext
 class MaintenanceActivity : ScreenActivity() {
     private val device by lazy { Device.current(this) }
     private val model by lazy { device.model(this) }
-    private val target by lazy { device.latestFirmware(this) }
+    /** What a system update prepares: the release version selection chose, or the latest. */
+    private fun target() = device.downloadFirmware(this)
     private val launch get() = intent.getBooleanExtra("launch", false)
     private val home get() = device.home(this)
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
@@ -73,6 +74,7 @@ class MaintenanceActivity : ScreenActivity() {
     }
 
     private fun update(version: String) {
+        val target = target()
         val remaining = (target.downloadTotal() - FirmwareDownload.have(this)).coerceAtLeast(0)
         val message = getString(R.string.maintenance_offer, version, target.version,
             Setup.bytes(remaining), Setup.bytes(home.usableSpace))
@@ -85,6 +87,24 @@ class MaintenanceActivity : ScreenActivity() {
         dialog.show()
     }
 
+    /** The releases a system update can prepare: those newer than the installed build. */
+    private fun choosable(installed: String): List<FirmwareRelease> =
+        listOf(FirmwareRelease.IOS_272, FirmwareRelease.IOS_273).filter {
+            installed.matches(Regex("[0-9]+(\\.[0-9]+){1,3}")) && UpdateVersion.compare(it.version, installed) > 0
+        }
+
+    private fun pickVersion(installed: String) {
+        val releases = choosable(installed)
+        val current = target()
+        val labels = releases.map { "iOS ${it.version} · ${it.build} · ${Setup.bytes(it.downloadTotal())}" }.toTypedArray()
+        Dialogs.builder(this).setTitle(getString(R.string.maintenance_pick_version))
+            .setChoices(labels, releases.indexOf(current).coerceAtLeast(0)) { _, which ->
+                if (Device.PHONE.chooseUpdateFirmware(this, releases[which])) changed()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
     private fun progress(job: SystemMaintenance): String {
         if (DownloadService.installing()) {
             val s = FirmwareInstall.status
@@ -93,7 +113,7 @@ class MaintenanceActivity : ScreenActivity() {
         if (job.downloading) {
             val s = FirmwareDownload.status
             if (s.phase == FirmwareDownload.Phase.WAITING && s.metered) return Setup.waitingForWifi(this)
-            return getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(target.downloadTotal()))
+            return getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(target().downloadTotal()))
         }
         return job.detail + if (job.bytes > 0) " · " + Setup.bytes(job.bytes) else ""
     }
@@ -147,7 +167,9 @@ class MaintenanceActivity : ScreenActivity() {
             val v = release.substringBefore(' ')
             val system = File(home, "root.previous").isDirectory
             val data = File(home, "data.previous-" + release.substringAfter(' ')).isDirectory
-            val canUpdate = device == Device.PHONE && SystemMaintenance.newer(v) && !system
+            val canUpdate = device == Device.PHONE && !system
+                && v.matches(Regex("[0-9]+(\\.[0-9]+){1,3}"))
+                && UpdateVersion.compare(target().version, v) > 0
             val last = outcome
             val resumeUpdate = canUpdate && last?.task == Task.UPDATE && last.status != Status.SUCCESS
             SectionCard(Section(listOfNotNull(
@@ -158,8 +180,13 @@ class MaintenanceActivity : ScreenActivity() {
                     Status.FAILED -> Mark.FAILED
                     Status.PAUSED, null -> null
                 }) },
+                if (canUpdate && choosable(v).size > 1) RowItem(
+                    getString(R.string.maintenance_pick_version),
+                    "iOS " + target().version + " · " + target().build,
+                    action = true,
+                ) { pickVersion(v) } else null,
                 if (canUpdate) RowItem(
-                    getString(if (resumeUpdate) R.string.ui_retry else R.string.maintenance_update, target.version),
+                    getString(if (resumeUpdate) R.string.ui_retry else R.string.maintenance_update, target().version),
                     action = true,
                 ) { update(v) } else null,
                 if (failed) RowItem(getString(R.string.ui_retry), action = true) { changed() } else null,

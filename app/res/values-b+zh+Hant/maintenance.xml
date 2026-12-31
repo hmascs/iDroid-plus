@@ -8,6 +8,7 @@
     <string name="maintenance_unavailable">請先檢查目前的系統版本和保留的復原副本。</string>
     <string name="maintenance_offer">iOS %1$s → %2$s。將從 Apple 下載 %3$s，目前可用空間 %4$s。iDroid+ 會停止 iOS，檢查空間，在本機準備新系統並複製使用者資料。舊系統及其資料會保留，可隨時切回。建議先匯出重要資料。</string>
     <string name="maintenance_update">更新至 iOS %1$s</string>
+    <string name="maintenance_pick_version">更新版本</string>
     <string name="maintenance_apply">使用非計量付費網路更新</string>
     <string name="maintenance_any">允許使用行動數據更新</string>
     <string name="maintenance_open">啟動 %1$s</string>
