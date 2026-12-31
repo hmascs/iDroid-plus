@@ -93,6 +93,18 @@ public final class FirmwareInstallTest {
             AndroidFolder.before = () -> FirmwareInstall.deleteTree(new File(failing.files, "root.new"));
             check(!new FirmwareInstall(failing).run(), "installed without a root");
             check(images(failing.files.toPath(), true), "a failed install lost the download");
+            // A stale setup request and a failed update must both leave the original intact.
+            Context old = fresh(dir, "upgrade");
+            Path photo = old.files.toPath().resolve("root/private/var/mobile/photo");
+            Files.createDirectories(photo.getParent());
+            Files.write(photo, new byte[] {17});
+            AndroidFolder.before = () -> {};
+            check(!new FirmwareInstall(old).run(), "overwrote existing data");
+            check(Files.readAllBytes(photo)[0] == 17, "existing data lost");
+            check(!new FirmwareInstall(old).run(() -> { throw new IOException("exchange refused"); }),
+                    "accepted incomplete upgrade");
+            check(Files.readAllBytes(photo)[0] == 17 && images(old.files.toPath(), true),
+                    "publication failure lost data or images");
             System.out.println("FirmwareInstallTest passed");
         } finally {
             FirmwareInstall.deleteTree(dir.toFile());

@@ -46,6 +46,12 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "userdata":
+		if err := userData(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "fwprep:", err)
+			os.Exit(1)
+		}
+		return
 	case "install":
 		err = install(os.Args[2:])
 	case "ls":
@@ -107,6 +113,7 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL]
+       fwprep userdata export|import|verify|size|version|publish|rollback|undo MODEL
        fwprep ls IMAGE [PATH]
        fwprep extract IMAGE DEST [PATH]
        fwprep ota OTA.aea DEST [DEVICETREE]

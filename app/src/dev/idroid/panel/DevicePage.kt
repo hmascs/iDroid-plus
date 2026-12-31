@@ -61,6 +61,11 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
             ),
             header = text(R.string.settings_advanced),
         ))
+        if (here && now.ios()) add(Section(listOf(
+            RowItem(text(R.string.maintenance_title), mark = Mark.NEXT, keywords = "backup restore update 升级 导入 导出 备份") {
+                a.startActivity(android.content.Intent(a, MaintenanceActivity::class.java))
+            },
+        )))
         if (here) add(Section(listOfNotNull(
             RowItem(
                 text(R.string.settings_restart_system), text(R.string.settings_restart_system_detail),

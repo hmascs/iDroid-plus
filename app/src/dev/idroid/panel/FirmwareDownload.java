@@ -120,7 +120,9 @@ final class FirmwareDownload {
     }
 
     static File dir(Context c) {
-        return new File(Kernel.home(c), "firmware");
+        File base = new File(Kernel.home(c), "firmware");
+        // The device tree keeps its name and compressed length across releases.
+        return Device.current(c) == Device.PHONE ? new File(base, Device.PHONE.build) : base;
     }
 
     /** Where a member goes, whole and checked. */
@@ -346,6 +348,8 @@ final class FirmwareDownload {
     // ---- the archive ----
 
     private static final long NO_CRC = -1;
+    // iPhone14,7 24C101, in Device.PHONE.members order.
+    private static final long[] PHONE_CRC = {0x01bce8f1L, 0x95dc7b37L, 0x703990c5L, 0x58d51d73L};
 
     static final class Member {
         String name;
@@ -411,7 +415,8 @@ final class FirmwareDownload {
                 if (device.members[i].equals(entry.name) && (onlyMember == null || onlyMember.equals(entry.name))) {
                     if (!seen.add(entry.name))
                         throw new Failed("duplicate member " + entry.name, false);
-                    if (entry.compressedSize != device.sizes[i] || (entry.method != 0 && entry.method != 8))
+                    if (entry.compressedSize != device.sizes[i] || (entry.method != 0 && entry.method != 8)
+                            || (device == Device.PHONE && entry.crc != PHONE_CRC[i]))
                         throw new Failed(entry.name + " is not as expected", false);
                     Member m = new Member();
                     m.name = entry.name;
@@ -869,6 +874,7 @@ final class FirmwareDownload {
         int read = FirmwareRange.remainingTimeoutMs(readTimeoutMs, deadlineNanos, now);
         String rangeHeader = FirmwareRange.requestHeader(from, to);
         HttpURLConnection c = (HttpURLConnection) new URL(device.ipswUrl).openConnection();
+        if (device == Device.PHONE) c.setInstanceFollowRedirects(false);
         connections.add(c);
         if (stopped) {  // stop() ran before the connection was in the set
             connections.remove(c);

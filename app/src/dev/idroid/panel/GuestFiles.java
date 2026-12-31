@@ -149,6 +149,12 @@ final class GuestFiles {
         }
     }
 
+    static boolean backfillRunning(File root) {
+        synchronized (BACKFILL_LOCK) {
+            return activeBackfills.containsKey(rootKey(root));
+        }
+    }
+
     private static String rootKey(File root) {
         try {
             return root.getCanonicalPath();
@@ -172,6 +178,7 @@ final class GuestFiles {
      * a short boot wait so slow connections complete once instead of restarting on every boot.
      */
     private static void appCryptex(Context c, File root, Device device) {
+        if (device == Device.PHONE && !device.build.equals(device.installedBuild(c))) return;
         String member = device.appCryptex();
         if (member == null) return;
         boolean mac = device == Device.MAC;

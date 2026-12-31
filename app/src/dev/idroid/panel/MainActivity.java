@@ -492,6 +492,10 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
+        if (!WatchActivity.companion && SystemMaintenance.redirect(this)) {
+            finish();
+            return;
+        }
         // A desktop window's opening size and display, which DesktopWindow.left compares with.
         openedSize = savedInstanceState != null ? savedInstanceState.getParcelable("desktop_opened_size")
                 : DesktopWindow.openedSize(this);

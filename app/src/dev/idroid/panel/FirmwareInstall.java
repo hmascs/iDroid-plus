@@ -106,7 +106,13 @@ final class FirmwareInstall {
     }
 
     /** Runs the install to its end; returns whether the root is in place. */
-    boolean run() {
+    interface Upgrade {
+        void publish() throws IOException, InterruptedException;
+    }
+
+    boolean run() { return run(null); }
+
+    boolean run(Upgrade upgrade) {
         final Device device = Device.current(context);
         final long[] WEIGHTS = weights = device.installWeights;
         status.step = -1;
@@ -131,6 +137,7 @@ final class FirmwareInstall {
             // fwprep would delete the images before the root is in place: an app ended there would
             // have neither, and download them again. They go below, once it is.
             b.command().add("-keep");
+            if (upgrade != null) b.command().add("-upgrade");
             if (fd != null) {
                 try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }
                 catch (android.system.ErrnoException e) { throw new IOException("Select a local, seekable IPSW file", e); }
@@ -170,10 +177,17 @@ final class FirmwareInstall {
             if (exit != 0 || !finished) throw new IOException(lastError != null ? lastError : "fwprep exited with " + exit);
             AndroidFolder.stop(device);
             GuestFiles.cancelAppCryptexBackfill(root);
-            if (root.exists() && !deleteTree(root)) throw new IOException("cannot remove the old " + root);
-            // Before the rename, so that no moment has a root, the images and nothing to say so.
-            if (local == null) cleanupMarker(firmware).createNewFile();
-            if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
+            if (upgrade != null) {
+                upgrade.publish();
+                // The old system now lives at root.previous, never in staging.
+                try { cleanupMarker(firmware).createNewFile(); }
+                catch (IOException e) { Log.w(TAG, "Leaving firmware for manual cleanup", e); }
+            } else {
+                if (java.nio.file.Files.exists(root.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Refusing to replace an existing system");
+                if (local == null) cleanupMarker(firmware).createNewFile();
+                if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
+            }
             finishCleanup(device, firmware);
             status.done = total();
             status.phase = Phase.DONE;

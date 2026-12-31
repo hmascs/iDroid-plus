@@ -1,0 +1,27 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="maintenance_title">System update and data</string>
+    <string name="maintenance_check">Checking the system and free space…</string>
+    <string name="maintenance_work">Preparing and checking files…</string>
+    <string name="maintenance_failure">Operation failed. %1$s</string>
+    <string name="maintenance_done">Completed. You can start the system now.</string>
+    <string name="maintenance_unavailable">Check the installed version and recovery copies before continuing.</string>
+    <string name="maintenance_offer">iOS %1$s → %2$s. Download %3$s from Apple. Free space is %4$s. iDroid+ will stop iOS, check space, prepare the new system locally and copy your data. Your previous system and data remain available for recovery. Back up important files first.</string>
+    <string name="maintenance_update">Update to iOS %1$s</string>
+    <string name="maintenance_apply">Update on an unmetered network</string>
+    <string name="maintenance_any">Allow mobile data and update</string>
+    <string name="maintenance_open">Start %1$s</string>
+    <string name="maintenance_import">Import user data</string>
+    <string name="maintenance_export">Export user data</string>
+    <string name="maintenance_verify">Check backup without importing</string>
+    <string name="maintenance_sensitive">Export stops the guest. The unencrypted backup contains only the Data volume, including apps, photos, accounts and keychains. Store it privately. Import requires the same device model and system build.</string>
+    <string name="maintenance_restore">Only import a backup you trust. The guest will stop. After verification, its data will switch to the backup. Your current data will be kept for undo.</string>
+    <string name="maintenance_swap">Stop the guest and switch to the saved copy? Changes since that snapshot will remain in the other copy. Switch again to return.</string>
+    <string name="maintenance_rollback">Switch systems with their saved data</string>
+    <string name="maintenance_undo">Switch data volumes</string>
+    <string name="maintenance_clear_system">Delete the other system and its data</string>
+    <string name="maintenance_clear_data">Delete the inactive data volume</string>
+    <string name="maintenance_clear_temp">Delete unfinished preparation files</string>
+    <string name="maintenance_delete">Permanently delete the selected files? This cannot be undone. The active installation will be kept.</string>
+    <string name="maintenance_recovery">Switching preserves both copies. Verify the current copy before deleting the other one to make room for another update or import.</string>
+</resources>

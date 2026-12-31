@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.idroid.panel
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import dev.idroid.panel.SystemMaintenance.Task
+import dev.idroid.panel.ui.NoteItem
+import dev.idroid.panel.ui.Page
+import dev.idroid.panel.ui.RowItem
+import dev.idroid.panel.ui.Section
+import dev.idroid.panel.ui.SectionCard
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+class MaintenanceActivity : ScreenActivity() {
+    private val device by lazy { Device.current(this) }
+    private val launch get() = intent.getBooleanExtra("launch", false)
+    private val home get() = device.home(this)
+    private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
+        if (it != null) begin(Task.EXPORT, it)
+    }
+    private val check = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) begin(Task.VERIFY, it)
+    }
+    private val restore = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        if (it != null) confirm(R.string.maintenance_import, R.string.maintenance_restore) { begin(Task.IMPORT, it) }
+    }
+
+    private fun begin(action: Task, uri: Uri? = null, metered: Boolean = false) {
+        SystemMaintenance.start(this, device, action, uri, metered)
+        changed()
+    }
+
+    private fun openGuest() {
+        if (SystemMaintenance.active != null) return
+        startActivity(Intent(this, MainActivity::class.java)
+            .setAction(MainActivity.ACTION_MAC_RESTARTED)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK))
+        finish()
+    }
+
+    private fun leave() {
+        if (SystemMaintenance.active != null) moveTaskToBack(true)
+        else if (launch || SystemMaintenance.result != null) openGuest() else finish()
+    }
+
+    private fun confirm(title: Int, message: Int, yes: () -> Unit) {
+        Dialogs.builder(this).setTitle(title).setMessage(message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ -> yes() }.show()
+    }
+
+    private fun update(version: String) {
+        val remaining = (device.downloadTotal() - FirmwareDownload.have(this)).coerceAtLeast(0)
+        val message = getString(R.string.maintenance_offer, version, device.version,
+            Setup.bytes(remaining), Setup.bytes(home.usableSpace))
+        val metered = remaining > 0 && FirmwareDownload.metered(this)
+        val dialog = Dialogs.sheet(this).setTitle(getString(R.string.maintenance_update, device.version))
+            .setMessage(if (metered) message + "\n\n" + getString(R.string.firmware_metered, Setup.bytes(remaining)) else message)
+            .setNegativeButton(R.string.update_later) { _, _ -> if (launch) openGuest() }
+            .setPositiveButton(R.string.maintenance_apply) { _, _ -> begin(Task.UPDATE) }
+        if (metered) dialog.setNeutralButton(R.string.maintenance_any) { _, _ -> begin(Task.UPDATE, metered = true) }
+        dialog.show()
+    }
+
+    private fun progress(job: SystemMaintenance): String {
+        if (DownloadService.installing()) {
+            val s = FirmwareInstall.status
+            return FirmwareInstall.stepText(this, s.step) + " · " + (100 * s.done / FirmwareInstall.total()).coerceIn(0, 100) + "%"
+        }
+        if (job.downloading) {
+            val s = FirmwareDownload.status
+            if (s.phase == FirmwareDownload.Phase.WAITING && s.metered) return Setup.waitingForWifi(this)
+            return getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(device.downloadTotal()))
+        }
+        return job.detail + if (job.bytes > 0) " · " + Setup.bytes(job.bytes) else ""
+    }
+
+    @Composable
+    override fun Content() {
+        var offered by rememberSaveable { mutableStateOf(!launch || SystemMaintenance.active != null) }
+        var release by remember { mutableStateOf("") }
+        var status by remember { mutableStateOf("") }
+        var busy by remember { mutableStateOf(SystemMaintenance.active != null) }
+        var failed by remember { mutableStateOf(false) }
+        LaunchedEffect(revision) {
+            if (device != Device.current(this@MaintenanceActivity) || !device.installed(this@MaintenanceActivity)) {
+                finish()
+                return@LaunchedEffect
+            }
+            while (true) {
+                val job = SystemMaintenance.active ?: break
+                offered = true
+                busy = true
+                status = progress(job)
+                delay(500)
+            }
+            busy = false
+            release = withContext(Dispatchers.IO) {
+                runCatching { SystemMaintenance.version(this@MaintenanceActivity, device) }.getOrDefault("")
+            }
+            failed = release.isBlank()
+            status = SystemMaintenance.result ?: ""
+            val v = release.substringBefore(' ')
+            if (!offered) {
+                offered = true
+                if (SystemMaintenance.newer(v) && !File(home, "root.previous").exists()) update(v)
+                else if (!File(home, "root.previous").exists()) openGuest()
+            }
+        }
+        BackHandler { leave() }
+        Page(getString(R.string.maintenance_title), getString(R.string.back), ::leave) {
+            if (busy || (!failed && release.isBlank())) {
+                SectionCard(Section(listOfNotNull(
+                    NoteItem(status.ifBlank { getString(R.string.maintenance_check) }),
+                    if (SystemMaintenance.active?.downloading == true)
+                        RowItem(getString(R.string.firmware_pause), action = true) { DownloadService.pause(this@MaintenanceActivity) }
+                    else null,
+                )))
+                return@Page
+            }
+            val v = release.substringBefore(' ')
+            val system = File(home, "root.previous").isDirectory
+            val data = File(home, "data.previous-" + release.substringAfter(' ')).isDirectory
+            val canUpdate = device == Device.PHONE && SystemMaintenance.newer(v)
+            SectionCard(Section(listOfNotNull(
+                NoteItem(if (failed) getString(R.string.maintenance_unavailable) else device.system + " " + release + " · " +
+                    getString(R.string.device_storage_ok, Setup.bytes(home.usableSpace))),
+                if (status.isNotEmpty()) NoteItem(status) else null,
+                if (canUpdate && !system) RowItem(getString(R.string.maintenance_update, device.version), action = true) { update(v) } else null,
+                RowItem(getString(R.string.maintenance_open, device.system), action = true) { openGuest() },
+            )))
+            if (!failed) SectionCard(Section(listOfNotNull(
+                RowItem(getString(R.string.maintenance_export), action = true) {
+                    confirm(R.string.maintenance_export, R.string.maintenance_sensitive) {
+                        export.launch("iDroid-" + device.model + "-" + release.substringAfter(' ') + ".iddata")
+                    }
+                },
+                RowItem(getString(R.string.maintenance_verify), action = true) { check.launch(arrayOf("*/*")) },
+                if (!data) RowItem(getString(R.string.maintenance_import), action = true) { restore.launch(arrayOf("*/*")) } else null,
+            ), footer = getString(R.string.maintenance_sensitive)))
+            val recovery = buildList<RowItem> {
+                fun action(task: Task, title: Int, danger: Boolean) {
+                    add(RowItem(getString(title), action = true, danger = danger) {
+                        confirm(title, if (danger) R.string.maintenance_delete else R.string.maintenance_swap) { begin(task) }
+                    })
+                }
+                if (system) {
+                    action(Task.ROLLBACK, R.string.maintenance_rollback, false)
+                    action(Task.CLEAR_SYSTEM, R.string.maintenance_clear_system, true)
+                }
+                if (data) {
+                    action(Task.UNDO, R.string.maintenance_undo, false)
+                    action(Task.CLEAR_DATA, R.string.maintenance_clear_data, true)
+                }
+                if (FirmwareStaging.exists(home) || File(home, "data.new").exists())
+                    action(Task.CLEAR_TEMP, R.string.maintenance_clear_temp, true)
+            }
+            if (recovery.isNotEmpty()) SectionCard(Section(recovery, footer = getString(R.string.maintenance_recovery)))
+        }
+    }
+}

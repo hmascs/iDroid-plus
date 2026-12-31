@@ -111,6 +111,10 @@
             android:windowSoftInputMode="adjustResize"
             android:screenOrientation="portrait" />
         <activity
+            android:name=".MaintenanceActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Idroid" />
+        <activity
             android:name=".SetupActivity"
             android:exported="false"
             android:theme="@style/Theme.Idroid"

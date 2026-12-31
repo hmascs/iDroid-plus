@@ -11,9 +11,8 @@ import (
 	"github.com/blacktop/go-plist"
 )
 
-// The device ikernel answers as (kernel/identity.h), where the root's firmware is not the
-// phone's: the device tree's model, board and target type, the system version of the root,
-// and the panel. A phone's root has no such file, and ikernel answers as it always has.
+// ikernel reads the device and installed version beside the registry. Old phone
+// roots without a version file keep the historical kernel defaults.
 const identityFile = "identity"
 
 const phoneModel = "iPhone14,7"
@@ -38,7 +37,7 @@ func writeIdentity(dir string, dt *dtNode) error {
 	path := filepath.Join(dir, identityFile)
 	m, _ := dt.prop("model")
 	model := cstr(m)
-	if model == "" || model == phoneModel {
+	if model == "" {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
@@ -70,6 +69,13 @@ func writeIdentity(dir string, dt *dtNode) error {
 		if _, err := plist.Unmarshal(b, &sv); err == nil {
 			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
 		}
+	}
+	// Older phone roots without a readable version keep the kernel defaults.
+	if model == phoneModel && (sv.ProductVersion == "" || sv.ProductBuildVersion == "") {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
 	}
 	if p, ok := panels[model]; ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),

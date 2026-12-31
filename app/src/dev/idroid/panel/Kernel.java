@@ -92,7 +92,7 @@ final class Kernel {
 
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
-        if (shuttingDown || displayFailure() != null) return State.FAILED;
+        if (shuttingDown || SystemMaintenance.active != null || displayFailure() != null) return State.FAILED;
         if (WatchActivity.companion) {
             return WatchActivity.locked(c, () -> {
                 if (!WatchActivity.available(c) || !panelAnswers(new File(c.getFilesDir(), "panel.sock")))
@@ -147,7 +147,7 @@ final class Kernel {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         // The images of an install the app ended in, after its root was in place.
         Device booted = Device.current(c);
-        File firmware = new File(booted.home(c), "firmware");
+        File firmware = FirmwareDownload.dir(c);
         if (FirmwareInstall.cleanupPending(firmware))
             new Thread(() -> FirmwareInstall.finishCleanup(booted, firmware), "firmware cleanup").start();
         if (Device.current(c) == Device.PHONE) GuestAirDrop.start(c);
@@ -418,7 +418,7 @@ final class Kernel {
         if (!safe && program.isEmpty() && !customArgs
                 && ((device == Device.PHONE && Device.WATCH.installed(c))
                     || (device == Device.WATCH && WatchActivity.companion))
-                && "24B156".equals(Device.PHONE.installedBuild(c))
+                && java.util.Arrays.asList("24B156", Device.PHONE.build).contains(Device.PHONE.installedBuild(c))
                 && "24S118".equals(Device.WATCH.installedBuild(c))
                 && GuestFiles.stopwatch(c, device, root)) {
             boolean alarms = WatchSettings.flag(c, NativeAlarms.ENABLED, false);
@@ -651,6 +651,7 @@ final class Kernel {
      * never takes the old one's last moments for the new one running.
      */
     static synchronized void switchTo(Context c, Device d) {
+        if (SystemMaintenance.active != null) return;
         WatchActivity.locked(c, () -> {
             switchLocked(c, d);
             return null;
@@ -788,6 +789,7 @@ final class Kernel {
      * between the IPA worker's tasks (Installer.between), which leave a deleted system alone.
      */
     static synchronized boolean deleteSystem(Context c, Device d) {
+        if (SystemMaintenance.active != null) return false;
         return WatchActivity.locked(c, () -> deleteLocked(c, d));
     }
 
@@ -1342,6 +1344,15 @@ final class Kernel {
         long deadline = android.os.SystemClock.uptimeMillis() + PANEL_GONE_MS;
         while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(20);
+    }
+
+    static synchronized void stopForMaintenance(Context c, Device device) throws IOException {
+        restart(c);
+        AndroidFolder.stop(device);
+        File root = new File(device.home(c), "root");
+        GuestFiles.cancelAppCryptexBackfill(root);
+        if (panelAnswers(c) || countOwnProcesses(device == Device.WATCH) != 0 || GuestFiles.backfillRunning(root))
+            throw new IOException(c.getString(R.string.settings_device_busy));
     }
 
     /** Restarts the current installed system without reopening Setup. */

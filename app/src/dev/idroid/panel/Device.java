@@ -18,18 +18,18 @@ import java.nio.file.Files;
  * phone.
  */
 enum Device {
-    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.2.1", "24B156", null,
-            "https://updates.cdn-apple.com/2026FallFCS/c88fcdd7-5c0b-4f57-81f3-42fc081327fc/"
-                    + "iPhone14,7_27.2.1_24B156_Restore.ipsw",
-            11435790353L,
+    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.3.1", "24C101", null,
+            "https://updates.cdn-apple.com/2026FallFCS/991bb617-e029-4f55-b750-b7481b36af1e/"
+                    + "iPhone14,7_27.3.1_24C101_Restore.ipsw",
+            11565832408L,
             new String[] {
                     "Firmware/all_flash/DeviceTree.d27ap.im4p",
-                    "141-08824-252.dmg",
-                    "141-09773-235.dmg.aea",
-                    "141-10327-223.dmg.aea"
+                    "141-82350-115.dmg",
+                    "141-81792-113.dmg.aea",
+                    "141-80802-107.dmg.aea"
             },
-            // The App cryptex (141-08824-252.dmg) inflates to 16777216 bytes.
-            new long[] {51588L, 8965061L, 2415919104L, 8388608000L},
+            // The App cryptex (141-82350-115.dmg) inflates to 16777216 bytes.
+            new long[] {51588L, 9162870L, 2483027968L, 8455716864L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L, 1170f / 2532f, 1170),
     /** Vision Pro (N301AP). The single guest display is a 2x landscape viewport. */
@@ -68,7 +68,7 @@ enum Device {
                     "141-10472-224.dmg.aea"
             },
             // The ZIP stores 40094 bytes for the tree. fwprep checks its 40079 bytes after inflation.
-            // The App cryptex is the phone's image, stored in 8965061 bytes here too.
+            // The iPad retains its 27.2.1 App cryptex.
             new long[] {40094L, 8965061L, 2415919104L, 8053063680L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L, 1488f / 2266f, 1488),
@@ -238,13 +238,25 @@ enum Device {
      * which an imported or older root can have apart from {@link #build}; null when unknown.
      */
     String installedBuild(Context c) {
+        return installedProperty(c, "ProductBuildVersion", "os_build");
+    }
+
+    String installedVersion(Context c) {
+        return installedProperty(c, "ProductVersion", "os_version");
+    }
+
+    private String installedProperty(Context c, String key, String field) {
         File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
         File plist = new File(home, "root/System/Library/CoreServices/SystemVersion.plist");
         try {
             String xml = new String(java.nio.file.Files.readAllBytes(plist.toPath()), java.nio.charset.StandardCharsets.UTF_8);
             java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("<key>ProductBuildVersion</key>\\s*<string>([^<]+)</string>").matcher(xml);
-            return m.find() ? m.group(1).trim() : null;
+                    .compile("<key>" + key + "</key>\\s*<string>([^<]+)</string>").matcher(xml);
+            if (m.find()) return m.group(1).trim();
+            File identity = new File(home, "root/System/Library/Caches/idroid/identity");
+            for (String line : Files.readAllLines(identity.toPath(), StandardCharsets.UTF_8))
+                if (line.startsWith(field + "=")) return line.substring(field.length() + 1);
+            return null;
         } catch (java.io.IOException | RuntimeException e) {
             return null;
         }

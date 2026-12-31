@@ -20,20 +20,20 @@ import (
 // The IPSW and the members of it the app downloads, with their sizes unpacked: as in
 // FirmwareDownload.java, which changes with them (it has the device tree's packed size).
 const (
-	ipswSize       = 11435790353
-	systemImage    = "141-10327-223.dmg.aea"
-	systemSize     = 8388608000
-	cryptexImage   = "141-09773-235.dmg.aea"
-	cryptexSize    = 2415919104
+	ipswSize       = 11565832408
+	systemImage    = "141-80802-107.dmg.aea"
+	systemSize     = 8455716864
+	cryptexImage   = "141-81792-113.dmg.aea"
+	cryptexSize    = 2483027968
 	deviceTree     = "DeviceTree.d27ap.im4p"
 	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
 	deviceTreeSize = 51568
 )
 
 // The App cryptex (Cryptex1,AppOS in the IPSW's BuildManifest): Safari's settings pane and
-// its daemons. The iPad's IPSW has the same image.
+// its daemons.
 const (
-	appCryptexImage = "141-08824-252.dmg"
+	appCryptexImage = "141-82350-115.dmg"
 	appCryptexSize  = 16777216
 )
 
@@ -75,7 +75,7 @@ var firmwares = map[string]firmwareSet{
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
 	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, "", 0},
 	// iPad mini (6th generation), Wi-Fi: iPadOS 27.2.1 (24B156), laid out as the phone's.
-	"iPad14,1": {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40079, "", 0},
+	"iPad14,1": {11076975641, "141-10472-224.dmg.aea", 8053063680, "141-09336-234.dmg.aea", 2415919104, "141-08824-252.dmg", appCryptexSize, "DeviceTree.j310ap.im4p", 40079, "", 0},
 	// HomeView: 27.3 (24V669), laid out as the watch's.
 	"HomeAccessory17,1": {8534079936, "141-74088-081.dmg.aea", 7449083904, "", 0, "", 0, "DeviceTree.j490ap.im4p", 48817, "", 0},
 	// Apple TV 4K (3rd generation): tvOS 27.3 (24K312).
@@ -202,11 +202,15 @@ func install(args []string) error {
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
 	local := fl.Bool("local-ipsw", false, "read a seekable IPSW on stdin or a passed descriptor")
 	socket := fl.String("local-ipsw-socket", "", "private Unix socket for IPSW descriptor")
+	upgrade := fl.Bool("upgrade", false, "copy the installed phone data into root.new")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	fl.Parse(args)
 	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
 		usage()
+	}
+	if *upgrade && (*device != phoneDevice || filepath.Base(*root) != "root.new") {
+		return fmt.Errorf("invalid upgrade destination")
 	}
 	fw, ok := firmwares[*device]
 	if !ok {
@@ -369,6 +373,11 @@ func install(args []string) error {
 	}
 
 	step("registry")
+	if *upgrade {
+		if err := migrateData(filepath.Join(filepath.Dir(*root), "root"), *root); err != nil {
+			return fmt.Errorf("migrate user data: %w", err)
+		}
+	}
 	if _, err := ensureDeviceIdentity(*root); err != nil {
 		return fmt.Errorf("device identity: %w", err)
 	}

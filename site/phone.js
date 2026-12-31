@@ -35,7 +35,7 @@
       set: { air: "Airplane Mode", wifi: "Wi-Fi", bt: "Bluetooth", cell: "Cellular", general: "General", display: "Display & Brightness", wall: "Wallpaper", battery: "Battery",
              about: "About", update: "Software Update", pct: "Battery Percentage", bright: "Brightness", rate: ["Refresh Rate", "Up to 120 Hz"],
              rateFoot: "iDroid+ draws iOS with your phone's GPU, at your screen's refresh rate.",
-             info: [["Name", "iPhone"], ["iOS Version", "27.2.1"], ["Model Name", "iPhone 14"], ["Runs on", "Android, in iDroid+"], ["Processor", "arm64, native"]],
+             info: [["Name", "iPhone"], ["iOS Version", "27.3.1"], ["Model Name", "iPhone 14"], ["Runs on", "Android, in iDroid+"], ["Processor", "arm64, native"]],
              upToDate: "iOS is up to date" },
       wx: { place: "My Location", cond: "Partly Cloudy", hl: "H:24°  L:16°", now: "Now", hourly: "Hourly forecast", daily: "5-day forecast", today: "Today" },
       note: "Things iDroid+ gets right\n\n• Opening it is opening an app\n• No flashing, no root, no unlocking\n• iOS code runs straight on the CPU\n• Up to 120 FPS on the phone's GPU\n• Switch away: Android is right there\n\n(Type here: it's a real text box.)",
@@ -64,7 +64,7 @@
       set: { air: "飞行模式", wifi: "无线局域网", bt: "蓝牙", cell: "蜂窝网络", general: "通用", display: "显示与亮度", wall: "墙纸", battery: "电池",
              about: "关于本机", update: "软件更新", pct: "电池百分比", bright: "亮度", rate: ["刷新率", "最高 120 Hz"],
              rateFoot: "iDroid+ 用手机的 GPU 绘制 iOS，跟随屏幕的刷新率。",
-             info: [["名称", "iPhone"], ["iOS 版本", "27.2.1"], ["型号名称", "iPhone 14"], ["运行于", "Android 上的 iDroid+"], ["处理器", "arm64，原生运行"]],
+             info: [["名称", "iPhone"], ["iOS 版本", "27.3.1"], ["型号名称", "iPhone 14"], ["运行于", "Android 上的 iDroid+"], ["处理器", "arm64，原生运行"]],
              upToDate: "iOS 已是最新版本" },
       wx: { place: "我的位置", cond: "局部多云", hl: "最高 24°  最低 16°", now: "现在", hourly: "每小时预报", daily: "5 天预报", today: "今天" },
       note: "iDroid+ 做对了什么\n\n• 打开它，就是打开一个 App\n• 不刷机、不 root、不解锁\n• iOS 代码直接跑在处理器上\n• 手机 GPU 渲染，最高 120 FPS\n• 切出去，Android 就在那里\n\n（可以在这里打字，这是真的输入框。）",
@@ -424,7 +424,7 @@
   var SP = {
     general: function (bd) { bd.innerHTML = grp([cell(T.set.about, "", { go: "about" }), cell(T.set.update, "", { go: "update" })]); },
     about: function (bd) { bd.innerHTML = grp(T.set.info.map(function (r) { return cell(r[0], "<em>" + esc(r[1]) + "</em>"); })); },
-    update: function (bd) { bd.innerHTML = '<div class="upd"><img src="idroid-logo.svg" alt=""><b>iOS 27.2.1</b><span>' + T.set.upToDate + "</span></div>"; },
+    update: function (bd) { bd.innerHTML = '<div class="upd"><img src="idroid-logo.svg" alt=""><b>iOS 27.3.1</b><span>' + T.set.upToDate + "</span></div>"; },
     display: function (bd) {
       bd.innerHTML = grp(["<li>" + ic("bright", "chev") + '<input class="rng" type="range" min="0" max="100" aria-label="' + T.set.bright + '">' + ic("bright", "chev") + "</li>"]) +
         grp([cell(T.set.rate[0], "<em>" + T.set.rate[1] + "</em>")], T.set.rateFoot);

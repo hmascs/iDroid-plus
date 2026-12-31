@@ -1,0 +1,27 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="maintenance_title">系统更新与用户数据</string>
+    <string name="maintenance_check">正在检查系统与可用空间…</string>
+    <string name="maintenance_work">正在处理并校验文件…</string>
+    <string name="maintenance_failure">操作失败。%1$s</string>
+    <string name="maintenance_done">操作完成，可以启动系统。</string>
+    <string name="maintenance_unavailable">请先检查当前系统版本和保留的恢复副本。</string>
+    <string name="maintenance_offer">iOS %1$s → %2$s。将从 Apple 下载 %3$s，当前可用空间 %4$s。iDroid+ 会停止 iOS，检查空间，在本机准备新系统并复制用户数据。旧系统及其数据会保留，可随时切回。建议先导出重要数据。</string>
+    <string name="maintenance_update">更新至 iOS %1$s</string>
+    <string name="maintenance_apply">使用非计费网络更新</string>
+    <string name="maintenance_any">允许使用移动数据更新</string>
+    <string name="maintenance_open">启动 %1$s</string>
+    <string name="maintenance_import">导入用户数据</string>
+    <string name="maintenance_export">导出用户数据</string>
+    <string name="maintenance_verify">仅校验备份</string>
+    <string name="maintenance_sensitive">导出时会停止客体系统。备份未经加密，仅含数据卷中的应用、照片、账户、钥匙串等，不含系统镜像。请妥善保管。导入要求机型和系统构建版本一致。</string>
+    <string name="maintenance_restore">只导入自己信任的备份。客体系统将停止，校验成功后切换到备份数据。当前数据会保留，可撤销导入。</string>
+    <string name="maintenance_swap">停止客体系统并切换到保留的副本？此后产生的数据会保留在另一份副本里，再切换一次即可返回。</string>
+    <string name="maintenance_rollback">切换系统及对应的数据</string>
+    <string name="maintenance_undo">切换到另一份用户数据</string>
+    <string name="maintenance_clear_system">删除另一套系统及其数据</string>
+    <string name="maintenance_clear_data">删除未使用的数据副本</string>
+    <string name="maintenance_clear_temp">清除中断的准备文件</string>
+    <string name="maintenance_delete">永久删除所选文件？此操作无法撤销。当前使用的系统及数据会保留。</string>
+    <string name="maintenance_recovery">切换时保留两份副本。确认当前副本完整后，可删除另一份以便再次更新或导入。</string>
+</resources>

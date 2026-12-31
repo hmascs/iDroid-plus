@@ -34,7 +34,7 @@ public final class DownloadService extends Service {
     private static final String CHANNEL = "download";
     private static final int NOTIFICATION = 1;
 
-    private static FirmwareDownload running;  // main thread; also while the install runs
+    private static volatile FirmwareDownload running;  // main thread; also while the install runs
     private static volatile FirmwareInstall installing;
     private static volatile boolean localRun;
     private static volatile boolean cancelled;
@@ -76,7 +76,7 @@ public final class DownloadService extends Service {
     }
 
     static boolean running() {
-        return running != null;
+        return running != null || SystemMaintenance.active != null;
     }
 
     static boolean installing() {
@@ -91,7 +91,14 @@ public final class DownloadService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
+        final SystemMaintenance job = SystemMaintenance.active;
+        if (SystemMaintenance.ACTION.equals(action) && job == null) {
+            if (running == null) stopSelf();
+            return START_NOT_STICKY;
+        }
         if (PAUSE.equals(action)) {
+            if (job != null && !job.downloading) return START_NOT_STICKY;
+            if (job != null) job.cancel();
             if (cleaning) return START_NOT_STICKY;
             if (localRun) { cancelled = true; if (installing != null) installing.stop(); return START_NOT_STICKY; }
             if (installing != null) return START_NOT_STICKY;  // it would start over: it goes on
@@ -99,6 +106,7 @@ public final class DownloadService extends Service {
             else stopSelf();
             return START_NOT_STICKY;
         }
+        if (job != null && !SystemMaintenance.ACTION.equals(action)) return START_NOT_STICKY;
         final Uri local = intent == null ? null : intent.getData();
         final boolean cleanup = CLEAN.equals(action);
         if (cleanup) cleanupRequestedUntil = 0;
@@ -121,16 +129,18 @@ public final class DownloadService extends Service {
         }
         if (running != null) return START_NOT_STICKY;
         final FirmwareDownload d = new FirmwareDownload(this,
-                intent != null && intent.getBooleanExtra(ANY_NETWORK, false));
+                job != null ? job.metered : intent != null && intent.getBooleanExtra(ANY_NETWORK, false));
         running = d;
         cancelled = false;
         wake = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "iDroid:download");
         wake.acquire();
         wifi = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "iDroid:download");
-        if (local == null && !cleanup) wifi.acquire();
+        if (local == null && !cleanup && (job == null || job.task == SystemMaintenance.Task.UPDATE)) wifi.acquire();
         new Thread(() -> {
             try {
-                if (cleanup) {
+                if (job != null) {
+                    job.run(this, d);
+                } else if (cleanup) {
                     int notice = clearStaging(intent.getStringExtra("model"));
                     main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
                 } else if (local != null) {
@@ -148,6 +158,7 @@ public final class DownloadService extends Service {
                 main.post(() -> {
                     main.removeCallbacks(update);
                     running = null;
+                    if (job != null) SystemMaintenance.active = null;
                     installing = null;
                     localRun = false;
                     cleaning = false;
@@ -164,11 +175,18 @@ public final class DownloadService extends Service {
         return START_NOT_STICKY;
     }
 
+    void installUpgrade(FirmwareInstall.Upgrade publish) throws IOException {
+        installing = new FirmwareInstall(this);
+        if (cancelled || !installing.run(publish)) throw new IOException(FirmwareInstall.status.error);
+    }
+
     // Android 15+ limits background dataSync time. End the service promptly;
     // the worker retains completed download chunks and releases its locks in finally.
     @Override
     public void onTimeout(int startId, int fgsType) {
         cancelled = true;
+        SystemMaintenance job = SystemMaintenance.active;
+        if (job != null) job.cancel();
         FirmwareDownload download = running;
         FirmwareInstall install = installing;
         main.removeCallbacks(update);
@@ -209,7 +227,12 @@ public final class DownloadService extends Service {
         boolean install = installing != null;
         String text;
         int permille;
-        if (cleaning) {
+        SystemMaintenance job = SystemMaintenance.active;
+        if (job != null && !job.downloading && !install) {
+            text = job.detail;
+            if (job.bytes > 0) text += " · " + Setup.bytes(job.bytes);
+            permille = 0;
+        } else if (cleaning) {
             text = getString(R.string.staging_working);
             permille = 0;
         } else if (install) {
@@ -227,21 +250,21 @@ public final class DownloadService extends Service {
                 text += " · " + getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
                         Setup.duration(this, (long) ((FirmwareDownload.total(this) - s.done) / s.speed)));
         }
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, SetupActivity.class)
+        PendingIntent open = PendingIntent.getActivity(this, job == null ? 0 : 2, new Intent(this, job == null ? SetupActivity.class : MaintenanceActivity.class)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE);
         PendingIntent pause = PendingIntent.getService(this, 1,
                 new Intent(this, DownloadService.class).setAction(PAUSE), PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                .setContentTitle(Device.current(this).words(getString(cleaning ? R.string.firmware_title
+                .setContentTitle(job != null ? getString(R.string.maintenance_title) : Device.current(this).words(getString(cleaning ? R.string.firmware_title
                         : install || localRun ? R.string.notification_title_install : R.string.notification_title)))
                 .setContentText(text)
-                .setProgress(1000, permille, cleaning)
+                .setProgress(1000, permille, cleaning || (job != null && !job.downloading && !install))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setContentIntent(open);
-        if (!cleaning && (!install || localRun))
+        if (!cleaning && (job == null || job.downloading) && (!install || localRun))
             b.addAction(new Notification.Action.Builder(
                     Icon.createWithResource(this, R.drawable.ic_launcher_monochrome),
                     getString(localRun ? R.string.local_cancel : R.string.firmware_pause), pause).build());
