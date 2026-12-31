@@ -68,7 +68,25 @@
 
 ## 4. CI 结果
 
-（待回填）
+- PR：https://github.com/hmascs/iDroid-plus/pull/4 （head 0e56af90，从 13004d19 切出）。
+  - 第一次的 PR #3（head f4d9ad4）被关闭重开：缺 `Signed-off-by` 且
+    `arm64_hook_pc.h` 的 SPDX 写成 GPL-3.0-or-later（storehooks 区域要求 MPL-2.0）；
+    已用 `commit --amend -s` 修正后重新推成 PR #4（没有强推：先关 PR、删旧分支再推）。
+  - 本地跑 `scripts/check-pr-hygiene.py --base 13004d19 --head HEAD`：DCO ok、SPDX ok；
+    只剩一条与 main 同样存在的既存失败
+    `gpu/patches/panvk/Do-not-use-DRM-syncobj-payload-copies-on-kbase.patch: missing Upstream-Status`
+    （在干净 main worktree 上 `--patches-only` 同样报）。
+- APK run `53010881095`（`pull_request`，head 0e56af90）：`ios-kept` 命中缓存后 `ios` 需要
+  在 Mac runner 上重新编（`guest/` 变了），排队中 → 完成后再回填是否编出
+  `idroid-storehooks.dylib`。
+- Test run `53010881122`：`build-host` 在 link `locktest` 时失败
+  `undefined symbol: idroid::proc::swap_policy_active(long)`（`kernel/proc.cpp:3116`
+  有定义，`locktest.cpp:1050` 引用）——这是 **main 上就有的失败**（main 最近一次 Test
+  run 52994844805 的 build-host / checks / guest 也都失败），与本分支无关；本机用同一组
+  参数（`-std=gnu++20 -O2 -fno-exceptions -fno-rtti -static -Wl,--gc-sections`）编
+  `tests/host/storehookarm64test.cpp` 并跑 → `storehookarm64test: 7 groups ok`。
+- PR hygiene run（head 0e56af90）：除上面那条既存 `gpu/patches/` 失败外应无本分支的新问题
+  （DCO/SPDX 本地已过）。
 
 ## 5. 未验证风险 / 回滚
 
