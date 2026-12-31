@@ -61,7 +61,8 @@ final class DaemonClient {
 
     static final int DEFAULT_TIMEOUT_MS = 15_000;
     static final int PROBE_TIMEOUT_MS = 1_500;
-    static final int INSTALL_TIMEOUT_MS = 300_000;
+    // The guest retries a slow GitHub download a few times before it gives up.
+    static final int INSTALL_TIMEOUT_MS = 1_200_000;
     static final int PACKAGES_TIMEOUT_MS = 180_000;
     static final int UNINSTALL_TIMEOUT_MS = 120_000;
 

@@ -64,3 +64,11 @@
 - 核验：`apksigner verify` V3 证书 `72d727d4…`（用户 keystore）；`zipalign -c -P 16 4` PASS；`aapt2 dump badging` 显示 versionCode 2495 / versionName 0.14.1、`USE_BIOMETRIC`、`USE_FINGERPRINT maxSdkVersion=27`；APK 内 `assets/daemons/idroid-status-bar.dylib` sha256 与 CI 产物一致。
 - 交付：`/workspace/iDroid-plus-0.14.1-2495-signed.apk`，sha256 `14361df1d5fc691d20b8ed9e606d07ecfa2d1a9b6bf7398428f868a2cd6d79ae`；同名 `.sha256`。
 - 备注：`main` push run `52956446346` 的 `build` job 仍在 CI 侧运行（另一个未签名包，不用于交付）；本地产物覆盖为最终交付。`ai-sync/webpanel-perf-rust` 仍未合并（不在本轮范围）。
+
+## 里程碑 2026-12-31 20:00 GMT+8 — 引导环境安装失败：下载重试 + 本地 Irisin 包（2496 构建中）
+
+- 用户反馈（真机截图）：设置 → 引导环境安装失败，`NSURLErrorDomain -1001 The request timed out`，下载 `release-assets.githubusercontent.com/.../wiki.qaq.irisin_5.3.2_iphoneos-arm64e.deb`（5,112,744 字节）。release 元数据（api.github.com）已拿到，说明客体能到 API，但到 GitHub release CDN 的连接/首字节超过 30 s（原 `timeoutIntervalForRequest=30`、`resource=180`、总 190 s），慢速国际链路必现。
+- 改动：`guest/daemon/Daemon/Bootstrap/GuestIrisinInstaller+Release.swift` 新增 3 次尝试（间隔 3 s/8 s，`GuestAPIError` 不重试、网络/超时重试；progress `detail` 显示 `Download attempt N of 3…`），单次 `request=90`、`resource=300`、总期限 310 s，超时 `URLError(.timedOut)`；元数据与 deb 都走该 `fetch`。
+- Android：`DaemonClient.INSTALL_TIMEOUT_MS` 300_000→1_200_000；`PackagesPage` 新增“从文件安装…”入口（系统文件选择器选本地 `.deb` ≤64 MiB → 复制到 `home/root/var/root/Library/Caches/vphoned-irisin-<UPPER-UUID>.deb` → `bootstrap.install` 带 `package_path`；失败清理），`SettingsActivity.onActivityResult` 转发 `PackagesPage.picked`；字符串新增 4 条（默认+zh）。
+- 验证：`scripts/check-translations.py` 通过；`VERSION_NAME=0.14.1 VERSION_CODE=2496 scripts/build-apk.sh` 本地预构建 `BUILD SUCCESSFUL`（使用旧 `idroid-daemon`，未交付）。Swift 改动需要 CI `xcode-27` 的 `ios` 任务重编 `idroid-daemon`（cache key 含 `guest/`，会未命中重编），然后重新打包 2496 并核验。
+- 风险：本地无法编译 Swift（Linux 无 Xcode）；若 CI `ios` 编译失败需修正后重推。本地 Irisin 安装路径依赖既有 `bootstrap.install` 的 `package_path`（guest 已有 `copyLocalPackage` 校验），未在真机验证。

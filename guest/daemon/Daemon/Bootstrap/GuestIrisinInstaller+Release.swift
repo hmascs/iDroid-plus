@@ -80,10 +80,38 @@ extension GuestIrisinInstaller {
         }
     }
 
+    /// How many times a request that got no answer is tried. GitHub's release CDN is slow or
+    /// unreachable from some networks, and a second try may find a better route.
+    private static let downloadAttempts = 3
+
     static func fetch(_ url: URL, reportDownload: Bool = false) throws -> Data {
+        var lastError: Error = URLError(.unknown)
+        for attempt in 1 ... downloadAttempts {
+            if attempt > 1 {
+                if reportDownload {
+                    updatePackageProgress(detail: "Download attempt \(attempt) of \(downloadAttempts)…", progressPermille: nil)
+                }
+                // A moment for a busy or failing route to settle before asking again.
+                Thread.sleep(forTimeInterval: attempt == 2 ? 3 : 8)
+            }
+            do {
+                return try fetchOnce(url, reportDownload: reportDownload)
+            } catch let error as GuestAPIError {
+                // GitHub answered: a refusal or a wrong package is not made right by asking again.
+                throw error
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    private static func fetchOnce(_ url: URL, reportDownload: Bool) throws -> Data {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 180
+        // A slow route to the CDN may take longer than half a minute to answer, and a package
+        // of a few megabytes longer than three minutes to arrive: wait for it, then try again.
+        configuration.timeoutIntervalForRequest = 90
+        configuration.timeoutIntervalForResource = 300
         // A guest that has just booted may not have a route yet.
         configuration.waitsForConnectivity = true
         let session = URLSession(configuration: configuration)
@@ -96,7 +124,7 @@ extension GuestIrisinInstaller {
             result.finish(data: data, response: response, error: error)
         }
         task.resume()
-        let deadline = Date().addingTimeInterval(190)
+        let deadline = Date().addingTimeInterval(310)
         while result.semaphore.wait(timeout: .now() + 0.2) != .success {
             if reportDownload {
                 downloadProgress(received: task.countOfBytesReceived,
@@ -104,7 +132,8 @@ extension GuestIrisinInstaller {
             }
             if Date() >= deadline {
                 task.cancel()
-                throw GuestAPIError.operationFailed("Irisin download timed out")
+                // Timed out, not refused: the next attempt may still get through.
+                throw URLError(.timedOut)
             }
         }
         if reportDownload {

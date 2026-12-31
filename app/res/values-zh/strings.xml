@@ -394,6 +394,10 @@
     <string name="settings_bootstrap_install_message">选择引导环境布局。将在客体系统中安装最新的 Irisin 发行版。</string>
     <string name="settings_bootstrap_install_message_tv">将在客体系统中安装最新的 tvOS 版 Irisin 发行版（RootHide 布局）。</string>
     <string name="settings_bootstrap_also_owngoal">同时安装 OwnGoal Bootstrap</string>
+    <string name="settings_bootstrap_local_install">从文件安装…</string>
+    <string name="settings_bootstrap_local_unavailable">此设备上没有可用的文件选择器。</string>
+    <string name="settings_bootstrap_local_invalid">无法读取所选的文件。</string>
+    <string name="settings_bootstrap_local_too_large">所选的文件超过 64 MiB。</string>
     <string name="settings_bootstrap_not_running_title">客体系统未运行</string>
     <string name="settings_bootstrap_not_running_message">请先启动 iOS 并等待启动完成，然后再试。</string>
     <string name="settings_bootstrap_phase_preparing">正在准备引导环境…</string>

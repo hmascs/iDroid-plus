@@ -399,6 +399,10 @@
     <string name="settings_bootstrap_install_message">Choose the bootstrap layout. This installs the latest Irisin release in the guest.</string>
     <string name="settings_bootstrap_install_message_tv">This installs the latest Irisin release for tvOS using the RootHide layout.</string>
     <string name="settings_bootstrap_also_owngoal">Also install OwnGoal Bootstrap</string>
+    <string name="settings_bootstrap_local_install">Install from a File…</string>
+    <string name="settings_bootstrap_local_unavailable">No file picker is available on this device.</string>
+    <string name="settings_bootstrap_local_invalid">Could not read the selected file.</string>
+    <string name="settings_bootstrap_local_too_large">The selected file is larger than 64 MiB.</string>
     <string name="settings_bootstrap_not_running_title">System not running</string>
     <string name="settings_bootstrap_not_running_message">Start iOS first and wait until it finishes booting, then try again.</string>
     <string name="settings_bootstrap_phase_preparing">Preparing bootstrap…</string>

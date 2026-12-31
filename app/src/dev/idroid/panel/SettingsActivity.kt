@@ -153,6 +153,7 @@ class SettingsActivity : ScreenActivity() {
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        PackagesPage.picked(this, requestCode, resultCode, data)
         InstallActivity.picked(this, requestCode, resultCode, data)
         AndroidFolder.picked(this, requestCode, resultCode, data)
     }

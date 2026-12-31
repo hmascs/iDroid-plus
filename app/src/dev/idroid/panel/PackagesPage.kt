@@ -2,6 +2,10 @@
 
 package dev.idroid.panel
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.text.format.Formatter
 import android.view.View
 import android.widget.LinearLayout
@@ -12,6 +16,8 @@ import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SwitchItem
 import java.io.File
 import java.io.IOException
+import java.util.Locale
+import java.util.UUID
 import kotlin.concurrent.thread
 
 /** The bootstrap: what packages and tweaks need in the system, put there and removed by the daemon in it. */
@@ -52,6 +58,8 @@ internal class PackagesPage(a: SettingsActivity) : SettingsPage(a) {
                 a.changed()
             }
         }
+        // A package chosen from the files app, when GitHub's release CDN cannot be reached.
+        takePending()?.let { installLocal(it) }
     }
 
     /** Its files are others than before. */
@@ -123,6 +131,11 @@ internal class PackagesPage(a: SettingsActivity) : SettingsPage(a) {
             Section(listOf(
                 SwitchItem(text(R.string.settings_bootstrap_also_owngoal), ownGoal) { ownGoal = it; a.changed() },
                 install,
+                action(
+                    R.string.settings_bootstrap_local_install,
+                    "irisin deb local file offline 本地 离线 文件 安装",
+                    onClick = { pickLocal(a) },
+                ),
             )),
         )
     }
@@ -150,7 +163,48 @@ internal class PackagesPage(a: SettingsActivity) : SettingsPage(a) {
             device.words(a.getString(R.string.settings_bootstrap_not_running_message)),
         ) else say(title, a.getString(message, e.message ?: "$e"))
 
-    private fun install() {
+    /**
+     * Copies the Irisin package the user chose into the one place the daemon takes a local
+     * package from: /var/root/Library/Caches/vphoned-irisin-<UUID>.deb, under the guest's root
+     * on this phone ([root]).
+     */
+    private fun stage(uri: Uri): String {
+        val guestPath = "/var/root/Library/Caches/vphoned-irisin-${UUID.randomUUID().toString().uppercase(Locale.ROOT)}.deb"
+        val file = File(root, guestPath.removePrefix("/"))
+        val folder = file.parentFile
+        if (folder != null && !folder.isDirectory && !folder.mkdirs()) throw IOException("cannot create " + folder)
+        try {
+            val source = a.contentResolver.openInputStream(uri)
+                ?: throw IOException(a.getString(R.string.settings_bootstrap_local_invalid))
+            source.use { input ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > 64L * 1024 * 1024) {
+                            throw IOException(a.getString(R.string.settings_bootstrap_local_too_large))
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    if (total == 0L) throw IOException(a.getString(R.string.settings_bootstrap_local_invalid))
+                }
+            }
+        } catch (e: IOException) {
+            file.delete()
+            throw e
+        }
+        return guestPath
+    }
+
+    private fun install() = startInstall(null)
+
+    /** Installs the Irisin package the user chose from their files, instead of downloading one. */
+    private fun installLocal(uri: Uri) = startInstall(uri)
+
+    private fun startInstall(local: Uri?) {
         if (DaemonClient.hasLegacyBootstrap(root)) return deleteLegacy()
         val client = DaemonClient.forRoot(root)
         val wanted = if (device == Device.TV) DaemonClient.LAYOUT_ROOTHIDE else layout
@@ -180,7 +234,13 @@ internal class PackagesPage(a: SettingsActivity) : SettingsPage(a) {
                     }
                 }
                 try {
-                    client.installBootstrap(wanted, also, null, ::told)
+                    val staged = local?.let { stage(it) }
+                    try {
+                        client.installBootstrap(wanted, also, staged, ::told)
+                    } finally {
+                        // The daemon moves the package off this path; an install that failed before it did leaves it.
+                        if (staged != null) File(root, staged.removePrefix("/")).delete()
+                    }
                 } finally {
                     watch.interrupt()
                 }
@@ -329,5 +389,30 @@ internal class PackagesPage(a: SettingsActivity) : SettingsPage(a) {
     companion object {
         /** What people look for it by. */
         const val NAMES = "bootstrap irisin owngoal sileo cydia apt dpkg procursus roothide rootless jailbreak tweak ssh 越狱 插件 包管理"
+
+        private const val PICK_LOCAL = 0x4951
+
+        @Volatile private var pending: Uri? = null
+
+        /** Asks the files app for an Irisin package already downloaded (GitHub's release CDN is out of reach on some networks). */
+        fun pickLocal(activity: Activity) {
+            val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            try {
+                activity.startActivityForResult(pick, PICK_LOCAL)
+            } catch (_: ActivityNotFoundException) {
+                Notices.show(activity, R.string.settings_bootstrap_local_unavailable)
+            }
+        }
+
+        /** Takes the result of [pickLocal]; the page installs the file when it comes back to the front. */
+        fun picked(activity: Activity, request: Int, result: Int, data: Intent?): Boolean {
+            if (request != PICK_LOCAL) return false
+            if (result != Activity.RESULT_OK) return true
+            val uri = data?.data ?: data?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+            if (uri == null) Notices.show(activity, R.string.settings_bootstrap_local_invalid) else pending = uri
+            return true
+        }
+
+        private fun takePending(): Uri? = pending.also { pending = null }
     }
 }
