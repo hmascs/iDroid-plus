@@ -37,6 +37,17 @@
 - 处理：用仓库管理权限把用户上传的 `iDroid-plus-debug.keystore`（base64）经 sealed-box 写入仓库 Actions secret `ANDROID_KEYSTORE`（`PUT …/actions/secrets/ANDROID_KEYSTORE` → 201，随后列表显示该 secret；密钥内容不进入仓库/日志/本记录）。
 - 防回归：`.github/workflows/apk.yml` 的 `APK` 步骤新增校验证书——当 `Signing key` 步骤输出 `signed=true` 时，比对 `keytool -list` 读出的 keystore 指纹与 `keytool -printcert -jarfile` 读出的 APK 证书，不一致即失败并打印两者。
 
+## CI 结果（代码 head `a8d33aca`，PR #5 https://github.com/hmascs/iDroid-plus/pull/5）
+
+- **Test**（run `53024507153`，https://github.com/hmascs/iDroid-plus/actions/runs/53024507153）：
+  - `plan` ✅、`build-ikernel` ✅、`build-host` ✅（修 `swap_policy_active` 链接后由红转绿）、`local` ✅（aarch64 runner 上实际运行全部 host 测试：`iokittest` 含 `test_sep_biometry_policy`、`septest`、`akstest`、`acmtest` 全部通过）。
+  - `checks` ❌ 与 `guest` ❌ 为 main 既有红（与本分支无关）：`checks` 是 `FirmwareDownload.java`/`UpdateCheck.java`/`AndroidFolder.java` 等 Host Python 编译测试缺符号（main run `52994844805` 同样失败）；`guest` 是既有的 `FAILED persona`。`scripts`/`fwprep` 被 plan 跳过。
+- **APK**（run `53024507207`，https://github.com/hmascs/iDroid-plus/actions/runs/53024507207）：✅ `build` 成功；日志 `Certificate fingerprint (SHA-256): 72:D7:27:…:30:A7`、`APK signing certificate SHA-256: 72:D7:27:D4:A1:7F:7D:B6:D9:32:95:AE:7E:98:79:B1:59:5B:1E:CF:66:CA:19:21:BE:F8:34:36:49:B3:30:A7`（新加的 apk.yml 校验步骤通过）、`build-apk.sh: version 0.11.0-main-225b97c-1214-gf606effc (2576)`（PR 的浅克隆使 `git describe` 只看到本地能取到的 tag，未显示 0.15.1；版本名来源见 `scripts/build-apk.sh`）。
+  - artifact `iDroid-plus-f606effc`（122,710,821 字节）已下载校验：`sha256 = 45f84401ba9c977b79c77818afdb0d907eedaeb806e1cb378356914386e9fe95`（与 `.sha256` 一致）；`keytool -printcert -jarfile` → `SHA256: 72:D7:27:D4:A1:7F:7D:B6:D9:32:95:AE:7E:98:79:B1:59:5B:1E:CF:66:CA:19:21:BE:F8:34:36:49:B3:30:A7`，`Owner: C=US, O=Android, CN=Android Debug`，有效期 2026-11-05 → 2056-10-28（即用户上传的 `iDroid-plus-debug.keystore`）。
+- **Docker**（run `53024507222`）✅。
+- **PR hygiene** ❌：main 既有的 `gpu/patches/panvk/…` 缺 `Upstream-Status` 一类检查（main run `52994844823` 同样失败）。
+- 说明：后续提交只改 `.ai-sync` 记录（文档），代码保持 `a8d33aca`。
+
 ## 待办 / 待 CI 结果
 
 - 推送分支、开 PR，等待 `apk.yml`（签名构建，下载 artifact 并用 `keytool -printcert -jarfile` 核对证书指纹）与 `test.yml`（`local` 作业编译运行 iokittest/septest/acmtest）。
