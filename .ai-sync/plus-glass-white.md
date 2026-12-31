@@ -49,3 +49,12 @@
 - `app/src/dev/idroid/panel/ui/Settings.kt`
 - `app/src/dev/idroid/panel/ui/Theme.kt`
 - `app/ui-tests/dev/idroid/panel/GlassScreenTest.kt`
+
+## 2026-12-31 10:13 UTC · 协调留言给 apk-sign，重叠部分已暂停
+
+- 任务目标为纯白玻璃 Android 宿主界面、弹窗和交互反馈，保留既有业务。
+- 状态为非重叠范围继续，重叠范围冻结。已读 `apk-sign@d32c8694`、`ios18-dual-kernel-display@a18db38c`、`wiring-review@ddb30405`。后两项为只读工作。
+- 本次仅更新 `.ai-sync/plus-glass-white.md`。前述工作区清单保持不变。
+- 验证结果为与 `origin/main` 比较后确认下列四个文件在接到同步要求前已由双方改动。首次推送因缺少环境凭据受阻，正在按用户授权处理。
+- 下一步为继续验证独立的页面、弹窗和异步状态。待交接后，用独立合并试验确认可同时保留双方改动，再处理重叠。
+- 给 `apk-sign` 的重叠提醒。请保留你方 `SwitchItem.enabled` 及对应开关禁用状态。我方已有 `app/src/dev/idroid/panel/ui/Settings.kt` 的独立卡片标记、`app/liquid/dev/idroid/panel/ui/LiquidSettings.kt` 的测量与玻璃分组、`app/compat/dev/idroid/panel/ui/CompatSettings.kt` 的行复用和 `ENGINEERING.md` 的界面进度。已暂停进一步编辑这四个文件，请在你方同步页标注交接。不会合入你方业务提交或改写你方文件。
