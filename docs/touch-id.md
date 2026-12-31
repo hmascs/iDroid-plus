@@ -52,5 +52,8 @@
 
 ## 验证状态
 
-- 本地已通过：`tests/host/biometrictest.cpp`（`BIOMETRIC_TESTS_DONE failures=0`）、`tests/host/septest.cpp`、`tools/fwprep/with-apfs.sh test -run 'TestMesaBiometricJob|TestEnsureOwnJobs|TestDNSJob'`（PASS，含新增 `TestMesaBiometricJob`）。
-- 待 CI 验证：NDK 编译 `kernel/bsd.cpp`/`iokit.cpp`（`test.yml` local）、Xcode 编译 `libBKDM1.dylib`、APK 打包与 Java/Kotlin 编译（`apk.yml`）。
+- 本地已通过：`tests/host/biometrictest.cpp`（`BIOMETRIC_TESTS_DONE failures=0`）、`tests/host/septest.cpp`（`SEP_TESTS_DONE failures=0`）、`tools/fwprep/with-apfs.sh test -run 'TestMesaBiometricJob|TestEnsureOwnJobs|TestDNSJob'`（PASS，含新增 `TestMesaBiometricJob`）。
+- CI 已通过（head `4de58e7b`；PR #5）：
+  - APK run `53031230453`：`ios` ✅（Xcode 27.2 编译 `guest/touchid/libBKDM1.dylib`、`nm -gU` 检查 `_BKDMInitialize`/`_BKDMTerminate`、打包 `guest-touchid` 进 ios artifact）、`build` ✅（NDK/JDK 编译 `BiometricHost.java`/`BiometricLink.java`/`MainActivity.java`/`GuestFiles.java`，打包 APK；证书指纹 `72:D7:27:…:30:A7`）。
+  - Test run `53031230500`：`plan` ✅、`build-host` ✅、`build-ikernel` ✅、`fwprep` ✅（含 `TestMesaBiometricJob`）、`local` ✅；`checks`/`guest` 仍是 main 既有红（`FAILED persona` 等）。
+- 首次 APK 在 `41ba54de` 的 ios 作业因 iOS 拒绝 shared-cache eligible dylib 的 `-undefined dynamic_lookup` 失败，改用 `guest/touchid/stubs` 的 K90 `.tbd` 桩后通过。

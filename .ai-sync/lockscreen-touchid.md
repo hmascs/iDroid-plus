@@ -71,3 +71,14 @@
 本地验证：`biometrictest` failures=0；`septest` failures=0；`tools/fwprep/with-apfs.sh test -run 'TestMesaBiometricJob|TestEnsureOwnJobs|TestDNSJob'` PASS；`sh -n scripts/build-touchid.sh scripts/build-apk.sh` 通过。本机无 Android SDK/NDK/Xcode：`kernel/bsd.cpp`/`iokit.cpp`、`BiometricHost.java`、`bkdm1_mesa.m` 的编译与真机/CI 结果待下节补记。
 
 未验证风险：iOS 27.2 BiometricSupport/BiometricKit 私有 ABI 与 K90 23G90 的差异；biometrickitd 路径/沙盒及能否 open `/dev/annibale-fp`；SpringBoard/coreauthd 是否消费 `kMiniAKSLockStateEvent`/BioUnlocked；`build-touchid.sh` 在 Xcode 27.2 下的实际编译；BiometricPrompt 与 Activity 生命周期竞争；全部链路未真机启动验证。
+
+## K90 Mesa 适配：CI 结果（head `4de58e7b`，PR #5）
+
+- 第一次推送 `b5b7f98b` 的 Test `build-host` 失败：`kernel/iokit.cpp:9765` 使用了未定义的 `kIOServiceMessageNotificationType`（`kernel/battery.cpp` 内部常量），改为字面量 `160`（`41ba54de`）后 `build-host`/`build-ikernel`/`fwprep`/`local` 全绿。
+- 第一次 APK ios 作业（`41ba54de`，run `53029863688`）在 `scripts/build-touchid.sh` 链接时失败：`ld: Shared cache eligible dylibs cannot use '-undefined dynamic_lookup'`。修复：引入 K90 的 `guest/touchid/stubs/BiometricSupport.framework/BiometricSupport.tbd` 与 `BiometricKit.framework/BiometricKit.tbd`，链接改为 `-Fguest/touchid/stubs -framework BiometricSupport -framework BiometricKit`（去掉 `-undefined dynamic_lookup`），`4de58e7b`。
+- 最新 CI：
+  - APK run `53031230453`（https://github.com/hmascs/iDroid-plus/actions/runs/53031230453）：`ios` ✅（日志确认编译 `build/guest-touchid/libBKDM1.dylib` 并出现在 `tar -tf` 的 `guest-touchid/libBKDM1.dylib`）、`build` ✅（构建并签名 `iDroid-plus-0a360669.apk`，artifact id `18357616760`，122,759,672 字节，证书 `72:D7:27:…:30:A7`，`build-apk.sh` 未打印 `no build/guest-touchid`）。`release`/`beta` 在 PR 上按预期 skipped。
+    - 已下载 artifact（zip `122,759,672` 字节）核验：`iDroid-plus-0a360669.apk` 127,773,330 字节，`sha256 = 9d5d6d2316fc1688046b74cb2c6864f80757cb5dd027b611e5d9ab807917bc2b`；`unzip -l` 含 `assets/touchid/libBKDM1.dylib`（169,648 字节，`file` = Mach-O 64-bit arm64e PAC00 dylib），`assets/NOTICES.txt` 含 MIT 许可；`lib/arm64-v8a/libfwprep.so` 内 `strings` 命中 `com.apple.biometrickitd.mesa`。已复制到对话目录 `iDroid-plus-0a360669.apk` + `.sha256`。
+  - Test run `53031230500`（https://github.com/hmascs/iDroid-plus/actions/runs/53031230500）：`plan` ✅、`build-host` ✅、`build-ikernel` ✅、`fwprep` ✅、`local` ✅；`checks` ❌、`guest` ❌（`FAILED persona`）仍是 main 既有红。
+  - 更早一次 run `53029863539`（head `41ba54de`）：`build-host` ✅、`build-ikernel` ✅、`local` ✅、`fwprep` ✅；`checks`/`guest` 同样为既有红。
+- 真机端到端（未执行，移交步骤）：安装 APK → 设置开启 Touch ID（走 Android BiometricPrompt）→ 启动 → 锁屏后验证锁屏界面出现指纹并解锁；采集 `log stream --predicate 'process == "biometrickitd"'`、`/dev/annibale-fp` 打开日志、SpringBoard 锁屏状态，确认 enroll/match/keybag BioUnlocked 链路。若插件在 iOS 27.2 加载失败，回退为不安装 `libBKDM1.dylib` 时 fwprep 不替换 pearl job（当前行为：插件存在即替换，慎用旧版 APK 残留文件）。
