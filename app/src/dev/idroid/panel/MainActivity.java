@@ -110,6 +110,15 @@ public class MainActivity extends Activity {
     private volatile boolean linkDecided;  // this link's answer to whose volume is newer is in
     private volatile boolean muteReplay;  // the answer's: the level from before it is not applied
     private PanelView panel;
+    private android.widget.FrameLayout bootRoot;
+    private BootMovie bootMovie;
+
+    private void dismissBootMovie() {
+        if (bootMovie != null) {
+            bootMovie.dismiss();
+            bootMovie = null;
+        }
+    }
     private int appliedThemeMode = ThemePrefs.SYSTEM;
     private GuestQuickActions quickActions;
     private PerformanceOverlay performance;
@@ -541,6 +550,7 @@ public class MainActivity extends Activity {
             @Override
             public void onFailure(boolean ran, boolean phantom, String why) {
                 if (panel == null) return;  // still in onCreate: the start that follows boots
+                runOnUiThread(MainActivity.this::dismissBootMovie);
                 displayedFailure = Kernel.displayFailure();
                 panel.showFailure(Device.current(MainActivity.this)
                                 .words(getString(ran ? R.string.status_stopped : R.string.status_failed)).toString(),
@@ -642,6 +652,7 @@ public class MainActivity extends Activity {
             root.addView(performance, overlayParams);
         }
         setContentView(root);
+        if (!WatchActivity.companion) bootRoot = root;
         if (device == Device.PHONE && hasPip(this)) panel.onLayout(this::updatePip);
         if (Build.VERSION.SDK_INT >= 30) installImmersiveInsetsListener();
         applyImmersiveMode();
@@ -1722,6 +1733,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         android.util.Log.i("iDroidBrightness", "activity pause");
         resumed = false;
+        dismissBootMovie();
         NacManual.stop();
         if (visionKeyboard != null) visionKeyboard.close();
         bluetooth.focus(false);
@@ -1832,7 +1844,12 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> openSetup(startLink, generation));
                     return;
                 }
-                Kernel.State state = Kernel.boot(app);
+                Kernel.State state = Kernel.boot(app, () -> runOnUiThread(() -> {
+                    if (bootRoot == null || !bootCallbackCurrent(startLink, generation)
+                            || !resumed || isInPictureInPictureMode()) return;
+                    dismissBootMovie();
+                    bootMovie = new BootMovie(bootRoot);
+                }));
                 if (state != Kernel.State.RUNNING) {
                     BackgroundService.stop();
                     boolean gpu = state == Kernel.State.FAILED && Kernel.gpuRequired();
@@ -1955,6 +1972,7 @@ public class MainActivity extends Activity {
     private void showBootFailure(PanelLink startLink, int generation,
             Kernel.State state, boolean gpu) {
         if (!bootCallbackCurrent(startLink, generation)) return;
+        dismissBootMovie();
         if (WatchActivity.companion) {
             android.widget.Toast.makeText(this, R.string.companion_failed, android.widget.Toast.LENGTH_LONG).show();
             finish();

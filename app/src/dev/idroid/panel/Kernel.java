@@ -92,15 +92,19 @@ final class Kernel {
 
     /** Boots iOS unless it is running already (from this or an earlier app process). */
     static synchronized State boot(Context c) {
+        return boot(c, null);
+    }
+
+    static synchronized State boot(Context c, Runnable onColdBoot) {
         if (shuttingDown || SystemMaintenance.active != null || displayFailure() != null) return State.FAILED;
         if (WatchActivity.companion) {
             return WatchActivity.locked(c, () -> {
                 if (!WatchActivity.available(c) || !panelAnswers(new File(c.getFilesDir(), "panel.sock")))
                     return State.FAILED;
-                return boot(c, false);
+                return boot(c, false, onColdBoot);
             });
         }
-        return boot(c, false);
+        return boot(c, false, onColdBoot);
     }
 
     /**
@@ -140,10 +144,10 @@ final class Kernel {
                         : probe == Gpu.Probe.REFUSED ? R.string.gpu_required : probe.message(Device.PHONE, false)));
         }
         offline(c);
-        return boot(c, true);
+        return boot(c, true, null);
     }
 
-    private static State boot(Context c, boolean safe) {
+    private static State boot(Context c, boolean safe, Runnable onColdBoot) {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         // The images of an install the app ended in, after its root was in place.
         Device booted = Device.current(c);
@@ -180,6 +184,7 @@ final class Kernel {
         }
         BootStats boot = new BootStats(android.os.SystemClock.elapsedRealtime(), DisplayLink.frames());
         stats = boot;
+        if (onColdBoot != null) onColdBoot.run();
         File home = home(c);
         Device device = Device.current(c);
         if (!safe) BootedSettings.remember(c);
