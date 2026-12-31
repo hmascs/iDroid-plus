@@ -36,17 +36,17 @@
   - ENROLL（3 步）与 MATCH 通过上述 `biometric.sock` 请求 Android 指纹框；match 成功时 `bio_sep_verify(uuid)`、`acm_granted`（for_credential_set）、`aks_arm_bio_unlock(30)`（for_unlock），`wait_finger==2` 的资格查询只检查是否有模板。
   - 取消/超时/失败进入 15 秒抑制窗口；关屏取消 pending、清除 unlock 与 scrd 验证。
 - **客体插件与启动项**：
-  - `guest/touchid/` 是 `libBKDM1.dylib` 的源码（`bkdm1_mesa.m` 等），`scripts/build-touchid.sh` 在 macOS CI 下编译到 `build/guest-touchid/libBKDM1.dylib`（arm64e，ad-hoc 签名，`-undefined dynamic_lookup`；本地定义 `__osLog`/`__osLogTrace` 以去掉 BiometricSupport 私有数据依赖；`aks_get_device_state` 缓冲扩到 128 字节）。缺失时 `build-apk.sh` 打印 `iOS Touch ID unavailable` 且不打包。
+  - `guest/touchid/` 是 `libBKDM1.dylib` 的源码（`bkdm1_mesa.m` 等），`scripts/build-touchid.sh` 在 macOS CI 下编译到 `build/guest-touchid/libBKDM1.dylib`（arm64e，ad-hoc 签名，用 `guest/touchid/stubs` 的 K90 `.tbd` 桩链接 BiometricSupport/BiometricKit 私有类；本地定义 `__osLog`/`__osLogTrace`；`aks_get_device_state` 缓冲扩到 128 字节）。缺失时 `build-apk.sh` 打印 `iOS Touch ID unavailable` 且不打包。
   - APK 打包到 `assets/touchid/`，`GuestFiles.install` 复制到 guest `/usr/lib/libBKDM1.dylib`；`tools/fwprep` 在 `/usr/lib/libBKDM1.dylib` 存在时，向 launchd cache 写入 `com.apple.biometrickitd.mesa` 作业（`/usr/libexec/biometrickitd -module 1`，独占 `com.apple.biometrickitd` MachServices，notifyd 监听 keybag lock_status 与 passcodechanged），并移除固件的 `com.apple.biometrickitd.pearl` 及任何其它 biometrickitd 作业，避免 MachServices 冲突；插件不在时不改动固件作业。缓存戳升为 `own-v7`（含 `bio=%t`）。
 
 ## 已知边界与未验证风险
 
 - **未在真机/模拟器上验证**：本分支的全部改动尚未经过真机启动。锁屏指纹解锁依赖 SpringBoard/coreauthd 消费 keybag `BioUnlocked` 状态与 `AppleKeyStore` 的 `kMiniAKSLockStateEvent`（`AppleKeyStore` 是否确实以 `IOServiceAddInterestNotification(IOGeneralInterest)` 注册、负载布局是否被 SpringBoard 接受，未核实）。
-- **私有 ABI 差异**：插件按 K90（约 iOS 23G90）的 BiometricKit 私有表面编写，目标 iOS 27.2 的 `BiometricKit` / `BiometricSupport` 类与方法可能不同；插件通过 `-undefined dynamic_lookup` 运行时绑符号，缺失符号时 `BKDMInitialize` 可能失败或崩溃，需要真机日志确认。
+- **私有 ABI 差异**：插件按 K90（约 iOS 23G90）的 BiometricKit 私有表面编写，目标 iOS 27.2 的 `BiometricKit` / `BiometricSupport` 类与方法可能不同；插件通过 K90 的 `.tbd` 桩在链接期绑定私有类，运行时若 iOS 27.2 无对应类/方法则 `BKDMInitialize` 可能失败或崩溃，需要真机日志确认。
 - **biometrickitd 路径与沙盒**：假设 guest 中 `biometrickitd` 位于 `/usr/libexec/biometrickitd`；它能否打开 `/dev/annibale-fp`、能否以读写权限访问 `/private/var/annibale` 等未核实（驱动只放行 `biometrickitd` 可执行路径）。
 - **启动项**：iOS 27.2 固件的 `biometrickitd` 作业名/布局可能与 23G90 不同；当前做法是凡存在 `libBKDM1.dylib` 即替换为 `-module 1` 作业（未带 `_LimitLoadToDeviceTree`），Touch ID 关闭时插件返回 ENODEV（按 K90 注释 biometrickitd 将其视为无硬件）。`fwprep` 只在 host 测试验证了 plist 改写逻辑，未在真实 `launchd.plist` 二进制上跑过。
 - **Android 侧编译与运行**：`BiometricHost`/`BiometricLink` 尚未在本机编译（无 Android SDK）；`BiometricPrompt` 在 PiP 或快速 onStop/onStart 切换时的行为、系统弹框与 Activity 生命周期竞争仅在代码层做了取消/once 保护，未真机验证。
-- **`build-touchid.sh`**：尚未在 Xcode 27.2 iPhoneOS SDK 下实际编译；可能遇到私有头文件/`-fobjc-arc` 与框架链接错误，需看 CI 日志修正。
+- **`build-touchid.sh`**：首次 Xcode 27.2 编译因 iOS 拒绝 shared-cache eligible dylib 的 `-undefined dynamic_lookup` 失败，已改用 K90 的 `BiometricSupport/BiometricKit` `.tbd` 桩（`guest/touchid/stubs/`）重新链接，最新结果见 CI。
 - 软件 SEP 指纹验证态有 30 秒窗口，match 成功即同时授予 acm 与 arm bio unlock；真机策略若要求更短窗口或额外绑定，需要按日志收紧。
 - **未验证**：`/dev/annibale-fp` ioctl 行为只在 host 用 `biometrictest` 测了纯逻辑模型（结构体尺寸/ioctl 号 static_assert、enroll/match/delete/持久化/keybag 状态机），未跑过 `biometrickitd` 真进程。
 

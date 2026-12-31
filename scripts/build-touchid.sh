@@ -5,6 +5,8 @@
 # /usr/libexec/biometrickitd loads with "-module 1". It is the K90 plugin (MIT, see
 # guest/touchid/LICENSE.hackios-redmi-k90-annibale) driving iDroid's virtual
 # /dev/annibale-fp (kernel/biometric.h) instead of the QFS4008 driver; see docs/touch-id.md.
+# guest/touchid/stubs holds K90's BiometricSupport/BiometricKit .tbd stubs so the private
+# classes link without -undefined dynamic_lookup (rejected for shared-cache eligible dylibs).
 # Output: build/guest-touchid/libBKDM1.dylib
 set -e
 cd "$(dirname "$0")/.."
@@ -15,8 +17,8 @@ mkdir -p "$O"
 xcrun -sdk iphoneos clang -arch arm64e -isysroot "$SDK" \
   -miphoneos-version-min="${IOS_DEPLOYMENT_TARGET:-27.0}" \
   -Os -fobjc-arc -fblocks -dynamiclib -Wall -Wextra \
-  -Iguest/touchid -install_name /usr/lib/libBKDM1.dylib -undefined dynamic_lookup \
-  -framework Foundation -framework IOKit -lobjc \
+  -Iguest/touchid -Fguest/touchid/stubs -install_name /usr/lib/libBKDM1.dylib \
+  -framework Foundation -framework IOKit -framework BiometricSupport -framework BiometricKit -lobjc \
   guest/touchid/bkdm1_mesa.m -o "$O/libBKDM1.dylib"
 codesign -f -s - "$O/libBKDM1.dylib" 2>/dev/null || true
 
