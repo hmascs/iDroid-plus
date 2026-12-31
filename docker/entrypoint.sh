@@ -59,11 +59,42 @@ if [ "$REFRESH_JOBS" = "1" ]; then
 fi
 
 if [ "$WEB_PORT" != "0" ]; then
-  /usr/local/bin/web-panel \
-    --panel-host 127.0.0.1 \
-    --panel-port "$PANEL_PORT" \
-    --listen-host 0.0.0.0 \
-    --listen-port "$WEB_PORT" &
+  # The panel has two implementations: the Rust one (/usr/local/bin/web-panel) and the
+  # Python one it replaced (/opt/idroid/docker/web-panel.py). Both speak the same panel
+  # protocol (FRAME records from ikernel) and the same HTTP API to the viewer, so the
+  # choice is a runtime switch, not a rebuild: IDROID_WEB_PANEL_IMPL=rust|python|auto.
+  PANEL_IMPL="${IDROID_WEB_PANEL_IMPL:-auto}"
+  case "$PANEL_IMPL" in
+    auto)
+      if [ -x /usr/local/bin/web-panel ]; then PANEL_IMPL=rust; else PANEL_IMPL=python; fi
+      ;;
+    rust)
+      [ -x /usr/local/bin/web-panel ] || { echo "[idroid] web-panel: the Rust panel is not in this image" >&2; exit 1; }
+      ;;
+    python)
+      [ -f /opt/idroid/docker/web-panel.py ] || { echo "[idroid] web-panel: web-panel.py is not in this image" >&2; exit 1; }
+      ;;
+    *)
+      echo "[idroid] web-panel: IDROID_WEB_PANEL_IMPL=$PANEL_IMPL is not rust, python or auto" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$PANEL_IMPL" = "python" ]; then
+    # Kept for a rollback, not for new installs: the Python panel has no viewer limit,
+    # no graceful shutdown and no /api/metrics.
+    echo "[idroid] web-panel: running the Python fallback (the Rust panel is the default)"
+    python3 /opt/idroid/docker/web-panel.py \
+      --panel-host 127.0.0.1 \
+      --panel-port "$PANEL_PORT" \
+      --listen-host 0.0.0.0 \
+      --listen-port "$WEB_PORT" &
+  else
+    /usr/local/bin/web-panel \
+      --panel-host 127.0.0.1 \
+      --panel-port "$PANEL_PORT" \
+      --listen-host 0.0.0.0 \
+      --listen-port "$WEB_PORT" &
+  fi
 fi
 
 if [ "$#" -gt 0 ]; then
