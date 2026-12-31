@@ -389,3 +389,196 @@ disconnects, per-phase deltas · `09029fc8` green arm64 CI · `ce8410d8` this re
 - "Slow viewer loses old frames" is implemented as "a viewer that accepts nothing for the write
   timeout is disconnected", not as "skip frames and keep serving it". Frame skipping would need
   a client-side resync that the current viewer does not do.
+
+---
+
+# Round 3 — drop-frame viewers, a link that heals, and 8 viewers in 33 MB
+
+x86-64, libjpeg-turbo 3.2.3 from source, 1170×2532 source at 30 fps, 2 cores; arm64 from
+CI only. The branch was merged with `origin/main` (`44626256` had already merged the previous
+round of this branch; `b0920e2f` brings in the 2499 docs) before this round was pushed.
+
+## 1. One copy of the viewer page
+
+`docker/web-panel/viewer.html` is gone. `docker/web-panel/build.rs` extracts the `HTML_PAGE`
+string from `docker/web-panel.py` (the panel that still runs as the fallback) into
+`$OUT_DIR/viewer.html`, and `src/main.rs` includes that. The fallback panel is the single copy;
+the two cannot drift because there is nothing to drift. `served_page_matches_the_python_panel`
+re-reads `docker/web-panel.py` and compares byte for byte (5002 bytes). The Dockerfile copies
+`docker/web-panel.py` into the builder stage for `build.rs`.
+
+## 2. Streaming: skip whole parts, cut only a half-written one
+
+`stream_mjpeg` now writes on a non-blocking socket and checks room *before* starting a part:
+`SO_SNDBUF` minus queued bytes (`TIOCOUTQ`, via libc; `libc` was already in `Cargo.lock` as a
+turbojpeg-sys dependency, now a direct one).
+
+- A viewer with less free space than one whole part is **skipped** to the newest frame
+  (`frames_skipped`, one log line per 100). Nothing was written, so the wire stays aligned to
+  part boundaries and the viewer can resume with a complete frame.
+- A part that fits the process but not the free space, and cannot be checked that way (a part
+  larger than the whole send buffer, `--send-buffer-kb`), goes through the partial-write path.
+  If a part has already sent some bytes and then makes no progress for `--write-timeout`, the
+  stream is cut (`write_timeouts`, logged rate-limited) — a truncated part cannot be resumed.
+- The JPEG is written straight from the shared `Arc<Vec<u8>>` (header buffer, JPEG slice,
+  `\r\n`): no per-viewer copy of the frame at all any more.
+- A skipped viewer is never written to, so it would never notice its tab closed; a non-blocking
+  `recv(MSG_PEEK)` every 200 ms (and every 1 s while idle in the frame wait) returns its slot.
+  Without this, ten reconnects left 5 slots behind; with it, 1 (measured).
+
+`--send-buffer-kb` (default 256) bounds the kernel send buffer per stream.
+
+probe_stream.py (`--seconds 10`, final binary):
+
+| case | result |
+|---|---|
+| stall: 4 tabs never read + 1 real | real 30.0 fps, 300 parts, 0 bad; skipped 1140, write timeouts 0, disconnects 0, viewers left 5 |
+| recover: one tab stops reading 3 s, resumes | 225 parts, 0 bad, no broken stream; gap 3017 ms (its pause), then 30.0 fps; skipped 75, timeouts 0 |
+| partial: `--send-buffer-kb 16 --jpeg-quality 95` (part 102 KB > buffer) | 2 tabs that read 1 KB and stop are cut (write timeouts 2); real viewer 297 parts, 0 bad |
+
+Every part in all three cases is checked to start `FFD8`, end `FFD9`, have its exact
+`Content-Length`, end in `\r\n`, and be followed by a boundary or nothing.
+
+The bench `sweep --slow 4` row now shows the same: real viewer 30.1 fps, skipped 1148,
+write timeouts 0, viewers left 0 after the tabs close.
+
+## 3. Panel link self-healing
+
+`panel_loop` sets a read timeout (`--source-timeout`, default 5 s, range 1..600) on the link;
+a read timeout (half record, wedged kernel) is handled exactly like a closed link. Retries back
+off 200 ms → 400 → … capped at 5 s, reset after a session that lasted ≥ 1 s, logged at a
+limited rate (`source_reconnects` counts re-established links). This replaces the fixed 1 s
+sleep that retried forever with no bound on a silent link.
+
+probe_source.py (fake kernel link with a fault switch, `--source-timeout 2`, one real viewer
+attached throughout):
+
+| phase | reconnect | viewer after |
+|---|---|---|
+| link closed + not listening 3 s | 3.01 s after it returns | 30.0 fps |
+| 16-byte FRAME header + 1000 bytes, then silence | 2.53 s (timeout 2 s + backoff 0.4 s) | 30.0 fps |
+| link closed + not listening 10 s (longer than the write timeout) | 1.09 s after it returns | 30.0 fps |
+
+Across all of it: 578 parts, 0 bad, `viewer_disconnects` 0, `write_timeouts` 0,
+`source_reconnects` 3, `connected` true at the end. Viewers stay attached through the outage
+and simply get no new frames.
+
+## 4. Memory: where the ~9 MB per viewer came from, and what replaced it
+
+`mem_probe` (RSS via /proc, 1170×2532 source, one viewer added every 1.5 s):
+
+| viewers | before this round | after |
+|---|---|---|
+| 0 | 0.6 MB | 0.5 MB |
+| 1 | 56.9 MB | 33.7 MB |
+| 8 | 80.9 MB (and 115 MB in the sweep) | 33.8 MB (sweep: 32.8 / 32.9 / 55.7 at 1 / 4 / 8) |
+
+Cause, found by measuring rather than guessing: `ensure_fresh_jpeg` ran its catch-up encode on
+the **viewer's** thread. That path allocates a 3.4 MiB RGB scratch buffer and a JPEG vec; after
+the first large free glibc raises its mmap threshold, so those freed blocks stay in that
+thread's own arena for as long as the thread lives — ~9 MiB per viewer that had done a catch-up.
+(`MALLOC_ARENA_MAX=2` was tried last round and did nothing; `mallopt(M_MMAP_THRESHOLD)` made RSS
+spikier, not lower — both dropped.)
+
+Fix: the catch-up encode is now done by the **encoder thread** (it already owns the resize
+scratch and the thread-local turbojpeg compressor). `ensure_fresh_jpeg` sets
+`catchup_wanted` and waits for `jpeg_seq >= seq` (2 s cap); the encoder loop polls with a 50 ms
+timeout between frames and serves the request. Also `--frame-pool` (default 2, was a fixed 4):
+the raw-frame pool is now explicit, 3 buffers are live at once (receive / queue / archive) —
+that is the remaining ~33 MB: 3 × 11.8 MB of raw frame buffers.
+
+Budget: `--mem-budget-mb` (default 256) and `--per-viewer-mb` (default 2, an over-estimate of
+what a stream costs) refuse a new viewer with the same 503 body as the slot limit.
+Checked: `--mem-budget-mb 16 --per-viewer-mb 8` + `bench.py hammer --connections 3` →
+`200=2 503=1`, `refused_viewers 1`.
+
+## 5. New flags and metrics (all additive; old fields unchanged)
+
+| flag | env | default | range |
+|---|---|---|---|
+| `--mem-budget-mb` | `IDROID_WEB_PANEL_MEM_BUDGET_MB` | 256 | 16..65536 |
+| `--per-viewer-mb` | `IDROID_WEB_PANEL_PER_VIEWER_MB` | 2 | 1..64 |
+| `--source-timeout` | `IDROID_WEB_PANEL_SOURCE_TIMEOUT` | 5 s | 1..600 |
+| `--stall-evict` | `IDROID_WEB_PANEL_STALL_EVICT` | 0 (never) | 0..3600 |
+| `--send-buffer-kb` | `IDROID_WEB_PANEL_SEND_BUFFER_KB` | 256 | 16..8192 |
+| `--frame-pool` | `IDROID_WEB_PANEL_FRAME_POOL` | 2 | 0..16 |
+
+`/api/metrics` adds `frames_skipped`, `source_reconnects`, `mem_budget_mb`,
+`viewer_charge_mb`, `source_timeout_s`, `stall_evict_s`, `send_buffer_kb`, `frame_pool`.
+`contract.py`: still 24/26 (same two documented differences).
+
+**Trade-off to know:** with drop-frame, a suspended tab is skipped rather than disconnected, so
+it keeps its slot (up to `max_viewers`) until it closes or `--stall-evict SECONDS` is set. That
+is what "only cut on a half-written part" implies; set `--stall-evict 30` where tabs leak
+(8 suspended tabs = 8 slots, new viewers get 503). Default 0 follows the requested rule.
+
+## 6. CI
+
+`docker.yml` gains `ci_soak.py` in the container after the smoke: `--network host`, runs
+bench.py sweep inside the image for 1/4/8 viewers × 10 s, two stalled tabs + one real viewer,
+ten reconnects; asserts fps ≥ 20, refused 0, RSS < 150 MB, one encode per frame, stalled tabs
+cost no write timeouts and leave no slots, reconnects leak ≤ 2. Locally (x86):
+
+```
+python3 docker/web-panel/ci_soak.py --seconds 8
+1 viewer 29.9 fps RSS 32.8 MB | 4 viewers 30.1 fps RSS 32.9 MB | 8 viewers 30.1 fps RSS 32.9 MB
+2 stalled + 1 real: 30.1 fps, skipped 456, write timeouts 0, viewers left 0
+10 reconnects: viewers left 1, conns left 2 ; ci_soak: ok
+```
+
+**Green on arm64:** run
+[53001150206](https://github.com/hmascs/iDroid-plus/actions/runs/53001150206) on `33ef62ca`
+(`ubuntu-24.04-arm`, image build, static-turbojpeg check, endpoints, 503, SIGTERM, entrypoint
+and the new soak all passed). The arm64 container soak, from that run's log:
+
+```
+sweep: rust 1 viewer(s): 30.1 fps, P50 33.3, P95 34.1 ms, RSS 34.8 MB, refused 0, encode 9.04 ms avg
+sweep: rust 4 viewer(s): 30.1 fps, P50 33.3, P95 34.1 ms, RSS 34.9 MB, refused 0, encode 9.06 ms avg
+sweep: rust 8 viewer(s): 30.0 fps, P50 33.3, P95 34.0 ms, RSS 35.0 MB, refused 0, encode 9.07 ms avg
+sweep: rust 2 stalled + 1 real: real viewer 30.0 fps, refused 0, skipped 574, write timeouts 0, viewers left 0
+sweep: rust 10 reconnects: 10 served, viewers left 1, conns left 2
+ci_soak: ok
+```
+
+The same run's earlier steps: `ldd /usr/local/bin/web-panel` → vdso / libgcc_s / libc only
+(no turbojpeg), `frame.jpg image/jpeg 200` decoded by the image's Pillow, `hammer: 9
+connections, read=0: 200=8 503=1`, `IDROID_WEB_PANEL_IMPL` switch checks, SIGTERM exit 0.
+arm64 encodes the same 720-wide frame in ~9 ms against ~15 ms on the x86 box here (turbojpeg
+NEON plus the runner's CPU). The merge commit `b0920e2f` is the same tree plus main's 2499
+docs.
+
+## 7. Site, GPU, and the old webpanel-perf-rust branch
+
+- **site.yml runs:** the real runs are on main:
+  [52994845112](https://github.com/hmascs/iDroid-plus/actions/runs/52994845112) (push, build
+  success, deploy success), also 52939379057, 50596407637, 50110445266 (success) and
+  50030786829 (failure, before the site build checks). `event=pull_request` runs of Site:
+  **0** — main's workflow (still the old "upload `site/` directly" version) has no PR trigger
+  at all, so "a PR only builds" has no run to point at until the branch's site.yml is merged.
+  The branch version (`build-site.py --out _site`, `pull_request` trigger, deploy job with
+  `if: github.event_name != 'pull_request'` and `needs: build`) was checked by YAML parse and
+  locally: 83 pages, 1 AdSense script per page, no leftover markers, `lang` per mode.
+- **webpanel-perf-rust:** main already contains its work as `67397a03` and `1ce11765` (the
+  encoder decoupling); this branch is built on top of that, so nothing from it should be
+  merged again. `origin/ai-sync/webpanel-perf-rust` (`0e03e3f1`) is not an ancestor of this
+  branch and is not needed; its record `.ai-sync/webpanel-perf-rust.md` is left untouched.
+- **gpu-display-robust:** unchanged from last round — only `gpu/host/display_out.hpp`
+  (`kReleaseStallMs = 500`, +23/−1), no 2496 records; NDK cross-compile of `gpu-host.cpp`
+  passed. The ANR real-device steps live in `.ai-sync/gpu-display-robust.md` and remain to be
+  run on hardware (no Android device or rootfs here).
+
+## 8. Commits this round
+
+`33ef62ca` web-panel drop-frame/self-heal/flat-memory/page-from-python (+ probes, ci_soak,
+bench changes, Dockerfile) · `b0920e2f` merge origin/main (2499 docs).
+
+## Unverified / risks
+
+- arm64 soak: the new CI step has not run before this record; the x86 result above is local.
+- No real kernel: the fake link in probe_source is the only source that drops and half-writes;
+  a real `ikernel` restart is untested here.
+- A partial-part timeout still ends the stream and `viewer.html` has no reconnect (frontend out
+  of scope) — that viewer needs a reload. With the drop-frame default, a half-written stall
+  needs the viewer to have taken 1..N-1 bytes of a part and then stop for the full write timeout.
+- With `--send-buffer-kb 16` (the partial test) the healthy viewer works but every part is
+  written in many small writes; that setting is for the test, not a recommendation.
