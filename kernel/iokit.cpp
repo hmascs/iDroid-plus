@@ -827,6 +827,7 @@ static void sep_ensure_init() {
         buf.insert(buf.end(), chunk, chunk + n);
       fclose(f);
       if (buf.size() == sep::Enclave::kStateRecordSize ||
+          buf.size() == sep::Enclave::kV4StateRecordSize ||
           buf.size() == sep::Enclave::kV3StateRecordSize ||
           buf.size() == sep::Enclave::kV2StateRecordSize ||
           buf.size() == sep::Enclave::kLegacyStateRecordSize) {
@@ -949,6 +950,18 @@ static bool sep_scrd_get_passcode(const uint8_t id[sep::kCredentialIdSize],
   }
   out.clear();
   return false;
+}
+
+// 软件 SEP 的生物识别（指纹）验证态是否在复用窗口内：由 sbio 校验或 scrd op 14 标记，
+// 锁屏/改密（kScrdClearVerified）时一并清除，语义与密码上下文验证态一致。
+static bool sep_scrd_biometry_verified(uint64_t now) {
+  std::vector<uint8_t> req(8), out;
+  memcpy(req.data(), &now, 8);
+  if (sep_transact(sep::kEndpointScrd, sep::kScrdIsBiometryVerified, req.data(), req.size(),
+                   out) != sep::kOk ||
+      out.size() != 1)
+    return false;
+  return out[0] != 0;
 }
 
 // 将 Enclave 可变状态（sars 代次、ART 水位、xART 条目）原子写入数据卷。调用方须持有 SEP 锁。
@@ -8676,6 +8689,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             std::vector<uint8_t> retire_out;
             sep_transact(sep::kEndpointSks, sep::kSksRetireClassKey,
                          reinterpret_cast<const uint8_t*>(&akpu), sizeof akpu, retire_out);
+            // 删除密码即清除全部指纹模板：没有密码回退的生物识别不应残留。
+            std::vector<uint8_t> bio_out;
+            sep_transact(sep::kEndpointSbio, sep::kSbioDelete, nullptr, 0, bio_out);
           }
         }
         inband_out = 0;
@@ -9526,18 +9542,22 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                   return true;
                 }
                 bool verified = false;
+                const uint64_t now = sep_now_seconds();
                 if (inband.size() >= 8 + sep::kCredentialIdSize) {
                   std::vector<uint8_t> req(sep::kCredentialIdSize + 8), scrd_out;
                   memcpy(req.data(), inband.data() + 8, sep::kCredentialIdSize);
-                  const uint64_t now = sep_now_seconds();
                   memcpy(req.data() + sep::kCredentialIdSize, &now, 8);
                   if (sep_transact(sep::kEndpointScrd, sep::kScrdIsVerified, req.data(), req.size(),
                                    scrd_out) == sep::kOk &&
                       scrd_out.size() == 1)
                     verified = scrd_out[0] != 0;
                 }
+                // 上下文密码未验证时，软件 SEP 的指纹校验态可满足 DeviceOwnerAuthentication
+                // （带密码回退）与 DeviceOwnerAuthenticationWithBiometrics 两种策略；...WithWatch 不行。
+                if (!verified && acm::biometry_policy(inband.data(), inband.size()))
+                  verified = sep_scrd_biometry_verified(now);
                 if (verified) {
-                  // 上下文里的密码已由 SEP 验证且在复用窗口内：策略满足、无附加要求。
+                  // 上下文里的密码或指纹已由 SEP 验证且在复用窗口内：策略满足、无附加要求。
                   if (inband_out < sizeof acm::kSatisfiedPolicy) { out.ret = kIOReturnNoSpace; return true; }
                   inband_out = sizeof acm::kSatisfiedPolicy;
                   obytes.assign(inband_out, 0);

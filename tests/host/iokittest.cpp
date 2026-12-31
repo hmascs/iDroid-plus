@@ -3778,6 +3778,136 @@ static void test_acm_vault_across_processes() {
   munmap(mem, 64);
 }
 
+// 软件 SEP 指纹：sbio 录入/校验后，生物识别验证态可满足 ACM 设备所有者策略（带密码回退
+// 与仅生物识别两种），...WithWatch 不行；锁屏清除验证态；删除密码同时清空全部模板。
+static void test_sep_biometry_policy() {
+  std::string match, type;
+  putCStr(match, "<dict><key>IOProviderClass</key><string>AppleCredentialManager</string></dict>");
+  put32(type, 0);
+  const uint64_t iter = ask_port(2804, mig::Kobj::kIoObject, 0, match);
+  const uint64_t node = ask_port(2802, mig::Kobj::kIoIterator, iter);
+  const uint64_t acm = ask_port(2862, mig::Kobj::kIoObject, node, type);
+  std::string kmatch;
+  putCStr(kmatch, "<dict><key>IOProviderClass</key><string>AppleKeyStore</string></dict>");
+  const uint64_t kiter = ask_port(2804, mig::Kobj::kIoObject, 0, kmatch);
+  const uint64_t knode = ask_port(2802, mig::Kobj::kIoIterator, kiter);
+  const uint64_t aks = ask_port(2862, mig::Kobj::kIoObject, knode, type);
+  expect("biometry: open services", acm != ~0ull && aks != ~0ull, 1);
+  if (acm == ~0ull || aks == ~0ull) return;
+
+  auto cmd = [](uint8_t id) {
+    return std::string("DRCS") + static_cast<char>(id) + std::string("\0\0\x02", 3);
+  };
+  std::string reply, logged;
+  expect("biometry: create ACM context", acm_call(acm, cmd(0x24), 21, reply, logged), 0);
+  const std::string created = inbandFrom(reply);
+  uint8_t ctx[16] = {};
+  if (created.size() >= 16) memcpy(ctx, created.data(), 16);
+
+  void* mem = alloc_guest_ool(64);
+  if (!mem) {
+    expect("biometry: guest password buffer", 0, 1);
+    return;
+  }
+  memcpy(mem, "654321", 6);
+  const uint64_t pwd_addr = reinterpret_cast<uint64_t>(mem);
+  // 先清掉可能遗留的密码，再从无密码状态设置 "654321"。
+  call_method(aks, 15, {1, 0, 0, pwd_addr, 6, 0, 0, 0, 0, 0, 0}, nullptr, 0, 0);
+  expect("biometry: set passcode",
+         call_method(aks, 15, {1, 0, 0, 0, 0, pwd_addr, 6, 0, 0, 0, 0}, nullptr, 0, 0).ret, 0);
+  expect("biometry: lock device", call_method(aks, 8, {0}, nullptr, 0, 0).ret, 0);
+
+  auto policy_verdict = [&](const char* policy) -> uint32_t {
+    std::string q = cmd(0x03);
+    q.append(reinterpret_cast<const char*>(ctx), 16);
+    q.append(policy, strlen(policy) + 1);
+    std::string r, l;
+    if (acm_call(acm, q, 24, r, l) != 0) return 0xffffffffu;
+    const std::string in = inbandFrom(r);
+    return in.size() >= 4 ? u32At(in, 0) : 0xffffffffu;
+  };
+  expect("biometry: locked passcode does not satisfy device owner policy",
+         policy_verdict("DeviceOwnerAuthentication"), 0u);
+  expect("biometry: locked passcode does not satisfy biometrics policy",
+         policy_verdict("DeviceOwnerAuthenticationWithBiometrics"), 0u);
+
+  std::vector<uint8_t> out;
+  auto sbio = [&](uint8_t op, const void* in, size_t n) -> int32_t {
+    return iokit::sep_transact(idroid::sep::kEndpointSbio, op,
+                               static_cast<const uint8_t*>(in), n, out);
+  };
+  uint8_t t1[16], t2[16];
+  for (size_t i = 0; i < 16; ++i) {
+    t1[i] = static_cast<uint8_t>(0x31 + i);
+    t2[i] = static_cast<uint8_t>(0x41 + i);
+  }
+  expect("biometry: verify before enroll fails", sbio(idroid::sep::kSbioVerify, t1, 16) != 0, 1);
+  expect("biometry: enroll first fingerprint", sbio(idroid::sep::kSbioEnroll, t1, 16), 0);
+  expect("biometry: enrolled id echoed",
+         out.size() == 16 && memcmp(out.data(), t1, 16) == 0, 1);
+  std::vector<uint8_t> v(16 + 16);
+  memcpy(v.data(), t1, 16);
+  const uint64_t now = 0, ttl = 1ull << 60;
+  memcpy(v.data() + 16, &now, 8);
+  memcpy(v.data() + 24, &ttl, 8);
+  expect("biometry: verify with reuse window",
+         iokit::sep_transact(idroid::sep::kEndpointSbio, idroid::sep::kSbioVerify, v.data(),
+                             v.size(), out),
+         0);
+  expect("biometry: DeviceOwnerAuthentication satisfied by fingerprint",
+         policy_verdict("DeviceOwnerAuthentication"), 1u);
+  expect("biometry: DeviceOwnerAuthenticationWithBiometrics satisfied by fingerprint",
+         policy_verdict("DeviceOwnerAuthenticationWithBiometrics"), 1u);
+  expect("biometry: ...WithWatch not satisfied by fingerprint",
+         policy_verdict("DeviceOwnerAuthenticationWithWatch"), 0u);
+
+  std::vector<uint8_t> q(8), r;
+  memcpy(q.data(), &now, 8);
+  auto scrd_bio = [&]() -> int32_t {
+    return iokit::sep_transact(idroid::sep::kEndpointScrd,
+                               idroid::sep::kScrdIsBiometryVerified, q.data(), q.size(), r);
+  };
+  expect("biometry: scrd reports biometric state", scrd_bio(), 0);
+  expect("biometry: scrd biometric state is 1", r.size() == 1 && r[0] == 1, 1);
+
+  // 锁屏清除指纹验证态；随后用密码解锁，系统回到可继续操作的状态。
+  expect("biometry: lock device again", call_method(aks, 8, {0}, nullptr, 0, 0).ret, 0);
+  expect("biometry: lock clears fingerprint policy state",
+         policy_verdict("DeviceOwnerAuthenticationWithBiometrics"), 0u);
+  expect("biometry: lock clears biometric vault flag", scrd_bio(), 0);
+  expect("biometry: biometric vault flag cleared", r.size() == 1 && r[0] == 0, 1);
+  {
+    std::string packed;
+    put32(packed, 1);
+    put32(packed, 6);
+    packed.append("654321", 6);
+    expect("biometry: unlock with passcode",
+           call_method(aks, 42, {}, packed.data(), packed.size(), 0).ret, 0);
+  }
+
+  auto count = [&]() -> uint32_t {
+    std::vector<uint8_t> s;
+    if (iokit::sep_transact(idroid::sep::kEndpointSbio, idroid::sep::kSbioGetState, nullptr, 0,
+                            s) != 0 || s.size() < 4)
+      return 0xffffffffu;
+    uint32_t n = 0;
+    memcpy(&n, s.data(), 4);
+    return n;
+  };
+  expect("biometry: enroll second fingerprint", sbio(idroid::sep::kSbioEnroll, t2, 16), 0);
+  expect("biometry: two templates reported", count(), 2u);
+  expect("biometry: delete one template",
+         sbio(idroid::sep::kSbioDelete, t1, 16), 0);
+  expect("biometry: one template left", count(), 1u);
+
+  // 删除密码 → 剩余指纹模板一并清空，校验回到失败。
+  expect("biometry: delete passcode",
+         call_method(aks, 15, {1, 0, 0, pwd_addr, 6, 0, 0, 0, 0, 0, 0}, nullptr, 0, 0).ret, 0);
+  expect("biometry: deleting passcode clears all templates", count(), 0u);
+  expect("biometry: verify after delete fails", sbio(idroid::sep::kSbioVerify, t2, 16) != 0, 1);
+  munmap(mem, 64);
+}
+
 // 保护类 WhenPasscodeSetThisDeviceOnly (class 12) 的可访问性：密码已设但 keybag 锁定
 // （重启后首次解锁前或锁屏后）时，selector 43 的 ref-key 操作与 selector 10/11 的
 // wrap/unwrap 均按策略拒绝；解锁后恢复，删除密码后回到 NotFound。
@@ -5119,6 +5249,7 @@ int main() {
   test_sep_state_file();
   test_sep_mailbox_bridge();
   test_acm_vault_across_processes();
+  test_sep_biometry_policy();
   test_protected_key_lock_gate();
   test_acl_passcode_gate();
   test_akpu_destroyed_on_passcode_remove();

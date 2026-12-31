@@ -71,6 +71,14 @@ what is there. Run it again after changing anything outside `app/src` and `app/r
 "release" variant is the one the script builds and CI publishes; "debug" is quicker to pack and
 some 3 MB larger. Both are debuggable, for `run-as`, and signed with `build/debug.keystore`.
 
+The signing key defaults to `build/debug.keystore`, made on first use with the Android SDK's
+debug key (`android`/`android`, `androiddebugkey`). To sign with another keystore, set
+`IDROID_KEYSTORE=/path/to.keystore` (and `IDROID_KEYSTORE_PASS`, `IDROID_KEY_ALIAS` when they are
+not `android` / `androiddebugkey`): `scripts/build-apk.sh` copies it to `build/debug.keystore`,
+passes the password to Gradle through the environment, and prints the signing certificate's
+SHA-256 (not a secret) on every build. CI puts the `ANDROID_KEYSTORE` secret there the same way.
+The key itself is never part of the repository.
+
 The "release" build runs one lint check: a call of one of Java's own classes that Android 8 does
 not have (`InputStream.readAllBytes()`) fails it, as it would fail on a phone (`app/lint.xml`).
 
