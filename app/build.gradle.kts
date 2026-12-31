@@ -2,6 +2,7 @@
 
 import com.android.build.api.artifact.ScopedArtifact
 import com.android.build.api.variant.ScopedArtifacts
+import java.security.KeyStore
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -56,9 +57,15 @@ android {
 
     // One signing key for every build, so a new build installs over the last one.
     signingConfigs.named("debug") {
-        storeFile = rootDir.resolve("build/debug.keystore")
+        val signingStore = rootDir.resolve("build/debug.keystore")
+        storeFile = signingStore
         storePassword = "android"
-        keyAlias = "debug"
+        // Older Plus builds use the Android SDK alias. The upstream build script uses debug.
+        keyAlias = if (signingStore.isFile) {
+            val keys = KeyStore.getInstance(signingStore, "android".toCharArray())
+            listOf("androiddebugkey", "debug").singleOrNull { keys.isKeyEntry(it) }
+                ?: error("Expected one signing key named androiddebugkey or debug in build/debug.keystore")
+        } else "debug"
         keyPassword = "android"
         enableV1Signing = true
         enableV2Signing = true
