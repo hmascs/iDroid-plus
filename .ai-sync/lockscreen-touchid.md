@@ -25,6 +25,11 @@
 - 用上传密钥库跑 `keytool -list -keystore … -storepass android` 确认别名 `androiddebugkey` 与证书 SHA-256 `72:D7:27:…:30:A7`。
 - 本机无 Android SDK/NDK/clang/docker：`kernel/iokit.cpp` 与 `iokittest` 不能本地编译，由 CI 验证。
 
+## 附带修复：解锁 host 构建（与 PR #4 同内容）
+
+- 现象：`test.yml` 的 `build-host` 在 main 上失败：`ld.lld: error: undefined symbol: idroid::proc::swap_policy_active(long)`（`locktest.cpp` 引用），导致 `local` 作业被跳过、`iokittest` 无法在 CI 编译运行（PR 基线 `13004d19` 已如此）。
+- 原因：`swap_policy_active` 定义位于 `kernel/proc.cpp` 的匿名命名空间内，外部链接不可见。修复：把该函数（连同注释）上移到 `namespace {` 之前，与即将合入的 `ai-sync/store272-inline-hooks`（`8fc7d93b`）中的同名修复逐字节一致，合入时不会产生语义分歧（至多文本冲突，保留任一份即可）。
+
 ## 待办 / 待 CI 结果
 
 - 推送分支、开 PR，等待 `apk.yml`（签名构建，下载 artifact 并用 `keytool -printcert -jarfile` 核对证书指纹）与 `test.yml`（`local` 作业编译运行 iokittest/septest/acmtest）。
