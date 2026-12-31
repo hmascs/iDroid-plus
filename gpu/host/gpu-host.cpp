@@ -5301,6 +5301,12 @@ class Host {
     const size_t index = find_seq(presents_, seqno);
     if (index == presents_.size()) return false;
     const uint32_t surface = presents_[index].second;
+    // A lost device cannot draw even a new surface. Let Kernel.watchDisplay
+    // recover this boot as it does when the driver takes the host down.
+    if (status == RGFX_STATUS_LOST) {
+      say("the display: GPU device lost presenting surface %u, exiting", surface);
+      _exit(1);
+    }
     if (status == RGFX_STATUS_OK) {
       refused_surface_ = 0;
     } else {
