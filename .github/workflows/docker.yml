@@ -114,7 +114,7 @@ jobs:
             fi
             test -f /opt/idroid/docker/web-panel.py
             test -x /opt/idroid/docker/web-panel.py
-            python3 -c "import PIL; print("Pillow", PIL.__version__)"
+            python3 -c "import PIL; print(PIL.__version__)"
             /usr/local/bin/web-panel --help | head -2
             /usr/local/bin/web-panel --bogus-flag || test $? = 2
           '

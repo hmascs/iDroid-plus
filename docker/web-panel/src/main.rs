@@ -71,7 +71,7 @@ fn conf() -> &'static Config {
         listen_host: "0.0.0.0".to_string(),
         listen_port: 8080,
         max_viewers: 8,
-        write_timeout: Duration::from_secs(20),
+        write_timeout: Duration::from_secs(5),
         viewer_max_width: 720,
         jpeg_quality: 82,
     })
@@ -914,6 +914,13 @@ enum Outcome {
 /// One open connection, released however it ends (keep-alive, close, drop).
 struct ConnGuard;
 
+impl ConnGuard {
+    fn new() -> Self {
+        CONNS.fetch_add(1, Ordering::AcqRel);
+        ConnGuard
+    }
+}
+
 impl Drop for ConnGuard {
     fn drop(&mut self) {
         CONNS.fetch_sub(1, Ordering::AcqRel);
@@ -994,7 +1001,7 @@ fn metrics_json(bridge: &Arc<Bridge>) -> String {
 }
 
 fn handle_conn(stream: TcpStream, bridge: Arc<Bridge>) {
-    let _conn = ConnGuard;
+    let _conn = ConnGuard::new();
     let _ = stream.set_nodelay(true); // control latency: Nagle off
     let _ = stream.set_write_timeout(Some(conf().write_timeout)); // never block a thread forever
     let read_stream = match stream.try_clone() {
@@ -1293,7 +1300,17 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
     // Refuse past MAX_VIEWERS rather than adding another thread and another
     // JPEG copy per frame; the frontend treats a 503 like any failed stream.
     let Some(_slot) = enter_viewer() else {
-        REFUSED_VIEWERS.fetch_add(1, Ordering::Relaxed);
+        let n = REFUSED_VIEWERS.fetch_add(1, Ordering::Relaxed) + 1;
+        // The viewer page loads /stream.mjpg through <img src>: a 503 shows as a
+        // broken image until the tab is reloaded, and the tab keeps polling
+        // /api/status. So say it in the log, rate limited, not once per attempt.
+        if n <= 3 || n % 100 == 0 {
+            eprintln!(
+                "[web-panel] refused a viewer: {} of {} slots in use ({n} refused so far)",
+                VIEWERS.load(Ordering::Relaxed),
+                conf().max_viewers
+            );
+        }
         let _ = write_error(out, 503, "too many viewers");
         return Outcome::Close;
     };
@@ -1500,7 +1517,7 @@ fn main() {
         write_timeout: Duration::from_secs(clamp(
             write_timeout
                 .or(env_of("IDROID_WEB_PANEL_WRITE_TIMEOUT"))
-                .unwrap_or(20),
+                .unwrap_or(5),
             1,
             600,
         )),
