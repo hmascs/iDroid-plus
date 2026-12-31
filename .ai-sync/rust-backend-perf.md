@@ -166,3 +166,208 @@ branch still points at `4fb2781b`, cherry-pick nothing: it can be deleted, and `
 - The Android process-cleanup match (`/libikernel.so` → `libikernel*.so`) is app-side Java in
   `Kernel.java`/`FirmwareInstall.java`: left alone here (backend-only scope, and it cannot be
   compiled on this machine). Pick it up on a branch that can build the app.
+
+---
+
+# Round 2 — contract equivalence, one encode per frame, and the arm64 image
+
+Everything below ran on this branch on a 2-core x86 box with libjpeg-turbo 3.2.3 built
+from source (`/opt/libjpeg-turbo`, static + shared), a 1170×2532 panel source at 30 fps,
+and the arm64 runner in GitHub Actions for the image.
+
+## 1. Contract equivalence against the Python panel
+
+`docker/web-panel/contract.py` starts a fake panel source and both panels (the Rust binary
+and `docker/web-panel.py`), sends the same request list over raw sockets, and compares
+status codes, `Content-Type`, body hashes, `Content-Length`, the MJPEG boundary, decodability
+of the first part, and the JSON field set:
+
+```
+LD_LIBRARY_PATH=/opt/libjpeg-turbo/lib64 python3 docker/web-panel/contract.py --json /tmp/contract.json
+→ 24/26 checks match
+documented differences:
+  - server header: 'web-panel' vs 'BaseHTTP/0.6 Python/3.12.11'
+  - /api/metrics absent on the Python panel: status 404 (the route is new)
+```
+
+Two real incompatibilities were found by that script and fixed in the Rust panel:
+
+- **404/503 bodies.** The Python panel inherits `BaseHTTPRequestHandler.error_message_format`,
+  so a 404 is `<!DOCTYPE HTML>` / `Error code:` / `Message:` / `Error code explanation:`,
+  with `Content-Type: text/html;charset=utf-8` (**no space**). The Rust panel answered
+  `HTTP Status 404 - Not Found` with `text/html; charset=utf-8` (with a space). A viewer that
+  parses the error body, or a proxy that matches the content type literally, sees a different
+  document. `error_body()` is now a byte-for-byte copy of the Python template, `explain()`
+  carries the Python explanation strings for 400/403/404/413/431/501/503, and the content
+  type lost its space.
+- **`/api/status.frames` is a counter**, not a per-response value, so the script compares every
+  other field strictly and excludes `frames`. That is a script-side fix, not a panel change.
+
+## 2. Frontend audit (read-only)
+
+`docker/web-panel/viewer.html` consumes the stream as `<img id="screen" src="/stream.mjpg">`
+and polls `/api/status` once a second. It has **no** `onerror` handler, no 503 branch and no
+reconnect logic. So a refused viewer is a broken image until the user reloads, and a dropped
+stream stays frozen with no retry. Nothing in the frontend was touched; the backend carries
+the whole burden, which is why the default viewer cap is 8 rather than 4, why the cap is
+configurable, why a refusal is logged at a limited rate, and why the write timeout dropped
+from 20 s to 5 s (a suspended tab gives its slot back in 5 s, not 20 s).
+
+## 3. Encoding and broadcast
+
+The panel already encodes **once per frame** and hands out `Arc<Vec<u8>>`: `State.jpeg` holds
+`Option<Arc<Vec<u8>>>` plus `jpeg_seq`, and every `stream_mjpeg` viewer clones the `Arc` and
+writes the same part buffer (`Content-Length` is fixed per part, so a shared `Bytes` would not
+help the socket write). With no consumer in the last 2 s the encoder skips encoding entirely.
+
+Measured proof, `encoded_during` in `bench.py` (frames encoded inside a 10 s window at 30 fps):
+
+| viewers | frames encoded in 10 s | interpretation |
+|---|---|---|
+| 1 | 300 | one encode per frame |
+| 4 | 300 | one encode per frame, not four |
+| 8 | 299–300 | still one per frame |
+| 12 | 299 (4 refused) | still one per frame |
+
+The **gap** was the catch-up path: a viewer that connects to a static screen re-encodes if the
+last JPEG is older than the last frame, so N viewers arriving together encoded N times.
+`Bridge.catchup: Mutex<()>` now single-flights it — the winner re-checks freshness inside the
+lock, the losers take its `Arc`.
+
+## 4. The matrix (same box, same source, `bench.py sweep --impl rust|python`)
+
+```
+rust   1 viewer : 29.9 fps, P50 33.3, P95 36.1, P99 38.9 ms, first frame  85 ms, RSS  44 MB, 1040 KiB/s
+rust   4 viewers: 29.7 fps, P50 33.3, P95 36.4, P99 40.3 ms, first frame 123 ms, RSS  55 MB, 4126 KiB/s
+rust   8 viewers: 29.2 fps, P50 33.3, P95 35.9, P99 76.5 ms, first frame 117 ms, RSS 115 MB, 8100 KiB/s
+rust  12 viewers: 27.9 fps, P50 33.3, P95 35.0, P99 43.3 ms, 4 refused,     RSS 210 MB
+python 1 viewer : 19.2 fps, P50 57.7, P95 64.9, P99 76.9 ms, first frame 3 ms,  RSS  82 MB,  637 KiB/s
+python 8 viewers: 19.0 fps, P50 58.1, P95 63.9, P99 66.7 ms,                 RSS  83 MB, 5040 KiB/s
+python 12       : 18.4 fps, P50 57.0, P95 61.7, P99 63.7 ms,                 RSS  84 MB, 7328 KiB/s
+```
+
+Rust holds 30 fps flat from 1 to 8 viewers (the Python panel is 19 fps and sags with more
+viewers); the 12-viewer row is the cap working, not a slowdown. CPU per viewer goes
+87 % → 22 % → 11 % as viewers share the single encode. RSS per viewer is the cost: ~9 MB of
+per-stream buffers, capped by the viewer limit. Stack size was cut to 256 KiB per viewer
+thread, which took the 8-viewer peak from 145 MB to 115 MB (`MALLOC_ARENA_MAX=2` was tried and
+made no difference).
+
+Slow clients (`/tmp/stall_probe.py`, write timeout 3 s, 640×1400 source):
+
+```
+ 0– 9 s  viewers=5 conns=6 timeouts=0 disconnects=0, real viewer 30.0 fps
+10.2 s   viewers=1 conns=2 timeouts=4 disconnects=0
+```
+
+Four tabs that connect and never read are dropped **by the write timeout**, exactly four
+timeouts and zero disconnects, and the real viewer keeps 30 fps throughout. Ten reloads in a
+row leave `viewers=1, conns=2` behind — one thread still finishing its last write.
+
+Two measurement bugs, both fixed in `bench.py`: `source` accepted one client only (the second
+panel got no frames and looked like it was refusing), and the stalled phase reported the
+cumulative counter, so it borrowed drops from earlier phases; it now reports the delta.
+
+## 5. Configuration and observability
+
+`main()` resolves flags over environment over defaults, clamps every range, prints the result
+at startup and exits 2 on an unknown flag:
+
+| flag | env | default | range |
+|---|---|---|---|
+| `--max-viewers` | `IDROID_WEB_PANEL_MAX_VIEWERS` | 8 | 1..64 |
+| `--write-timeout` | `IDROID_WEB_PANEL_WRITE_TIMEOUT` | 5 s | 1..600 |
+| `--jpeg-quality` | `IDROID_WEB_PANEL_JPEG_QUALITY` | 82 | 1..100 |
+| `--viewer-width` | `IDROID_WEB_PANEL_VIEWER_WIDTH` | 720 | 160..4096 |
+| `--listen-port` | `IDROID_WEB_PORT` | 18080 | — |
+
+`/api/metrics` keeps every field it had and adds `impl`, `conns`, `queued`, `encode_ms_last`,
+`encode_ms_avg`, `encode_count`, `write_timeouts`, `write_timeout_s`, `viewer_disconnects`,
+`viewer_width`, `jpeg_quality`. Three bugs came out of the metrics work:
+
+- `CONNS` underflowed to `18446744073709551567` — `ConnGuard` only decremented on drop.
+- 4 suspended tabs held all 8 slots for the full 20 s write timeout, so real viewers got 503;
+  the default is now 5 s.
+- `write_timeouts` counted every closed stream (a reload is `EPIPE`, not a timeout), which made
+  the limit look like it was dropping healthy tabs. Now split into `write_timeouts` and
+  `viewer_disconnects`.
+
+Refusals and timeouts log at a limited rate (first 3, then every 100th); the error bodies carry
+no paths, no environment and no version.
+
+## 6. arm64 image in CI
+
+`.github/workflows/docker.yml`, `ubuntu-24.04-arm`, base images pinned by digest
+(`debian:trixie-slim@sha256:faa19aad…`, `rust:1-bookworm@sha256:2c873f08…`). On a non-push
+event the workflow builds and loads `idroid:ci` and then checks:
+
+- `ldd /usr/local/bin/web-panel` → `linux-vdso.so.1 / libgcc_s.so.1 / libc.so.6`, no
+  turbojpeg (statically linked, on real arm64).
+- `docker/web-panel.py` present and executable, `python3 -c "import PIL"` works (so
+  `python3-pil` in `trixie-slim` is real, not assumed).
+- Container smoke with host networking and a live source: `/api/status` answers with
+  `width 1170 height 2532`, `/frame.jpg` is `image/jpeg 200` and decodes with Pillow inside the
+  image, `/nope` is 404, `bench.py hammer --connections 9 --read 0` gives `200=8 503=1`, metrics
+  agree (`refused_viewers 1`, `impl: rust`), and `SIGTERM` exits 0 with a shutdown line.
+- `IDROID_WEB_PANEL_IMPL`: `bogus` refuses to start, `python` and `auto`-without-the-binary
+  print the fallback line, and `python3 web-panel.py` runs directly and answers `/api/status`.
+
+**Green:** run [52994338430](https://github.com/hmascs/iDroid-plus/actions/runs/52994338430)
+on `09029fc8`, `ubuntu-24.04-arm`, all steps passed. Evidence from that run:
+
+```
+ldd /usr/local/bin/web-panel → linux-vdso.so.1, libgcc_s.so.1, libc.so.6   (no turbojpeg)
+libturbojpeg0-dev 1:2.1.5-2 arm64 static libturbojpeg.a linked at build time
+{"connected": true, "power": true, "width": 1170, "height": 2532, "frames": 1}
+frame.jpg image/jpeg 200 ; Pillow inside the image: decodes (1170, 2532) RGB
+{"impl": "rust", ... "conns": 1, "queued": 0, "encode_ms_avg": 12.36, "max_viewers": 8,
+ "write_timeout_s": 5, "viewer_width": 720, "jpeg_quality": 82}
+hammer: 9 connections, read=0: 200=8 503=1 error=0     (refused_viewers 1)
+[web-panel] shutting down after 4.35s: 131 frame(s) in, 129 encoded, 0 still attached
+State.ExitCode 0 after SIGTERM ; python panel said: {"connected": false, ...} (served)
+```
+
+The image build and the container smoke passed on every attempt; only the entrypoint step
+failed, four times, on its own assertions — it waited for `/api/status` under the entrypoint
+(which ends by `exec`-ing `ikernel`, and `ikernel` exits in ~20 ms without a real rootfs), then
+grepped for the fallback's "listening on" line, which a block-buffered Python print cannot
+deliver before the container dies. It now checks what the entrypoint selected and proves the
+panel serves by starting it directly. `PYTHONUNBUFFERED=1` was added to the runtime image so a
+fallback's startup lines survive an early exit.
+
+## 7. Site, GPU and the duplicate 2498 commit (re-checked this round)
+
+- `scripts/build-site.py` with a token: `83 pages of 41, latest release 0.15.1`. Every page has
+  exactly one `adsbygoogle.js`, no leftover `<!--#` or `{{` markers, `index.html` is
+  `<html lang="en" data-lang="en">` and `zh/index.html` is `<html lang="zh-Hans" data-lang="zh">`.
+  `site.yml` builds with `--out _site`, uploads it, and deploys only when the event is not a
+  pull request.
+- `gpu/host/display_out.hpp` carries the bounded wait (`kReleaseStallMs = 500`) from
+  `gpu-display-robust`; `gpu/host/gpu-host.cpp` cross-compiles with the NDK
+  (`aarch64-linux-android33-clang++ -std=c++17 -O2 -Wall -Wextra -Werror`, 840544 bytes). The
+  2496 records were not brought back.
+- The duplicate "2498" commit is not on the remote branch: its history holds main's `cbdda432`
+  and no second delivery commit. `git diff origin/main..HEAD -- .ai-sync ENGINEERING.md` shows
+  additions only, no modifications to anyone else's records.
+
+## 8. Commits in this round
+
+`ba3cfd9c` contract script + error bodies + catch-up single-flight + flags + metrics + sweep +
+pinned digests + CI smoke · `91c79677` view counter fix, 5 s write timeout, CI quoting ·
+`b4ff403c` 256 KiB viewer stacks, sweep drain, in-image decode · `6b68802e` entrypoint check by
+log · `2406293f` unbuffered fallback logs, serve the old panel · `f757e19b` timeouts vs
+disconnects, per-phase deltas · `09029fc8` green arm64 CI.
+
+## Unverified, or true only on this box
+
+- Every performance number is x86-64, turbojpeg 3.2.3 from source, one box with the panel
+  source on the same CPU. The arm64 image is built and smoke-tested in CI, **not** benchmarked;
+  no number here should be read as an arm64 or phone figure.
+- No real `ikernel` rootfs runs in CI, so the smoke proves the panel and the routes, not the
+  panel-plus-kernel combination. A phone run is still the only end-to-end evidence.
+- `viewer.html` has no reconnect path (frontend is out of scope). A viewer refused with 503, or
+  one dropped after a write timeout, stays broken until reload. The backend mitigates it
+  (8 slots, 5 s, limited-rate logs) but cannot fix it from this side.
+- "Slow viewer loses old frames" is implemented as "a viewer that accepts nothing for the write
+  timeout is disconnected", not as "skip frames and keep serving it". Frame skipping would need
+  a client-side resync that the current viewer does not do.
