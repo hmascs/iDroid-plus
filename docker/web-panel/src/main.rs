@@ -45,10 +45,74 @@ struct State {
     frames: u64,
     /// Raw copy of the latest frame, kept so a consumer attaching while
     /// the screen is static can still get a fresh JPEG without waiting
-    /// for the next frame the kernel sends.
-    rgba: Option<Vec<u8>>,
+    /// for the next frame the kernel sends. Shared (Arc) so the encoder
+    /// thread can hand it over without a copy under the state lock.
+    rgba: Arc<Vec<u8>>,
     jpeg: Option<Arc<Vec<u8>>>,
     jpeg_seq: u64,
+}
+
+/// A frame waiting to be encoded. Ownership of the raw buffer travels
+/// with the job: reader -> pending -> encoder thread -> (as `rgba`)
+/// back to the pool, so the 12 MB payload is never copied.
+struct Job {
+    rgba: Vec<u8>,
+    w: u32,
+    h: u32,
+    seq: u64,
+}
+
+/// Decouples frame reception from encoding. The reader thread only
+/// recv()s and hands buffers over; this side always keeps the newest
+/// pending frame (coalescing), so when the encoder cannot keep up the
+/// viewers still see the freshest frame instead of falling behind.
+struct Encoder {
+    pending: Mutex<Option<Job>>,
+    cv: Condvar,
+    pool: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Encoder {
+    fn submit(&self, job: Job) {
+        let mut p = self.pending.lock().unwrap();
+        // A frame still waiting here is stale the moment a newer one
+        // arrives: recycle its buffer and keep only the newest.
+        if let Some(old) = p.take() {
+            self.recycle(old.rgba);
+        }
+        *p = Some(job);
+        self.cv.notify_one();
+    }
+
+    fn take(&self) -> Job {
+        let mut p = self.pending.lock().unwrap();
+        loop {
+            if let Some(j) = p.take() {
+                return j;
+            }
+            p = self.cv.wait(p).unwrap();
+        }
+    }
+
+    fn recycle(&self, buf: Vec<u8>) {
+        let mut pool = self.pool.lock().unwrap();
+        if pool.len() < 4 {
+            pool.push(buf);
+        }
+    }
+
+    fn acquire(&self, size: usize) -> Vec<u8> {
+        let mut pool = self.pool.lock().unwrap();
+        for (i, v) in pool.iter().enumerate() {
+            if v.capacity() >= size {
+                let mut v = pool.swap_remove(i);
+                v.clear();
+                v.resize(size, 0);
+                return v;
+            }
+        }
+        vec![0u8; size]
+    }
 }
 
 struct Bridge {
@@ -58,6 +122,7 @@ struct Bridge {
     send_lock: Mutex<()>,
     input_lock: Mutex<()>,
     last_consumer: Mutex<Instant>,
+    enc: Encoder,
 }
 
 impl Bridge {
@@ -69,7 +134,7 @@ impl Bridge {
                 width: 0,
                 height: 0,
                 frames: 0,
-                rgba: None,
+                rgba: Arc::new(Vec::new()),
                 jpeg: None,
                 jpeg_seq: 0,
             }),
@@ -78,6 +143,11 @@ impl Bridge {
             send_lock: Mutex::new(()),
             input_lock: Mutex::new(()),
             last_consumer: Mutex::new(Instant::now() - CONSUMER_WINDOW),
+            enc: Encoder {
+                pending: Mutex::new(None),
+                cv: Condvar::new(),
+                pool: Mutex::new(Vec::new()),
+            },
         }
     }
 
@@ -306,7 +376,8 @@ fn parallel_rows<T: Send>(
 /// libjpeg-turbo does the colour conversion (it eats RGBA/RGB directly,
 /// dropping alpha) and the encoding at quality 82, 4:2:0 — the same
 /// parameters PIL's `save(format="JPEG", quality=82)` produced before.
-fn encode_frame(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>) {
+/// `tmp` is the downscale scratch buffer, reused across frames.
+fn encode_frame(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>, tmp: &mut Vec<u8>) {
     out.clear();
     COMPRESSOR.with(|cell| {
         let mut encoder = cell.borrow_mut();
@@ -328,8 +399,7 @@ fn encode_frame(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>) {
         if dw == 0 || dh == 0 {
             return;
         }
-        let mut tmp = Vec::new();
-        let rgb = strip_and_resize(rgba, w as usize, h as usize, dw, dh, &mut tmp);
+        let rgb = strip_and_resize(rgba, w as usize, h as usize, dw, dh, tmp);
         let image = turbojpeg::Image {
             pixels: &rgb[..],
             width: dw,
@@ -386,10 +456,7 @@ fn panel_loop(bridge: Arc<Bridge>, host: String, port: u16) {
             st.connected = true;
             bridge.cv.notify_all();
         }
-        let mut buf: Vec<u8> = Vec::new();
-        let mut encode_src: Vec<u8> = Vec::new();
-        let mut jpg: Vec<u8> = Vec::new();
-        let result = read_records(&mut reader, &bridge, &mut buf, &mut encode_src, &mut jpg);
+        let result = read_records(&mut reader, &bridge);
         {
             let mut guard = bridge.sock.lock().unwrap();
             *guard = None;
@@ -420,9 +487,6 @@ fn connect_with_timeout(host: &str, port: u16, timeout: Duration) -> std::io::Re
 fn read_records(
     reader: &mut BufReader<TcpStream>,
     bridge: &Bridge,
-    buf: &mut Vec<u8>,
-    encode_src: &mut Vec<u8>,
-    jpg: &mut Vec<u8>,
 ) -> Result<(), std::io::Error> {
     let mut hdr = [0u8; 16];
     loop {
@@ -442,36 +506,60 @@ fn read_records(
                 "invalid panel frame dimensions: {a}x{b}"
             )));
         }
-        buf.clear();
-        buf.resize(size as usize, 0);
-        reader.read_exact(buf)?;
-        let encode_now = bridge.consumer_recent();
-        let encoded = {
+        // Receive into a pooled buffer, then hand it to the encoder
+        // thread by ownership. The reader never touches megabytes of
+        // memcpy beyond the recv itself, so a slow encode cannot stall
+        // reception (the encoder coalesces to the newest frame).
+        let mut buf = bridge.enc.acquire(size as usize);
+        reader.read_exact(&mut buf)?;
+        let seq = {
             let mut st = bridge.st.lock().unwrap();
             st.width = a;
             st.height = b;
             st.frames += 1;
-            // Ping-pong buffers: keep the previous raw frame around for
-            // lazy catch-up, reuse its allocation for the next read.
-            let read_buf = st.rgba.take().unwrap_or_default();
-            st.rgba = Some(std::mem::replace(buf, read_buf));
-            if encode_now {
-                encode_src.clone_from(st.rgba.as_ref().unwrap());
-                Some((st.frames, (a, b)))
-            } else {
-                None
-            }
-            // Lock released before the (millisecond-scale) encode below.
+            st.frames
         };
-        if let Some((seq, (w, h))) = encoded {
-            encode_frame(&encode_src, w, h, jpg);
+        bridge.enc.submit(Job {
+            rgba: buf,
+            w: a,
+            h: b,
+            seq,
+        });
+    }
+}
+
+/// Encodes the newest pending frame, then parks it as the raw archive
+/// (`st.rgba`) that lazy catch-up re-encodes from. Buffers travel in a
+/// ring — reader -> pending -> encoder -> rgba -> pool -> reader — so
+/// no frame-sized copy ever happens on this path either.
+fn encoder_loop(bridge: Arc<Bridge>) {
+    let mut tmp: Vec<u8> = Vec::new();
+    loop {
+        let Job { rgba, w, h, seq } = bridge.enc.take();
+        if !bridge.consumer_recent() {
+            // No viewers: skip the encode but still archive the newest
+            // frame so a late consumer gets an up-to-date catch-up.
             let mut st = bridge.st.lock().unwrap();
-            // A newer frame may have landed meanwhile; it will re-encode.
-            if st.frames == seq {
-                st.jpeg = Some(Arc::new(jpg.clone()));
-                st.jpeg_seq = seq;
-                bridge.cv.notify_all();
+            let old = std::mem::replace(&mut st.rgba, Arc::new(rgba));
+            drop(st);
+            if let Ok(buf) = Arc::try_unwrap(old) {
+                bridge.enc.recycle(buf);
             }
+            continue;
+        }
+        let mut jpg = Vec::with_capacity(64 << 10);
+        encode_frame(&rgba, w, h, &mut jpg, &mut tmp);
+        let mut st = bridge.st.lock().unwrap();
+        // A newer frame may have landed meanwhile; it will re-encode.
+        if st.frames == seq {
+            st.jpeg = Some(Arc::new(jpg));
+            st.jpeg_seq = seq;
+            bridge.cv.notify_all();
+        }
+        let old = std::mem::replace(&mut st.rgba, Arc::new(rgba));
+        drop(st);
+        if let Ok(buf) = Arc::try_unwrap(old) {
+            bridge.enc.recycle(buf);
         }
     }
 }
@@ -960,17 +1048,19 @@ fn ensure_fresh_jpeg(bridge: &Arc<Bridge>) -> Option<Arc<Vec<u8>>> {
         if st.jpeg.is_some() && st.jpeg_seq == st.frames {
             return st.jpeg.clone();
         }
-        let src = st.rgba.as_ref()?.clone();
+        // Arc clone: no copy under the lock.
+        let src = st.rgba.clone();
         let dims = (st.width, st.height);
         let seq = st.frames;
         (seq, src, dims)
     };
     let (w, h) = dims;
-    if w == 0 || h == 0 {
+    if w == 0 || h == 0 || src.is_empty() {
         return None;
     }
     let mut jpg = Vec::with_capacity(64 << 10);
-    encode_frame(&src, w, h, &mut jpg);
+    let mut tmp = Vec::new();
+    encode_frame(&src, w, h, &mut jpg, &mut tmp);
     let jpg = Arc::new(jpg);
     let mut st = bridge.st.lock().unwrap();
     if st.frames == seq {
@@ -1066,6 +1156,13 @@ fn main() {
     let bridge = Arc::new(Bridge::new());
     {
         let bridge = bridge.clone();
+        std::thread::Builder::new()
+            .name("frame-encoder".into())
+            .spawn(move || encoder_loop(bridge))
+            .expect("spawn encoder thread");
+    }
+    {
+        let bridge = bridge.clone();
         let host = panel_host.clone();
         std::thread::Builder::new()
             .name("panel-bridge".into())
@@ -1105,16 +1202,16 @@ mod bench {
             *b = (i * 7) as u8;
         }
         let mut jpg = Vec::new();
+        let mut tmp = Vec::new();
         // warmup
-        encode_frame(&rgba, w, h, &mut jpg);
+        encode_frame(&rgba, w, h, &mut jpg, &mut tmp);
         let n = 10;
         let t0 = Instant::now();
         for _ in 0..n {
-            encode_frame(&rgba, w, h, &mut jpg);
+            encode_frame(&rgba, w, h, &mut jpg, &mut tmp);
         }
         println!("encode_frame total: {:?}  ({} bytes jpeg)", t0.elapsed() / n, jpg.len());
 
-        let mut tmp = Vec::new();
         let dw = 720usize;
         let dh = (h as f64 * 720.0 / w as f64) as usize;
         let _ = strip_and_resize(&rgba, w as usize, h as usize, dw, dh, &mut tmp);
