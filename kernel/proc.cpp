@@ -242,6 +242,7 @@ struct Proc {
   bool sandboxed;                 // a sandbox profile was applied to it (inherited); see set_sandboxed
   bool sandbox_bypass;            // running executable has container-bypass entitlement (set at exec)
   bool tweak_injected;            // managed opt-in injector applied by ikernel
+  bool storehooks_injected;       // App Store hook dylib added by ikernel (see store_procs)
   uint8_t tweak_daemon;           // 1 + its entry in Table::tweak_daemons, where it was applied as to a
                                   // daemon a tweak names (by the name it was started under)
   uint32_t child_exited;          // nonzero when a child exited (for lock-free SIGCHLD autoreap)
@@ -280,6 +281,10 @@ struct Proc {
 constexpr int kMaxTweakDaemons = 64;
 // A daemon that crashed this often with tweaks starts without them until the next boot.
 constexpr uint32_t kTweakDaemonCrashes = 3;
+// App Store hook dylibs are new and experimental: a process that crashes with one gets
+// it again (it is not in the managed tweak list), so the whole injection path backs off
+// for the rest of the boot after a few such crashes instead of keeping launchd busy.
+constexpr uint32_t kStorehookCrashes = 4;
 constexpr int kStrays = 16;
 
 struct Helper {
@@ -308,6 +313,7 @@ struct Table {
   std::atomic<uint32_t> panel_resume_gen;      // bumped and futex-woken on qualifying panel resume
   std::atomic<pid_t> panel_resume_skip_pid;    // host PID already warming locally (avoid double warm)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
+  std::atomic<uint32_t> storehook_crashes; // crashes of processes that run the App Store hook dylib this boot
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
@@ -1707,6 +1713,7 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
   // setting DYLD_INSERT_LIBRARIES itself does not activate managed injection.
   {
     self().tweak_injected = false;
+    self().storehooks_injected = false;
     self().tweak_daemon = 0;
     bool safe_mode_env = false;
     int insert_idx = -1;
@@ -1867,7 +1874,8 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
 
     // App Store login and installation hooks, shipped as two small dylibs in /usr/libexec.
     // The app writes this marker only when it has installed every part of that path.
-    if (host_exists("/private/var/idroid/sapd/anisette_url.txt") && self().pid != 1) {
+    if (host_exists("/private/var/idroid/sapd/anisette_url.txt") && self().pid != 1 &&
+        (!g || g->storehook_crashes.load(std::memory_order_acquire) < kStorehookCrashes)) {
       static const char* const store_procs[] = {
           "AppStore", "appstored", "amsaccountsd", "amsengagementd", "storekitd",
           "itunesstored", "jetpackassetd", "accountsd", "appleaccountd", "akd",
@@ -1919,12 +1927,16 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
         return true;
       };
       if (want_store && host_exists("/usr/libexec/idroid-storehooks.dylib")) {
-        if (add_custom_lib("/usr/libexec/idroid-storehooks.dylib"))
+        if (add_custom_lib("/usr/libexec/idroid-storehooks.dylib")) {
+          self().storehooks_injected = true;
           logf("ikernel: injecting App Store hooks into %s", custom_base);
+        }
       }
       if (want_fp && host_exists("/usr/libexec/idroid-fphooks.dylib")) {
-        if (add_custom_lib("/usr/libexec/idroid-fphooks.dylib"))
+        if (add_custom_lib("/usr/libexec/idroid-fphooks.dylib")) {
+          self().storehooks_injected = true;
           logf("ikernel: injecting install hooks into %s", custom_base);
+        }
       }
     }
   }
@@ -2208,6 +2220,16 @@ void on_exit(int status) {
         if (n <= kTweakDaemonCrashes)
           logf("ikernel: %s crashed on signal %d with tweaks (%u/%u)%s", daemon->name, sig, n, kTweakDaemonCrashes,
                n == kTweakDaemonCrashes ? "; it starts without them until the next boot" : "");
+      }
+    }
+    if (self().storehooks_injected) {
+      int sig = status & 0x7f;
+      if (sig == 4 || sig == 5 || sig == 6 || sig == 10 || sig == 11) {
+        uint32_t n = g->storehook_crashes.fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (n <= kStorehookCrashes)
+          logf("ikernel: %s crashed on signal %d with the App Store hooks (%u/%u)%s", self().comm, sig, n,
+               kStorehookCrashes,
+               n == kStorehookCrashes ? "; App Store hooks stay off until the next boot" : "");
       }
     }
     if (self().tweak_injected &&

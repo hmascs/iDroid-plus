@@ -240,9 +240,12 @@ class SettingsActivity : ScreenActivity() {
         val point = focus
         // AnimatedContent composes both panes during a transition. Give each pane its own
         // lambda slot so that an outgoing pane keeps its content and its saveable state key.
+        // The key includes the pane index: switching the layout moves the selected tab to
+        // another index while the old and new panes are briefly composed together, and a
+        // SaveableStateProvider key used by two live panes throws.
         val body: @Composable ColumnScope.() -> Unit = key(selected) {
             {
-                states.SaveableStateProvider(selected.name) {
+                states.SaveableStateProvider("${selected.name}@$index") {
                     if (selected == Pages.MAIN) Main(rows, point) else {
                         current.Header()
                         rows.forEach { SectionCard(it, point) }

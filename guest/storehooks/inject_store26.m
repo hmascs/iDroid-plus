@@ -3908,9 +3908,36 @@ static pthread_mutex_t g_mshook_mu = PTHREAD_MUTEX_INITIALIZER;
 static rw_mshook_fn_t g_mshook_fn = NULL;
 static int g_mshook_tried = 0;
 
+/*
+ * Inline C hooks go through MSHookFunction, which this guest only has as ElleKit's
+ * CydiaSubstrate stand-in.  Hooking a short arm64e function with it can make the
+ * original trampoline jump back into the patched entry: the daemon then loops
+ * between the hook and the function until the stack overflows (seen as signal 11
+ * in accountsd, amsaccountsd, amsengagementd, appstored, itunesstored and akd).
+ * Those hooks are therefore opt-in through this marker file, which the app never
+ * creates; ObjC swizzling, guarded by rw_hook_method, keeps working without it.
+ */
+static bool
+rw_inline_hooks_enabled(void)
+{
+	static int cached = -1;
+	int value = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+	if (value >= 0) {
+		return value == 1;
+	}
+	struct stat st;
+	value = (stat("/private/var/idroid/sapd/inline_hooks.txt", &st) == 0 &&
+	         S_ISREG(st.st_mode)) ? 1 : 0;
+	__atomic_store_n(&cached, value, __ATOMIC_RELEASE);
+	return value == 1;
+}
+
 static rw_mshook_fn_t
 rw_resolve_mshook(void)
 {
+	if (!rw_inline_hooks_enabled()) {
+		return NULL;
+	}
 	if (__atomic_load_n(&g_mshook_tried, __ATOMIC_ACQUIRE) != 0) {
 		return __atomic_load_n(&g_mshook_fn, __ATOMIC_ACQUIRE);
 	}
