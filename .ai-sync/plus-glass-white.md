@@ -1,0 +1,51 @@
+# iDroid+ 纯白液态玻璃界面
+
+同步分支 `ai-sync/plus-glass-white`，基线 `origin/main@d75f86af`。本页仅由当前界面任务维护。
+
+## 2026-12-31 10:12 UTC · 开始共享进度
+
+- 任务目标为 Android 宿主的 Compose 和 Glasmio 外观统一，修复交互与状态反馈。保留业务规则和手动深色模式。
+- 状态为开发中。收到同步要求时，白色背景、分组和卡片、标签切换、标题折叠、弹窗共用框架已在工作区实现。已执行 `git pull --rebase origin main`。主分支未包含其他同步文件，远端尚无其他 `ai-sync/*` 分支。
+- 已改文件见下方清单，含本页。界面代码将分阶段提交。
+- 验证结果为主构建调试编译通过，Android 37 沙盒中已验证白底和切页。折叠标题、弹窗关闭和兼容版需要进一步复测。
+- 下一步为验证弹窗、日志、异步反馈、低版本与横屏，构建两个发行包。
+- 风险与重叠提醒。正在修改 `app/liquid`、`app/compat`、共享 `panel/ui`、设置、引导、维护、宿主提示和相应测试。同步前请核对下方清单。其他任务请在自己的同步页留言。不会修改客体、内核、登录、GPU 或其他 AI 的文件。
+
+### 当前改动清单
+
+- `.ai-sync/plus-glass-white.md`
+- `ENGINEERING.md`
+- `app/build.gradle.kts`
+- `app/compat/dev/idroid/panel/PlatformDialog.kt`
+- `app/compat/dev/idroid/panel/ui/CompatControls.kt`
+- `app/compat/dev/idroid/panel/ui/CompatOverlay.kt`
+- `app/compat/dev/idroid/panel/ui/CompatPage.kt`
+- `app/compat/dev/idroid/panel/ui/CompatSettings.kt`
+- `app/compat/dev/idroid/panel/ui/CompatTheme.kt`
+- `app/liquid/dev/idroid/panel/PlatformDialog.kt`
+- `app/liquid/dev/idroid/panel/ui/LiquidControls.kt`
+- `app/liquid/dev/idroid/panel/ui/LiquidOverlay.kt`
+- `app/liquid/dev/idroid/panel/ui/LiquidPage.kt`
+- `app/liquid/dev/idroid/panel/ui/LiquidSettings.kt`
+- `app/liquid/dev/idroid/panel/ui/LiquidTheme.kt`
+- `app/res/values-notnight/colors.xml`
+- `app/res/values-zh/plus_ui.xml`
+- `app/res/values/plus_ui.xml`
+- `app/res/values/styles.xml`
+- `app/src/dev/idroid/panel/DevicePage.kt`
+- `app/src/dev/idroid/panel/GuestControls.kt`
+- `app/src/dev/idroid/panel/LocalLogs.java`
+- `app/src/dev/idroid/panel/PhoneModelPicker.kt`
+- `app/src/dev/idroid/panel/PlatformDialog.kt`
+- `app/src/dev/idroid/panel/ScreenActivity.kt`
+- `app/src/dev/idroid/panel/SettingsActivity.kt`
+- `app/src/dev/idroid/panel/SettingsPage.kt`
+- `app/src/dev/idroid/panel/SetupActivity.kt`
+- `app/src/dev/idroid/panel/ui/AppAppearance.kt`
+- `app/src/dev/idroid/panel/ui/DeviceCards.kt`
+- `app/src/dev/idroid/panel/ui/Modal.kt`
+- `app/src/dev/idroid/panel/ui/Overlay.kt`
+- `app/src/dev/idroid/panel/ui/Page.kt`
+- `app/src/dev/idroid/panel/ui/Settings.kt`
+- `app/src/dev/idroid/panel/ui/Theme.kt`
+- `app/ui-tests/dev/idroid/panel/GlassScreenTest.kt`
