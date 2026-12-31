@@ -29,3 +29,11 @@
 - 签名：`apksigner verify` V3 通过，证书 SHA-256 `72d727d4a17f7db6d93295ae7e9879b1595b1ecf66ca1921bef8343649b330a7`（用户 keystore）；`zipalign -P 16` 通过；`aapt2` 显示 `USE_BIOMETRIC`、`USE_FINGERPRINT maxSdkVersion=27`。
 - 版本确认：仓库最新 tag 仍是 `v0.11.1`；`0.14.1` 是上次候选包（`33be9538`，versionCode 2437）手动指定的版本名，不是 tag。本次源码已包含 `33be9538` 之后 49 个 main 提交与本次修复，因此比上次 0.14.1 包更新。
 - 已知未含：Swift 守护进程轮询写 `main-screen-class`（需 Xcode 重编 `idroid-daemon`）；`idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、`idroid-fpdec`、`idroid-ldid`（CI ios 产物本身不含）。
+
+## 里程碑 2026-12-31 18:47 GMT+8 — GPU 驱动修复（2492）
+
+- 反馈：用户真机截图桌面图标被斜切、标签错位（SM8750 / Adreno 8xx）。
+- 根因：2491 包混用了新 `gpu/sources.lock` 编译的 `libreims_vgpu.so` / `gpu-host`（reims-vgpu `54088c08`、metal2vulkan `9d1c797c`）与从 2a95eda 旧包提取的 Turnip `libvulkan_freedreno.so` 和 `libidroid_vulkan.so`；缺少 12-29/12-30 合入的 `tu-fix-rasterization-order-attachment-access-on-a7xx`、`tu-order-rasterization-order-reads-in-GMEM-on-a7xx` 两个补丁，a7xx/a8xx 在 rasterization-order 附件访问下会读到陈旧数据，表现为斜切图标与棋盘格损坏。
+- 修复：`scripts/gpu-sources.sh mesa libadrenotools` 拉取锁定源码与补丁；`PANVK=none scripts/build-gpu.sh driver` 重编 Turnip（8,536,384 字节，sha256 `a854dddfd5ecc7550b02382d87755c6c9921ff81d6bd92ee78897cf5d5170262`）与 `libidroid_vulkan.so`（334,656 字节，sha256 `099b5efece2bd9b2b5d91acbf2154739ba2e9217eb43771e6a83ce693ee1d6b2`）及 hooks；重新 `scripts/build-apk.sh` 生成 `0.14.1 (2492)`。
+- 交付文件：`/workspace/iDroid-plus-0.14.1-2492-signed.apk`（122,526,790 字节），sha256 `6ebd2f9a3c2d6e51edd84bbc6bc9b8e5f1fd5006e83ea71fa60df9613e389a80`；`apksigner` V3 证书 `72d727d4…` 不变，`zipalign -P 16` 通过。
+- 备注：环境补装 meson（pip）、flex/bison/glslang-tools（apt）、mako/pyyaml/packaging；未改动构建脚本或产物命名。

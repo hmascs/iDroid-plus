@@ -87,3 +87,11 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - [x] 已验证：`tools/fwprep/with-apfs.sh test ./...` 全部通过；`tests/host/identitytest.cpp` 本地编译运行通过；`scripts/check-translations.py` 与 `tests/android/test_translations.py` 通过。
 - [ ] 未验证：Kotlin/Java 编译、Swift 守护进程测试、ARM64 内核编译与 `locktest`、真机启动和指纹验证。本环境没有 Android SDK、Xcode 与 ARM64 交叉工具链。
 - [ ] 遗留：首启时若守护进程在 MobileGestalt cache 生成前就超时退出，DataMigrator 仍可能写入失败迁移记录；`com.apple.migration.plist` 中已有的 `success=false` 不会因重新启动自动清除，需真机日志确认后决定在 fwprep 或守护进程清理该记录。iOS 端完整 Touch ID 解锁还需要 `libBKDM1` 与 `com.apple.biometrickitd.mesa.plist` 插件及真机验证，当前仅提供能力声明与 Android 系统指纹验证。
+
+### 2026-12-31 GPU 驱动版本不匹配导致桌面图标斜切
+
+- [x] 问题：0.14.1-2491 在 SM8750（Adreno 8xx）真机桌面上图标被斜切、标签错位，状态栏、小组件与 Dock 正常。
+- [x] 根因：该包把按新 `gpu/sources.lock` 编译的 `libreims_vgpu.so`/`gpu-host`（reims-vgpu `54088c08`、metal2vulkan `9d1c797c`，12-29 同步）与从 12-18 旧包提取的 Turnip `libvulkan_freedreno.so`、`libidroid_vulkan.so` 混用。12-29/12-30 的 `tu-fix-rasterization-order-attachment-access-on-a7xx` 与 `tu-order-rasterization-order-reads-in-GMEM-on-a7xx` 修复的正是 a7xx/a8xx 在 `VK_EXT_rasterization_order_attachment_access` 下读取陈旧 attachment 数据造成的斜切图标与棋盘格损坏。
+- [x] 修复：`scripts/gpu-sources.sh mesa libadrenotools` 拉取锁定源码与补丁；`PANVK=none scripts/build-gpu.sh driver` 重编 Turnip 与 shim/hooks（环境需 meson、flex、bison、glslang-tools、mako、pyyaml、packaging）；重新打包 0.14.1 (2492)。
+- [x] 验证：APK 内 `libvulkan_freedreno.so`（8,536,384 字节，sha256 `a854dddf…`）与 `libidroid_vulkan.so`（sha256 `099b5efe…`）与新建产物一致；`apksigner` V3 证书指纹 `72d727d4…` 不变；`zipalign -P 16` 通过。
+- [ ] 未验证：真机安装后的渲染与启动时长需用户确认。
