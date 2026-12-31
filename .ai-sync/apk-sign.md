@@ -1,7 +1,7 @@
 # apk-sign — 用提供的调试签名构建并交付 APK
 
 - 任务目标：把 `f7599429`（iOS 27.3.1 首启 `main-screen-class` 修复 + Android 指纹开关）编成 Android APK，用用户上传的 `iDroid-plus-debug.keystore` 签名后交给用户。
-- 状态：构建完成，待最终打包与交付。
+- 状态：已完成并交付。
 - 签名材料：`iDroid-plus-debug.keystore` 为 PKCS12，别名 `androiddebugkey`，库/键密码 `android`，与仓库 CI 使用的 `build/debug.keystore` 同一个（sha256 `4b9afd82…b77e858`）；仅用于本机构建签名，不写入仓库。
 - 已改文件（提交 `f7599429`，本地 main，未推送）：见 `git show --stat f7599429`；另本轮只新增 `.ai-sync/apk-sign.md`。
 - 验证结果：Go `tools/fwprep` 全量测试、`identitytest`、翻译检查通过。
@@ -21,3 +21,11 @@
 - `scripts/build-apk.sh` 成功：`build/apk/idroid.apk` 122.5 MB；`apksigner verify` V3 证书 SHA-256 `72d727d4a17f7db6d93295ae7e9879b1595b1ecf66ca1921bef8343649b330a7`（用户提供的 keystore）；`aapt2` 确认 `USE_BIOMETRIC`、`USE_FINGERPRINT maxSdkVersion=27`；`zipalign -P 16` 通过；APK 内 `libikernel.so` 含 `--touch-id`、`libfwprep.so` 含 `com.idroid.screen-class`。
 - 已知缺失（build-apk.sh 仅警告，不影响开机）：`idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、`idroid-fpdec`、`idroid-ldid` 不在 CI 的 `ios` 产物中，沿用缺失状态（对应 iCloud 认证、商店/FairPlay 辅助功能）。
 - 已知未包含：`guest/daemon` 的 Swift 改动（`GuestMobileGestaltCache.swift` 启动轮询写 `main-screen-class`）需 Xcode 重编 `idroid-daemon`，本 Linux 环境无法编译；APK 中 `idroid-daemon` 为 CI `ios` 产物（主线版本，字符串中无 `com.idroid.screen-class`）。首启 `main-screen-class` 仍由 `fwprep island` 在 MG cache 已存在时写入（配合 `display-mode` 标记失配与失效）；cache 首次生成后的补救写入需后续用 Xcode 重编守护进程补上。
+
+## 里程碑 2026-12-31 18:29 GMT+8 — 最终包
+
+- 最终构建：`VERSION_NAME=0.14.1 VERSION_CODE=2491 scripts/build-apk.sh` 成功；`versionName=0.14.1`、`versionCode=2491`（高于上次 0.14.1-2437 的 2437）。源码基线 `d75f86af`（main，12-31 17:25）+ `f7599429`（启动修复/指纹）+ `1046f06f`（SDK 37 指纹 API 适配），均在 `ai-sync/apk-sign` 分支，未推 main。
+- 交付文件：`/workspace/iDroid-plus-0.14.1-2491-signed.apk`（122,525,858 字节），sha256 `da10c3af7954decbacbad07a8902611f9acc4fe8b3794551543bbabe12fe7a33`；`.sha256` 同目录。
+- 签名：`apksigner verify` V3 通过，证书 SHA-256 `72d727d4a17f7db6d93295ae7e9879b1595b1ecf66ca1921bef8343649b330a7`（用户 keystore）；`zipalign -P 16` 通过；`aapt2` 显示 `USE_BIOMETRIC`、`USE_FINGERPRINT maxSdkVersion=27`。
+- 版本确认：仓库最新 tag 仍是 `v0.11.1`；`0.14.1` 是上次候选包（`33be9538`，versionCode 2437）手动指定的版本名，不是 tag。本次源码已包含 `33be9538` 之后 49 个 main 提交与本次修复，因此比上次 0.14.1 包更新。
+- 已知未含：Swift 守护进程轮询写 `main-screen-class`（需 Xcode 重编 `idroid-daemon`）；`idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、`idroid-fpdec`、`idroid-ldid`（CI ios 产物本身不含）。
