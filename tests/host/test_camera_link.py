@@ -164,8 +164,8 @@ STUBS = {
     "android.media.ImageReader": """
         public interface OnImageAvailableListener { void onImageAvailable(ImageReader reader); }
         public static ImageReader newInstance(int w, int h, int fmt, int max) { return new ImageReader(); }
-        public int getWidth() { return 0; }
-        public int getHeight() { return 0; }
+        public int getWidth() { return 640; }
+        public int getHeight() { return 480; }
         public android.view.Surface getSurface() { return new android.view.Surface(); }
         public void setOnImageAvailableListener(OnImageAvailableListener l, android.os.Handler h) {}
         public Image acquireLatestImage() { return null; }
@@ -265,8 +265,9 @@ STUBS = {
         public java.io.InputStream getInputStream() throws java.io.IOException {
             return new java.io.ByteArrayInputStream(new byte[0]);
         }
+        public final java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
         public java.io.OutputStream getOutputStream() throws java.io.IOException {
-            return new java.io.ByteArrayOutputStream();
+            return output;
         }
         public void shutdownInput() throws java.io.IOException {}
         public void shutdownOutput() throws java.io.IOException {}
@@ -494,8 +495,10 @@ STUBS = {
             public abstract void onConfigured(CameraCaptureSession session);
             public abstract void onConfigureFailed(CameraCaptureSession session);
         }
+        public int repeats;
+        public CaptureCallback latest;
         public int setRepeatingRequest(CaptureRequest r, CaptureCallback cb, android.os.Handler h)
-                throws CameraAccessException { return 0; }
+                throws CameraAccessException { latest = cb; return ++repeats; }
         public int capture(CaptureRequest r, CaptureCallback cb, android.os.Handler h)
                 throws CameraAccessException { return 0; }
         public void close() {}
@@ -590,6 +593,58 @@ public class CameraLinkLifecycleTest {
         HandlerThread.failStartName = null;
     }
 
+    private static java.lang.reflect.Field field(Object o, String name) throws Exception {
+        java.lang.reflect.Field f = o.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f;
+    }
+
+    private static void switches(CameraLink link) throws Exception {
+        Class<?> client = Class.forName("dev.idroid.panel.CameraLink$Client");
+        Class<?> source = Class.forName("dev.idroid.panel.CameraLink$Source");
+        java.lang.reflect.Constructor<?> makeClient = client.getDeclaredConstructors()[0];
+        java.lang.reflect.Constructor<?> makeSource = source.getDeclaredConstructors()[0];
+        makeClient.setAccessible(true);
+        makeSource.setAccessible(true);
+        java.lang.reflect.Method transfer = CameraLink.class.getDeclaredMethod("handoff", client, source);
+        transfer.setAccessible(true);
+        android.hardware.camera2.CameraCaptureSession session = new android.hardware.camera2.CameraCaptureSession();
+        android.hardware.camera2.CameraCharacteristics info = new android.hardware.camera2.CameraCharacteristics();
+        android.util.Size size = new android.util.Size(640, 480);
+        Object old = makeClient.newInstance(new LocalSocket(), 1, false, false, false);
+        field(old, "sentPreview").set(old, size);
+        field(old, "sentStill").set(old, size);
+        field(link, "activeClient").set(link, old);
+        field(link, "camera").set(link, new android.hardware.camera2.CameraDevice());
+        field(link, "cameraInfo").set(link, info);
+        field(link, "reader").set(link, new android.media.ImageReader());
+        field(link, "session").set(link, session);
+        for (int i = 1; i <= 32; ++i) {
+            boolean tele = (i & 1) != 0;
+            LocalSocket peer = new LocalSocket();
+            Object next = makeClient.newInstance(peer, 1, false, false, tele);
+            Object pick = makeSource.newInstance("0", info, new android.util.Size[]{size}, size, tele ? 2f : null, false);
+            Object other = makeSource.newInstance("2", info, new android.util.Size[]{size}, size, null, false);
+            field(link, "current").set(link, next);
+            check(!(Boolean) transfer.invoke(link, next, other), "different ID reused");
+            field(old, "outstandingStills").set(old, 1);
+            check(!(Boolean) transfer.invoke(link, next, pick), "pending capture reused");
+            field(old, "outstandingStills").set(old, 0);
+            android.hardware.camera2.CameraCaptureSession.CaptureCallback previous = session.latest;
+            check((Boolean) transfer.invoke(link, next, pick), "could not transfer zoom stop");
+            check(session.repeats == i && field(link, "session").get(link) == session, "rebuilt session");
+            check(peer.output.size() == 16, "size header missing");
+            check(java.util.Objects.equals(field(link, "zoomRatio").get(link), tele ? 2f : null), "wrong zoom");
+            if (previous != null) previous.onCaptureStarted(session, null, 10, 1);
+            check(field(next, "earliestPreview").getLong(next) == Long.MAX_VALUE, "accepted stale frame");
+            session.latest.onCaptureStarted(session, null, 50, 2);
+            check(field(next, "earliestPreview").getLong(next) == 50, "did not accept new frame");
+            old = next;
+        }
+        link.pause();
+        check(field(link, "session").get(link) == null, "camera remained open on pause");
+    }
+
     public static void main(String[] args) throws Exception {
         android.content.Context context = new android.content.Context();
         java.util.Set<String> rear = new java.util.HashSet<>(java.util.Arrays.asList(
@@ -618,6 +673,7 @@ public class CameraLinkLifecycleTest {
         check(srv1.inAccept.await(2, TimeUnit.SECONDS), "link1 entered accept()");
         check(sockFile.exists(), "camera.sock exists after bind");
 
+        switches(link1);
         link1.close();
         check(srv1.closedLatch.await(2, TimeUnit.SECONDS), "srv1 closed on camera-link thread");
         check(sock1.closedLatch.await(2, TimeUnit.SECONDS), "sock1 closed on camera-link thread");

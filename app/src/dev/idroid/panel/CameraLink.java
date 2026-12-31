@@ -167,6 +167,9 @@ final class CameraLink implements Closeable {
     private boolean stillDowngradedToYuv;
     private ImageReader reader;
     private ImageReader stillReader;
+    // Camera handler only. A frame leaves this slot until the sender has finished
+    // writing it. Rapid lens changes can share memory but never a live packet.
+    private final ByteBuffer[] idleFrames = new ByteBuffer[2];
     private CameraCaptureSession session;
     private Integer cameraRotation;
     /** Baseline CONTROL_ZOOM_RATIO of the selected source (e.g., 0.6x for ultra-wide), or null for 1x. */
@@ -1696,7 +1699,7 @@ final class CameraLink implements Closeable {
     private boolean handoff(Client next, Source source) {
         Client old = activeClient;
         if (old == null || old == next || old.front != next.front || next.sentPreview != null
-                || camera == null || session == null || reader == null || old.firstFrame
+                || camera == null || session == null || reader == null || old.sentPreview == null
                 || !camera.getId().equals(source.id) || old.outstandingStills != 0
                 || activeFlashCaptureMode != 0 || old.previewShots.awaitingFlash()) return false;
         try {
@@ -1966,10 +1969,8 @@ final class CameraLink implements Closeable {
     private void bindYuv(ImageReader images, Client client, OutputStream out, Size size, int tag) {
         int width = size.getWidth(), height = size.getHeight(), rotation = copyRotation;
         int payload = 1 + Long.BYTES;
-        byte[] frame = new byte[payload + width * height * 3 / 2];
+        int length = payload + width * height * 3 / 2;
         CameraYuv yuv = new CameraYuv(width, height, rotation);
-        frame[0] = (byte) tag;
-        ByteBuffer header = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
         final int readerGen = tag == 0 ? client.previewShots.readerGeneration() : 0;
         images.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
             private final Runnable drain = () -> onImageAvailable(images);
@@ -2039,6 +2040,12 @@ final class CameraLink implements Closeable {
             }
 
             private void send(ImageReader source, Image next) {
+                ByteBuffer idle = idleFrames[tag];
+                idleFrames[tag] = null;
+                ByteBuffer header = idle != null && idle.capacity() == length
+                        ? idle : ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN);
+                byte[] frame = header.array();
+                frame[0] = (byte) tag;
                 try (Image image = next) {
                     retries = errors = 0;
                     header.putLong(1, image.getTimestamp());
@@ -2057,6 +2064,7 @@ final class CameraLink implements Closeable {
                     try { out.write(frame); }
                     catch (IOException e) { disconnect(client.socket); }
                     handler.post(() -> {
+                        if (source == reader || source == stillReader) idleFrames[tag] = header;
                         sending = false;
                         if (tag == 1) onImageAvailable(source);
                         else if (pending != null) {
@@ -2429,6 +2437,7 @@ final class CameraLink implements Closeable {
 
     private void releaseCamera() {
         generation++;
+        idleFrames[0] = idleFrames[1] = null;
         resetStream();
         activeClient = null;
         activeSource = null;
