@@ -76,7 +76,7 @@ def main():
         require(len(set(apk.namelist())) == len(apk.namelist()) and not apk.testzip(), "Invalid ZIP")
         required = {f"lib/arm64-v8a/lib{lib}.so" for lib in LIBS}
         required.update("assets/" + guest for guest in GUEST)
-        required.update(("assets/revision.txt", "res/raw/idroid_boot.mp4"))
+        required.add("assets/revision.txt")
         missing = sorted(required.difference(apk.namelist()))
         require(not missing, "Missing APK components: " + ", ".join(missing))
         for lib in LIBS:
@@ -86,8 +86,12 @@ def main():
             data = apk.read("assets/" + guest)
             require(has_arm64(data), f"Expected ARM64 Mach-O in {guest}")
         require("assets/gpu/reims-graphics.bundle/wire-version-3" in apk.namelist(), "Missing GPU protocol")
-        movie = "res/raw/idroid_boot.mp4"
-        require(apk.getinfo(movie).compress_type == ZIP_STORED and apk.read(movie) == (ROOT / "app" / movie).read_bytes(),
+        # AAPT2 shortens file paths for release APKs. Resolve the resource by its name.
+        resources = subprocess.check_output([args.tools / "aapt2", "dump", "resources", args.apk], text=True)
+        match = re.search(r"raw/idroid_boot\s+\(\) \(file\) (res/\S+)", resources)
+        require(match, "Missing boot movie resource")
+        movie = match[1]
+        require(apk.getinfo(movie).compress_type == ZIP_STORED and apk.read(movie) == (ROOT / "app/res/raw/idroid_boot.mp4").read_bytes(),
                 "Missing, compressed or stale boot movie")
         revision = apk.read("assets/revision.txt").decode().strip()
         require(re.fullmatch("[0-9a-f]{40}", revision), "Missing clean source revision")
