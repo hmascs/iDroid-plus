@@ -1,12 +1,21 @@
-# Publishes site/ (static, no build) to this project's GitHub Pages
+# Publishes the site built by scripts/build-site.py to this project's GitHub Pages
 # (https://hmascs.github.io/iDroid-plus/) whenever it changes on main.
 # The repository's Pages source must be "GitHub Actions".
+#
+# The build is not a copy: scripts/build-site.py renders site/*.html into one page per
+# language, pulls the release notes from the GitHub API, and validates the result
+# (one language per page, JSON-LD, AdSense, every internal link and picture that the
+# pages point at). Uploading site/ directly skipped all of it and shipped pages whose
+# links were broken, so the check runs here now: a page the build rejects fails the
+# workflow instead of going live.
 name: Site
 
 on:
   push:
     branches: [main]
-    paths: ['site/**', '.github/workflows/site.yml']
+    paths: ['site/**', 'scripts/build-site.py', '.github/workflows/site.yml']
+  pull_request:
+    paths: ['site/**', 'scripts/build-site.py', '.github/workflows/site.yml']
   workflow_dispatch:
 
 permissions:
@@ -19,16 +28,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      # build-site.py reads the releases from the GitHub API; the workflow's own token
+      # keeps that inside the anonymous rate limit.
+      - name: Build and check the site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/build-site.py --out _site
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
   deploy:
+    # A pull request only builds the site: it must not publish over the live one.
+    if: github.event_name != 'pull_request'
+    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/configure-pages@v6
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: site
       - id: deployment
         uses: actions/deploy-pages@v5
