@@ -56,3 +56,11 @@
 - 待办：需 CI（`xcode-27`）用 `scripts/build-installer.sh` 重编 `idroid-status-bar.dylib`；已触发 `workflow_dispatch` run `52955337544`（head `5ad2c956`），`ios-kept` 成功显示缓存未命中、`ios` 在排队。拿到新 `ios` 产物后解压 `build/`，重跑 `build-apk.sh` 生成 `2495`，核验 APK 内 dylib 哈希后再交付签名包。
 - `ai-sync/webpanel-perf-rust`（`0b3a0363`，Rust 重写 `docker/web-panel.py`）已发现但**未合并**：本轮用户只要求合并液态玻璃；该分支与 APK 交付无关，需 CI 验证 arm64 构建后再决定。
 - 风险：新插件在 iOS 27.3.1 上的实际间距仍待真机安装确认；若 SpringBoard 其它钩子也因同样严格检查失效，需要看设备日志再调。
+
+## 里程碑 2026-12-31 19:46 GMT+8 — 交付 0.14.1 (2495)：液态玻璃 + 主屏间距修复
+
+- CI：`workflow_dispatch` run `52955337544`（`ai-sync/apk-sign`）的 `ios` 排队 15 分钟后被取消；改由 `main` push run `52956446346`（head `1edf03d5`）的 `ios`（19:37–19:44）成功，`ios-kept` 未命中缓存说明按新 `HomeLayout.m` 重编。`ios` artifact id `18326452733`（13,981,031 字节），解压覆盖 `build/` 后 `build/guest-installer/idroid-status-bar.dylib` sha256 `071621bc…`（旧 `9930d606…`），arm64e，含 `layoutOptions` 字符串。
+- 本地构建：`GOTOOLCHAIN=auto GOSUMDB=sum.golang.org ANDROID_HOME=/root/android/sdk VERSION_NAME=0.14.1 VERSION_CODE=2495 scripts/build-apk.sh` 成功（BUILD SUCCESSFUL 1m32s），`build/apk/idroid.apk` 122,572,075 字节。
+- 核验：`apksigner verify` V3 证书 `72d727d4…`（用户 keystore）；`zipalign -c -P 16 4` PASS；`aapt2 dump badging` 显示 versionCode 2495 / versionName 0.14.1、`USE_BIOMETRIC`、`USE_FINGERPRINT maxSdkVersion=27`；APK 内 `assets/daemons/idroid-status-bar.dylib` sha256 与 CI 产物一致。
+- 交付：`/workspace/iDroid-plus-0.14.1-2495-signed.apk`，sha256 `14361df1d5fc691d20b8ed9e606d07ecfa2d1a9b6bf7398428f868a2cd6d79ae`；同名 `.sha256`。
+- 备注：`main` push run `52956446346` 的 `build` job 仍在 CI 侧运行（另一个未签名包，不用于交付）；本地产物覆盖为最终交付。`ai-sync/webpanel-perf-rust` 仍未合并（不在本轮范围）。
