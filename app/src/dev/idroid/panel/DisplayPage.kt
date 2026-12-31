@@ -338,7 +338,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                 ) {
                     Box(Modifier.offset(6.dp, 8.dp).size(18.dp, 4.dp).clip(CircleShape).background(colors.separator))
                     Box(
-                        Modifier.align(Alignment.TopEnd).offset((-6).dp, 7.dp).size(10.dp, 6.dp)
+                        Modifier.align(Alignment.TopEnd).offset(-6.dp, 7.dp).size(10.dp, 6.dp)
                             .clip(CircleShape).background(if (height == 22) Palette.On else Palette.Action),
                     )
                 }

@@ -74,6 +74,11 @@ def main():
     subprocess.run([args.tools / "zipalign", "-c", "-P", "16", "4", args.apk], check=True)
     with ZipFile(args.apk) as apk:
         require(len(set(apk.namelist())) == len(apk.namelist()) and not apk.testzip(), "Invalid ZIP")
+        required = {f"lib/arm64-v8a/lib{lib}.so" for lib in LIBS}
+        required.update("assets/" + guest for guest in GUEST)
+        required.update(("assets/revision.txt", "res/raw/idroid_boot.mp4"))
+        missing = sorted(required.difference(apk.namelist()))
+        require(not missing, "Missing APK components: " + ", ".join(missing))
         for lib in LIBS:
             name = f"lib/arm64-v8a/lib{lib}.so"
             check_elf(apk.read(name), name)
