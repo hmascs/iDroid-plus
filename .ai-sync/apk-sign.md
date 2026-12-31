@@ -46,3 +46,13 @@
 - 合并后构建验证：`VERSION_NAME=0.14.1 VERSION_CODE=2493 scripts/build-apk.sh` 成功（`BUILD SUCCESSFUL`，3m）；`0.14.1 (2493)`，122,529,048 字节；`apksigner` V3 证书 `72d727d4…` 不变；`zipalign -P 16` 通过；`check-translations.py` 与 `tests/android/test_translations.py`（19 项）通过。
 - 交付文件：`/workspace/iDroid-plus-0.14.1-2493-signed.apk`（122,529,048 字节），sha256 `67e07c0b0f2e84ceb0963a49c3ea4dc525ee2a2d9a6d9fa27d1f38e8618e51c9`。
 - 分支：合并结果在 `main`，并已推送到 `origin/main`；`ai-sync/apk-sign` 同步到同一提交（fast-forward，未强推）。
+
+## 里程碑 2026-12-31 19:30 GMT+8 — 合并液态玻璃 UI 与主屏图标间距修复（2494/2495）
+
+- 合并 `ai-sync/plus-glass-white`：`git merge --ff-only origin/ai-sync/plus-glass-white` 成功（`6121d608` 白玻璃表面/统一弹窗/设置分组/`GlassScreenTest`，外加其两个同步记录提交），`main` 快进到 `a7d38110`。玻璃分支已包含此前 `ab9f3dec` 的指纹开关与版本选择适配；核对 `LiquidSettings` 仍将 `check.enabled` 传给 `Modifier.toggleable` 与 `GlasmioSwitch`，`CompatSettings.SwitchRow` 仍按 `item.enabled` 禁用并半透明。未改客体、内核、GPU。
+- 合并后构建：`VERSION_NAME=0.14.1 VERSION_CODE=2494 scripts/build-apk.sh` 成功（`BUILD SUCCESSFUL`，4m32s，122,568,025 字节），默认与兼容 flavour 均可编译；该包的 `idroid-status-bar.dylib` 仍是 CI 旧产物（sha256 `9930d606…`，不含 HomeLayout 修复），未交付。
+- 真机图标间距问题（vivo V2463A，1080×2376@3 = 360×792 pt）：桌面图标 56 pt、列间距 18.7 pt、行距 81.3 pt，标签贴住下一行图标——即 SpringBoard 对未知屏幕套用的 320×693 放大布局原样铺满，`guest/panel/HomeLayout.m` 的按宽度插值未生效。
+- 修复（`5ad2c956`，`guest/panel/HomeLayout.m`）：加载时只要求两个 provider 方法存在且参数个数正确，去掉对全部可选类/选择器、固定 type encoding、`dlsym` 导出符号（`SBIconLocationRoot`、`SBHIconGridSizeClass*`）及 `screenType` 相等的前置要求；每个待混合属性在运行时检查 getter/setter/返回值 type encoding 与对象存在性，缺失字段单独跳过；字符串常量做符号缺失回退；相邻屏幕类型取不到布局时按 `portraitListSizeForIconSpacingCalculation` 宽度运行时寻找跨当前宽度的类型对。clang 桩头文件 `-fsyntax-only -Wall` 通过。
+- 待办：需 CI（`xcode-27`）用 `scripts/build-installer.sh` 重编 `idroid-status-bar.dylib`；已触发 `workflow_dispatch` run `52955337544`（head `5ad2c956`），`ios-kept` 成功显示缓存未命中、`ios` 在排队。拿到新 `ios` 产物后解压 `build/`，重跑 `build-apk.sh` 生成 `2495`，核验 APK 内 dylib 哈希后再交付签名包。
+- `ai-sync/webpanel-perf-rust`（`0b3a0363`，Rust 重写 `docker/web-panel.py`）已发现但**未合并**：本轮用户只要求合并液态玻璃；该分支与 APK 交付无关，需 CI 验证 arm64 构建后再决定。
+- 风险：新插件在 iOS 27.3.1 上的实际间距仍待真机安装确认；若 SpringBoard 其它钩子也因同样严格检查失效，需要看设备日志再调。

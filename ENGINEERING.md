@@ -100,3 +100,11 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 
 - 基于本地 `d75f86af` 继续调整 Android 宿主界面。现有 Glasmio 0.1.8 的前景参数名为 `overlayContent`。现代版最低 API 33，兼容版最低 API 26，Android 12 仅模糊，更早系统纯色。保留用户的布局与深色模式偏好。按后续要求，浅色模式的 Android 窗口与两种布局统一为纯白。
 - 已在隔离目录配置真实 Android 资源、Robolectric 4.18.1 和原生绘制。首轮设置页测试与现代版调试编译通过。软件 Canvas 无法正确复现图层采样，改用窗口 PixelCopy 核对。下一步复核纯白背景、页面转场、手势、对话框、状态恢复以及两个 Release。未对用户手机执行安装或系统操作。
+
+### 2026-12-31 玻璃界面合并与主屏图标间距修复
+
+- [x] 合并 `ai-sync/plus-glass-white`（`6121d608`，白玻璃主题、统一弹窗与设置分组、Glass 屏幕测试），`main` 快进到 `a7d38110`；合并后 `scripts/build-apk.sh` 通过（默认与兼容 flavour 均可编译），产物 `0.14.1 (2494)`。玻璃分支保留原有指纹开关与更新版本选择逻辑，未改动客体、内核与 GPU。
+- [x] 真机截图（vivo V2463A，1080×2376@3，逻辑 360×792 pt）测量：桌面图标 56 pt、列间距 18.7 pt、行距 81.3 pt，标签紧贴下一行图标——这是 SpringBoard 给未知屏幕套用的 320×693 放大显示布局原样铺在 360×792 上的结果，`guest/panel/HomeLayout.m` 的按宽度插值没有生效。
+- [x] 原因：`HomeLayout.m` 在加载时要求所有可选布局类/选择器与固定 type encoding 全部匹配（任一重命名即整体放弃挂钩）；依赖 `dlsym` 导出符号 `SBIconLocationRoot` 与 `SBHIconGridSizeClass*`；`layoutHere` 还要求 provider 的 `screenType` 等于改写后的类型。iOS 27.3.1 上这些条件任一不满足都会退回 stock 320×693 布局。
+- [x] 修复：`installHomeLayout` 只要求两个 provider 方法存在且参数个数正确；每个待混合属性在运行时检查 getter/setter、返回值 type encoding 与对象是否存在，缺失的字段跳过而不影响其它字段；`SBIconLocationRoot` 与网格尺寸类常量在符号缺失时退回字符串常量；`layoutHere` 不再检查 `screenType`；相邻屏幕类型的两个配置取不到时扫描类型枚举寻找列表宽度跨过当前屏幕宽度的一对类型。用 clang 桩头文件做 `-fsyntax-only -Wall` 检查通过。
+- [ ] 需 Xcode CI 重编 `idroid-status-bar.dylib`（`scripts/build-installer.sh`）并重打 APK；真机主屏间距待安装确认。
