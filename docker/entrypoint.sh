@@ -59,7 +59,7 @@ if [ "$REFRESH_JOBS" = "1" ]; then
 fi
 
 if [ "$WEB_PORT" != "0" ]; then
-  python3 /opt/idroid/docker/web-panel.py \
+  /usr/local/bin/web-panel \
     --panel-host 127.0.0.1 \
     --panel-port "$PANEL_PORT" \
     --listen-host 0.0.0.0 \

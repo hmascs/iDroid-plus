@@ -49,24 +49,37 @@ RUN CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o /build/fwpr
       done; \
     } > /build/NOTICES.txt
 
+FROM rust:1-bookworm AS webpanel-builder
+# The web viewer decodes, downscales and JPEG-encodes every panel frame;
+# libjpeg-turbo is linked statically so the runtime image needs no
+# extra shared library for it.
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libturbojpeg0-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /src/docker/web-panel
+COPY docker/web-panel ./
+ENV TURBOJPEG_SOURCE=explicit \
+    TURBOJPEG_LIB_DIR=/usr/lib/x86_64-linux-gnu \
+    TURBOJPEG_INCLUDE_DIR=/usr/include \
+    TURBOJPEG_STATIC=1
+RUN cargo build --release --locked && strip target/release/web-panel
+
 FROM debian:bookworm-slim
 RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
       ca-certificates \
       zlib1g \
       python3 \
-      python3-pil \
       tini \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=ikernel-builder /build/ikernel /usr/local/bin/ikernel
 COPY --from=fwprep-builder /build/fwprep /usr/local/bin/fwprep
+COPY --from=webpanel-builder /src/docker/web-panel/target/release/web-panel /usr/local/bin/web-panel
 COPY --from=fwprep-builder /build/NOTICES.txt /usr/share/doc/idroid/NOTICES.txt
 COPY LICENSE /usr/share/doc/idroid/LICENSE
 # The Unicode data in ikernel.
 COPY kernel/gen/UNICODE-LICENSE.txt /usr/share/doc/idroid/UNICODE-LICENSE.txt
 COPY tools/panel.py /opt/idroid/tools/panel.py
 COPY docker/ /opt/idroid/docker/
-RUN chmod +x /opt/idroid/docker/entrypoint.sh /opt/idroid/docker/fetch-firmware.py /opt/idroid/docker/web-panel.py /opt/idroid/tools/panel.py
+RUN chmod +x /opt/idroid/docker/entrypoint.sh /opt/idroid/docker/fetch-firmware.py /opt/idroid/tools/panel.py
 
 ENV IDROID_DATA=/data \
     IDROID_DEVICE=iPhone14,7 \
