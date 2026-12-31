@@ -196,6 +196,16 @@ for platform in ios tvos; do
     echo "build-apk.sh: no build/guest-hooks/$platform"
   fi
 done
+# The Mesa Touch ID plugin (scripts/build-touchid.sh), installed to /usr/lib/libBKDM1.dylib by
+# GuestFiles when the user enabled Touch ID (ikernel boots with --touch-id).
+if [ -f build/guest-touchid/libBKDM1.dylib ]; then
+  mkdir -p "$O/assets/touchid"
+  cp build/guest-touchid/libBKDM1.dylib "$O/assets/touchid/"
+  mkdir -p "$O/assets"
+  { echo "== libBKDM1.dylib (hackios-redmi-k90-annibale)"; cat guest/touchid/LICENSE.hackios-redmi-k90-annibale; echo; } >> "$O/assets/NOTICES.txt"
+else
+  echo "build-apk.sh: no build/guest-touchid/libBKDM1.dylib: iOS Touch ID unavailable"
+fi
 clock=build/guest-stopwatch
 if [ -s "$clock/native-clock-phone/idroid-stopwatch.dylib" ] &&
    [ -s "$clock/native-clock-watch/idroid-stopwatch.dylib" ]; then

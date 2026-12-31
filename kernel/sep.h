@@ -1788,22 +1788,51 @@ class Keybag {
   // 设备状态字典字段：ss（安全状态标志）与 sls（锁定状态）。
   // 无密码：ss=4, sls=3（沿用已验证的无密码判定）；有密码：未认证 ss=1/sls=1、
   // 解锁后 ss=4/sls=0、再次锁定 ss=5/sls=1（与公开 keybag 状态 ABI 一致）。
-  uint32_t state_ss() const {
-    if (!passcode_set_) return 4;
-    if (!unlocked_since_boot_) return 1;
-    return locked_ ? 5 : 4;
+  // 指纹匹配通过时临时进入 BioUnlocked：sls=7、ss 增加 0x10（MesaToken）位，密码
+  // 解锁（空密码令牌）或锁屏/超时后消费掉；详见 arm_bio_unlock()。
+  static constexpr uint64_t kNoTime = ~uint64_t{0};
+  bool bio_unlocked_active(uint64_t now) const {
+    return bio_unlocked_ && passcode_set_ && locked_ && unlocked_since_boot_ &&
+           now < bio_unlock_until_;
   }
-  uint32_t device_state_sls() const {
+  bool bio_armed() const { return bio_unlocked_; }
+  uint32_t state_ss(uint64_t now = kNoTime) const {
+    if (!passcode_set_) return 4;
+    uint32_t ss = !unlocked_since_boot_ ? 1 : (locked_ ? 5 : 4);
+    if (bio_unlocked_active(now)) ss |= 0x10;
+    return ss;
+  }
+  uint32_t device_state_sls(uint64_t now = kNoTime) const {
     if (!passcode_set_) return 3;
+    if (bio_unlocked_active(now)) return 7;
     return locked_ ? 1 : 0;
   }
-  // selector 7 的锁状态位：bit0 已锁定，bit1 未设密码，bit2 本次启动后解锁过。
-  uint64_t lock_state() const {
+  // selector 7 的锁状态位：bit0 已锁定，bit1 未设密码，bit2 本次启动后解锁过，
+  // bit4 指纹解锁令牌已布置（kMiniAKSStateMesaToken，与 hackios 的枚举一致）。
+  uint64_t lock_state(uint64_t now = kNoTime) const {
     if (!passcode_set_) return 2 | 4;
     uint64_t s = 0;
     if (locked_) s |= 1;
     if (unlocked_since_boot_) s |= 4;
+    if (bio_unlocked_active(now)) s |= 0x10;
     return s;
+  }
+
+  // 指纹匹配成功（仅对 for_unlock 的匹配、且已首次解锁过且有密码时）布置一次性
+  // 解锁令牌：TTL 内 SBFMobileKeyBag 的 sls 读作 7（BioUnlocked），随后它发来的
+  // 空密码 aks_unlock_device 消费令牌并把设备切到已解锁。ttl=0、未设密码、尚未
+  // 首次解锁、当前未锁定或处于密码退避/失败计数耗尽时拒绝。
+  int32_t arm_bio_unlock(uint64_t now, uint32_t ttl_sec) {
+    if (ttl_sec == 0 || !passcode_set_ || !unlocked_since_boot_ || !locked_) return kAuthFailed;
+    if (lockout_until_ > now || failed_attempts_ >= kMaxPasscodeAttempts) return kAuthFailed;
+    lockout_until_ = 0;
+    bio_unlocked_ = true;
+    bio_unlock_until_ = now + ttl_sec;
+    return kOk;
+  }
+  void drop_bio_unlock() {
+    bio_unlocked_ = false;
+    bio_unlock_until_ = 0;
   }
 
   // selector 15 change-secret：首次设置、修改（验证旧密码）或删除（new_len == 0）。
@@ -1816,6 +1845,7 @@ class Keybag {
     } else if (old_len) {
       return kAuthFailed;  // 无密码设备不应携带旧密码
     }
+    drop_bio_unlock();
     if (new_len > kMaxPasscode) return kBadArgument;
     if (new_len == 0) {
       // 删除密码：清空校验器与盐，回到无密码（始终解锁）状态。
@@ -1855,7 +1885,17 @@ class Keybag {
   }
 
   // selector 9：解锁并进入本次启动已解锁状态；无密码设备始终成功。
+  // 指纹布置的解锁令牌（空密码且仍在 TTL 内）在这里被消费一次。
   int32_t unlock(const RootKeys& root, const uint8_t* pwd, size_t len, uint64_t now) {
+    if (passcode_set_ && len == 0 && locked_ && bio_unlocked_active(now)) {
+      drop_bio_unlock();
+      locked_ = false;
+      unlocked_since_boot_ = true;
+      failed_attempts_ = 0;
+      lockout_until_ = 0;
+      return kOk;
+    }
+    if (bio_unlocked_ && !bio_unlocked_active(now)) drop_bio_unlock();
     return verify_secret(root, pwd, len, now, true);
   }
 
@@ -1868,6 +1908,7 @@ class Keybag {
   // 单用户设备上 per-user 句柄与设备键袋是同一份，因此不按句柄拒绝。
   int32_t lock(uint64_t /*handle*/) {
     locked_ = true;
+    drop_bio_unlock();
     return kOk;
   }
 
@@ -1962,6 +2003,7 @@ class Keybag {
     rounds_ = has ? rounds : kPasscodeRounds;
     failed_attempts_ = failed;
     lockout_until_ = (has && remaining) ? now + remaining : 0;
+    drop_bio_unlock();
     return true;
   }
 
@@ -2001,6 +2043,7 @@ class Keybag {
 
   void record_failure(uint64_t now) {
     locked_ = true;  // 校验失败立即视为未解锁
+    drop_bio_unlock();
     if (failed_attempts_ < kMaxPasscodeAttempts) ++failed_attempts_;
     const uint64_t backoff = passcode_backoff_seconds(failed_attempts_);
     if (backoff) lockout_until_ = now + backoff;
@@ -2018,6 +2061,9 @@ class Keybag {
   uint32_t rounds_ = kPasscodeRounds;
   uint32_t failed_attempts_ = 0;
   uint64_t lockout_until_ = 0;
+  // 指纹解锁令牌：不落盘（重启后必须重新用指纹匹配布置）。
+  bool bio_unlocked_ = false;
+  uint64_t bio_unlock_until_ = 0;
 };
 
 }  // namespace idroid::sep

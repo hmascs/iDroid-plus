@@ -68,7 +68,7 @@ jobs:
             scripts/build-location.sh scripts/build-hooks.sh scripts/build-daemon.sh scripts/build-stopwatch.sh \
             scripts/test-ftvc.sh tests/host/FtvcEncoderTest.m tests/host/ftvctimingtest.c \
             scripts/build-anisette.sh scripts/build-anisette-deps.sh scripts/build-storehooks.sh \
-            scripts/build-fpdec.sh patches/apple-auth-store-v1-md.patch \
+            scripts/build-fpdec.sh scripts/build-touchid.sh patches/apple-auth-store-v1-md.patch \
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -131,6 +131,7 @@ jobs:
           scripts/build-anisette.sh
           scripts/build-storehooks.sh
           scripts/build-fpdec.sh
+          scripts/build-touchid.sh
       - name: CarPlay display encoder tests
         run: scripts/test-ftvc.sh
       - name: Metal bundles
@@ -145,7 +146,7 @@ jobs:
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-airplay guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
             guest-location guest-hooks guest-daemon guest-stopwatch \
-            guest-anisette guest-storehooks guest-fpdec \
+            guest-anisette guest-storehooks guest-fpdec guest-touchid \
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios

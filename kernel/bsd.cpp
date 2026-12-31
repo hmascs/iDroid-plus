@@ -33,15 +33,19 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <mutex>
 #include <new>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "avc.h"
+#include "biometric.h"
+#include "sep.h"
 #include "bluetooth.h"
 #include "pthread_cancel.h"
 #include "video_surface.h"
@@ -484,6 +488,468 @@ Sys open_microphone(int dflags, bool demand) {
     return Sys::fail(d::EACCES_);
   }
   return host(fd);
+}
+
+// ---- /dev/annibale-fp: the virtual fingerprint driver behind guest/touchid/libBKDM1.dylib.
+
+std::mutex g_bio_fd_mu;
+std::vector<int> g_bio_fds;
+
+bool bio_fd_owned(int fd) {
+  std::lock_guard<std::mutex> hold(g_bio_fd_mu);
+  return std::find(g_bio_fds.begin(), g_bio_fds.end(), fd) != g_bio_fds.end();
+}
+
+void bio_fd_add(int fd) {
+  std::lock_guard<std::mutex> hold(g_bio_fd_mu);
+  if (std::find(g_bio_fds.begin(), g_bio_fds.end(), fd) == g_bio_fds.end()) g_bio_fds.push_back(fd);
+}
+
+void bio_fd_remove(int fd) {
+  std::lock_guard<std::mutex> hold(g_bio_fd_mu);
+  g_bio_fds.erase(std::remove(g_bio_fds.begin(), g_bio_fds.end(), fd), g_bio_fds.end());
+}
+
+// One biometrickitd process owns the model; its guest threads (command queue, hardware
+// queue) call ioctls concurrently, and CANCEL must abort a blocked prompt without waiting
+// for the prompt mutex.
+std::mutex g_bio_mu;              // model + catalog + suppress window
+std::mutex g_bio_prompt_mu;       // one Android BiometricPrompt request at a time
+biometric::Model g_bio_model;
+bool g_bio_catalog_loaded = false;
+bool g_bio_suppress = false;
+uint64_t g_bio_suppress_until = 0;  // milliseconds, guarded by g_bio_mu
+std::atomic<uint32_t> g_bio_cancel{0};
+std::atomic<int> g_bio_prompt_fd{-1};
+constexpr int kBioPromptTimeoutMs = 30000;
+constexpr uint32_t kBioUnlockTtlSec = 30;
+
+uint64_t bio_now_ms() {
+  struct timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000u + static_cast<uint64_t>(ts.tv_nsec) / 1000000u;
+}
+
+std::string bio_catalog_file() {
+  return std::string(path::root()) + "/private/var/db/idroid/bio-identities.bin";
+}
+
+void bio_catalog_save_locked() {
+  const std::string dir = std::string(path::root()) + "/private/var/db/idroid";
+  (void)mkdir(dir.c_str(), 0700);
+  const std::string file = bio_catalog_file();
+  uint8_t blob[biometric::kCatalogSize];
+  g_bio_model.persist(blob);
+  const std::string tmp = file + ".tmp";
+  int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0) return;
+  size_t off = 0;
+  bool ok = true;
+  while (off < sizeof blob) {
+    const ssize_t n = write(fd, blob + off, sizeof blob - off);
+    if (n <= 0) {
+      if (n < 0 && errno == EINTR) continue;
+      ok = false;
+      break;
+    }
+    off += static_cast<size_t>(n);
+  }
+  if (ok) fsync(fd);
+  close(fd);
+  if (ok) {
+    if (::rename(tmp.c_str(), file.c_str()) != 0) unlink(tmp.c_str());
+  } else {
+    unlink(tmp.c_str());
+  }
+}
+
+// Loads the identity catalog once per guest process and reconciles it with the SEP sbio
+// template count: the SEP may have been cleared by deleting the passcode while the catalog
+// survived. A mismatch drops the catalog (the user re-enrolls) rather than matching ghosts.
+void bio_catalog_load_locked() {
+  if (g_bio_catalog_loaded) return;
+  g_bio_catalog_loaded = true;
+  const std::string file = bio_catalog_file();
+  uint8_t blob[biometric::kCatalogSize];
+  bool restored = false;
+  int fd = open(file.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    size_t off = 0;
+    while (off < sizeof blob) {
+      const ssize_t n = read(fd, blob + off, sizeof blob - off);
+      if (n <= 0) break;
+      off += static_cast<size_t>(n);
+    }
+    close(fd);
+    restored = off == sizeof blob && g_bio_model.restore(blob, sizeof blob);
+  }
+  if (!restored) g_bio_model = biometric::Model();
+  if (g_bio_model.reconcile(iokit::bio_sep_enrolled())) bio_catalog_save_locked();
+}
+
+Sys open_annibale_fp(int flags) {
+  // Only exists while --touch-id is on (Android's BiometricLink), only for the one daemon
+  // that Apple's BiometricKit asks (biometrickitd); without it the plugin sees ENODEV and
+  // biometrickitd treats Mesa as absent hardware, as with K90's optional module.
+  const bool daemon = !strcmp(g_exe_path, "/usr/libexec/biometrickitd") ||
+                      !strcmp(g_exe_path, "/System/Library/CoreServices/biometrickitd");
+  if (!iokit::g_touch_id || !identity::phone() || !daemon) return Sys::fail(d::ENODEV_);
+  if ((flags & O_ACCMODE) != O_RDWR) return Sys::fail(d::EACCES_);
+  int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+  if (fd < 0) return host(fd);
+  bio_fd_add(fd);
+  return host(fd);
+}
+
+// Asks the app to run Android's BiometricPrompt. Returns 1 authenticated, 0 declined or
+// timed out, -1 no host/transport error, -2 aborted by ANNIBALE_FP_IOC_CANCEL.
+// Protocol on biometric.sock (SOCK_STREAM, app UID peer): "AUTH <enroll|match> <ms>\n" -> "1\n"/"0\n".
+int bio_prompt(const char* kind, uint32_t cancel_gen) {
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  if (const int plen = snprintf(address.sun_path, sizeof(address.sun_path), "%s/../biometric.sock",
+                                path::root());
+      plen < 0 || static_cast<size_t>(plen) >= sizeof(address.sun_path))
+    return -1;
+  int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof address) != 0) {
+    struct stat st{};
+    const int saved = errno;
+    const bool temporary = lstat(address.sun_path, &st) != 0 || saved == EAGAIN || saved == EINTR;
+    close(fd);
+    return temporary ? -1 : 0;  // no listener yet: treat as unavailable, not as denial
+  }
+  ucred peer{};
+  socklen_t peer_len = sizeof peer;
+  if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &peer_len) != 0 || peer.uid != getuid()) {
+    close(fd);
+    return -1;
+  }
+  g_bio_prompt_fd.store(fd);
+  char line[64];
+  const int n = snprintf(line, sizeof line, "AUTH %s %d\n", kind, kBioPromptTimeoutMs);
+  int result = -1;
+  if (n > 0 && send(fd, line, static_cast<size_t>(n), MSG_NOSIGNAL) == n) {
+    const uint64_t deadline = bio_now_ms() + static_cast<uint64_t>(kBioPromptTimeoutMs) + 3000u;
+    std::string reply;
+    while (bio_now_ms() < deadline && reply.size() < 16) {
+      if (g_bio_cancel.load() != cancel_gen) { result = -2; break; }
+      pollfd pfd{fd, POLLIN, 0};
+      const int pr = poll(&pfd, 1, 50);
+      if (pr < 0) {
+        if (errno == EINTR) continue;
+        break;
+      }
+      if (pr == 0) continue;
+      char buf[16];
+      const ssize_t r = recv(fd, buf, sizeof buf, 0);
+      if (r <= 0) break;
+      reply.append(buf, static_cast<size_t>(r));
+      if (reply.find('\n') != std::string::npos) break;
+    }
+    if (result == -1 && !reply.empty()) {
+      if (reply[0] == '1') result = 1;
+      else if (reply[0] == '0') result = 0;
+    }
+  }
+  g_bio_prompt_fd.store(-1);
+  close(fd);
+  return result;
+}
+
+Sys do_bio_ioctl(uint32_t req, uint64_t arg) {
+  using namespace biometric;
+  if (req == kIocCancel) {
+    g_bio_cancel.fetch_add(1);
+    {
+      std::lock_guard<std::mutex> hold(g_bio_mu);
+      g_bio_suppress = false;
+      g_bio_model.cancel();
+    }
+    const int pfd = g_bio_prompt_fd.load();
+    if (pfd >= 0) shutdown(pfd, SHUT_RDWR);
+    return Sys::ok();
+  }
+  if (req == kIocDropUnlock) {
+    iokit::aks_drop_bio_unlock();
+    std::vector<uint8_t> scrd_out;
+    iokit::sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
+    return Sys::ok();
+  }
+  switch (req) {
+    case kIocGetStatus: {
+      Status st{};
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        bio_catalog_load_locked();
+        st.version = kAbiVersion;
+        st.powered = 1;
+        st.fw_open = 1;
+        st.km_ready = 1;
+        st.gk_ready = 1;
+        st.panel_on = g_bio_model.display_on() ? 1u : 0u;
+        st.fod_down = 0;
+        st.fod_px = kFodX;
+        st.fod_py = kFodY;
+        st.identity_count = g_bio_model.count();
+        st.active_op = g_bio_model.active_op();
+        st.chip_id = 0x4944524f4944ull;  // "IDROID"
+        st.authenticator_id = 1;
+      }
+      return copy_out(arg, &st, sizeof st) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }
+    case kIocProbe: {
+      ProbeRes pr{};
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        bio_catalog_load_locked();
+        pr.fpapp_chip_id = 0x4944524f4944ull;
+        pr.authenticator_id = 1;
+        pr.fpapp_ok = 1;
+        pr.ta_finger_count = g_bio_model.count();
+        pr.synced_identities = g_bio_model.count();
+      }
+      return copy_out(arg, &pr, sizeof pr) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }
+    case kIocTokenTest: {
+      // No GK/SEP token handshake in the software model: the fields stay zero, which the
+      // plugin's diagnostics (fptool) read as "no token"; the plugin itself never calls it.
+      TokenTest tt{};
+      return copy_out(arg, &tt, sizeof tt) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }
+    case kIocList: {
+      List list{};
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        bio_catalog_load_locked();
+        list.count = g_bio_model.count();
+        for (uint32_t i = 0; i < list.count && i < kMaxIdentities; ++i)
+          list.items[i] = g_bio_model.items()[i];
+      }
+      return copy_out(arg, &list, sizeof list) ? Sys::ok() : Sys::fail(d::EFAULT_);
+    }
+    case kIocEnrollBegin: {
+      EnrollBegin eb{};
+      if (!copy_in(&eb, arg, sizeof eb)) return Sys::fail(d::EFAULT_);
+      int32_t err = 0;
+      uint32_t slot = 0;
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        bio_catalog_load_locked();
+        g_bio_suppress = false;
+        err = g_bio_model.enroll_begin(eb.uid, eb.uuid, eb.name, &slot);
+      }
+      eb.slot_id_out = slot;
+      eb.ta_status = 0;
+      if (!copy_out(arg, &eb, sizeof eb)) return Sys::fail(d::EFAULT_);
+      if (err) return Sys::fail(err);
+      return Sys::ok();
+    }
+    case kIocWaitFinger: {
+      uint32_t wait_ms = 0;
+      if (!copy_in(&wait_ms, arg, sizeof wait_ms)) return Sys::fail(d::EFAULT_);
+      bool suppress = false;
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        suppress = g_bio_suppress && bio_now_ms() < g_bio_suppress_until;
+        if (!suppress && g_bio_suppress) g_bio_suppress = false;
+      }
+      if (!suppress) return Sys::ok();
+      // After the Android prompt was dismissed: do not re-prompt in a hot loop; wait out
+      // the caller's finger-wait slice (up to 1 s) and report a timeout until CANCEL /
+      // a new operation / the cooldown ends.
+      const uint32_t delay = wait_ms ? std::min<uint32_t>(wait_ms, 1000u) : 1000u;
+      const uint32_t start = g_bio_cancel.load();
+      const uint64_t until = bio_now_ms() + delay;
+      while (bio_now_ms() < until) {
+        if (g_bio_cancel.load() != start) break;
+        const int pfd = g_bio_prompt_fd.load();
+        if (pfd >= 0) shutdown(pfd, SHUT_RDWR);
+        poll(nullptr, 0, 20);
+      }
+      // A frontend that ignores the output value still only sees the timeout error.
+      return Sys::fail(d::ETIMEDOUT_);
+    }
+    case kIocEnrollStep: {
+      EnrollStep es{};
+      if (!copy_in(&es, arg, sizeof es)) return Sys::fail(d::EFAULT_);
+      const uint32_t cancel_gen = g_bio_cancel.load();
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        bio_catalog_load_locked();
+        if (!g_bio_model.pending()) return Sys::fail(d::EINVAL_);
+      }
+      int pr;
+      {
+        std::lock_guard<std::mutex> hold(g_bio_prompt_mu);
+        pr = bio_prompt("enroll", cancel_gen);
+      }
+      std::lock_guard<std::mutex> hold(g_bio_mu);
+      if (pr == 1) {
+        EnrollStepResult r;
+        const IdentityRec* pend = g_bio_model.pending_rec();
+        const bool final_step = pend && g_bio_model.pending_steps_done() + 1 >= kEnrollSteps;
+        if (final_step) {
+          // Put the template into the software SEP before recording it in the catalog.
+          if (iokit::bio_sep_enroll(pend->uuid) != sep::kOk) {
+            r = g_bio_model.enroll_step(false);
+            es.ta_status = 0;
+            if (!copy_out(arg, &es, sizeof es)) return Sys::fail(d::EFAULT_);
+            return Sys::fail(d::EIO_);
+          }
+        }
+        r = g_bio_model.enroll_step(true);
+        if (r.err && final_step) iokit::bio_sep_delete(pend->uuid);
+        es.ta_status = 0;
+        es.capture_code = static_cast<int32_t>(r.capture_code);
+        es.steps_remaining = r.steps_remaining;
+        es.total_steps = r.total_steps;
+        es.done = r.done;
+        es.committed = r.committed;
+        if (r.done) bio_catalog_save_locked();
+        if (!copy_out(arg, &es, sizeof es)) return Sys::fail(d::EFAULT_);
+        if (r.err) return Sys::fail(r.err);
+        return Sys::ok();
+      }
+      const bool canceled = pr == -2;
+      const EnrollStepResult r = g_bio_model.enroll_step(false);
+      es.ta_status = 0;
+      es.capture_code = 0;
+      es.steps_remaining = 0;
+      es.total_steps = kEnrollSteps;
+      es.done = 0;
+      es.committed = 0;
+      if (!copy_out(arg, &es, sizeof es)) return Sys::fail(d::EFAULT_);
+      return Sys::fail(canceled ? d::EINTR_ : d::EIO_);
+    }
+    case kIocMatch: {
+      MatchReq mr{};
+      if (!copy_in(&mr, arg, sizeof mr)) return Sys::fail(d::EFAULT_);
+      uint32_t cancel_gen = 0;
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        bio_catalog_load_locked();
+        if (mr.wait_finger == 2) {
+          // Warm call: only asks whether this user has a template (no prompt).
+          uint32_t idx = 0;
+          const MatchResult probe = g_bio_model.match(true, mr.uid, &idx);
+          mr.ta_status = 0;
+          mr.match_status = 0;
+          mr.bio_unlock_armed = 0;
+          mr.acm_granted = 0;
+          if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
+          return probe.status == 1 ? Sys::ok() : Sys::fail(d::ENOENT_);
+        }
+        if (g_bio_model.count() == 0) {
+          mr.ta_status = 0;
+          mr.match_status = -1;
+          if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
+          return Sys::ok();
+        }
+        if (g_bio_suppress && bio_now_ms() < g_bio_suppress_until) {
+          mr.ta_status = 0;
+          mr.match_status = 0;
+          if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
+          return Sys::fail(d::ETIMEDOUT_);
+        }
+        if (g_bio_suppress) g_bio_suppress = false;
+        g_bio_model.set_active_op(kOpMatch);
+        cancel_gen = g_bio_cancel.load();
+      }
+      int pr;
+      {
+        std::lock_guard<std::mutex> hold(g_bio_prompt_mu);
+        pr = bio_prompt("match", cancel_gen);
+      }
+      std::lock_guard<std::mutex> hold(g_bio_mu);
+      if (pr != 1) {
+        if (pr == 0 || pr == -1) {
+          // Dismissed prompt or missing app: stop re-prompting for a moment; the iOS
+          // client's own cancel/new operation clears this state immediately.
+          g_bio_suppress = true;
+          g_bio_suppress_until = bio_now_ms() + 15000u;
+        }
+        mr.ta_status = 0;
+        mr.match_status = 0;
+        mr.bio_unlock_armed = 0;
+        mr.acm_granted = 0;
+        if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
+        return Sys::fail(pr == -2 ? d::EINTR_ : d::ETIMEDOUT_);
+      }
+      uint32_t idx = 0;
+      const MatchResult res = g_bio_model.match(true, mr.uid, &idx);
+      if (res.status != 1) {
+        mr.ta_status = 0;
+        mr.match_status = res.status == 0 ? 0 : -1;
+        mr.bio_unlock_armed = 0;
+        mr.acm_granted = 0;
+        if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
+        return Sys::ok();
+      }
+      // The template must still exist in the software SEP (verified): this also marks the
+      // SEP biometry window that ACM's DeviceOwnerAuthenticationWithBiometrics policy checks.
+      if (iokit::bio_sep_verify(res.matched.uuid) != sep::kOk) {
+        mr.ta_status = 0;
+        mr.match_status = -1;
+        if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
+        return Sys::ok();
+      }
+      mr.ta_status = 0;
+      mr.match_status = 1;
+      mr.matched = res.matched;
+      mr.acm_granted = mr.for_credential_set ? 1u : 0u;
+      mr.bio_unlock_armed = 0;
+      g_bio_model.set_active_op(kOpIdle);
+      // Arm the one-shot keybag BioUnlocked token (sls=7). Done after releasing the model
+      // mutex would be cleaner, but this path never blocks on user input.
+      if (mr.for_unlock != 0 && iokit::aks_arm_bio_unlock(kBioUnlockTtlSec)) {
+        mr.bio_unlock_armed = 1;
+      }
+      if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
+      return Sys::ok();
+    }
+    case kIocDelete: {
+      DeleteReq dr{};
+      if (!copy_in(&dr, arg, sizeof dr)) return Sys::fail(d::EFAULT_);
+      uint8_t removed[kMaxIdentities][16] = {};
+      uint32_t removed_n = 0;
+      int32_t err = 0;
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        bio_catalog_load_locked();
+        err = g_bio_model.erase(dr.mode, dr.slot_id, dr.uid, dr.uuid, removed, &removed_n);
+        if (!err) {
+          for (uint32_t i = 0; i < removed_n && i < kMaxIdentities; ++i)
+            (void)iokit::bio_sep_delete(removed[i]);
+          bio_catalog_save_locked();
+        }
+      }
+      dr.ta_status = 0;
+      if (!copy_out(arg, &dr, sizeof dr)) return Sys::fail(d::EFAULT_);
+      return err ? Sys::fail(err) : Sys::ok();
+    }
+    case kIocDisplayState: {
+      uint32_t val = 0;
+      if (!copy_in(&val, arg, sizeof val)) return Sys::fail(d::EFAULT_);
+      const bool on = val != 0;
+      {
+        std::lock_guard<std::mutex> hold(g_bio_mu);
+        g_bio_model.set_display_on(on);
+        if (!on) g_bio_suppress = false;
+      }
+      if (!on) {
+        // Screen off: drop the unlocked token and the SEP biometry window, like K90's
+        // display-state handler does for BioUnlocked.
+        iokit::aks_drop_bio_unlock();
+        std::vector<uint8_t> scrd_out;
+        iokit::sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
+      }
+      return Sys::ok();
+    }
+    default:
+      return Sys::fail(d::ENOTTY_);
+  }
 }
 
 // Guard private reply sockets and video fences across guest fork, close, dup and exec.
@@ -1350,6 +1816,7 @@ Sys do_open_impl(ThreadHost* th, int64_t dirfd, uint64_t p, int dflags, int mode
   if (!strcmp(host_path, "/dev/idroid-camera-telephoto-stream")) return open_camera(lflags, 12);
   if (!strcmp(host_path, "/dev/idroid-camera-zoom")) return open_camera_zoom(lflags);
   if (!strcmp(host_path, "/dev/idroid-haptic")) return open_haptic(lflags);
+  if (!strcmp(host_path, biometric::kDevice)) return open_annibale_fp(lflags);
   if (!strcmp(host_path, "/dev/idroid-mic-pcm")) return open_microphone(dflags, false);
   if (!strcmp(host_path, "/dev/idroid-mic-demand")) return open_microphone(dflags, true);
   if (!strcmp(host_path, hostlink::kAudioDevice)) {
@@ -4877,6 +5344,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         net_fd_closed(fd);
         fsevents::forget(fd);  // the number can be another file's again
         dev_synth_drop(fd);
+        if (fd >= 0 && bio_fd_owned(fd)) bio_fd_remove(fd);
       }
       int lo = fd >= 0 ? net_lo_closing(fd) : -1;
       Sys r = host(close_guest_slot(fd));
@@ -5226,6 +5694,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       const uint32_t req = static_cast<uint32_t>(a[1]);
       const int fd = static_cast<int>(a[0]);
       if (req == avc::kVideoSurface) return send_video_surface(fd, a[2]);
+      if (bio_fd_owned(fd)) return do_bio_ioctl(req, a[2]);
       if (req == 0x40487413u || req == 0x80487414u || req == 0x80487415u || req == 0x80487416u)
         return do_ioctl_termios(fd, req, a[2]);
       if (req == 0x4004741au || req == 0x8004741bu)  // TIOCGETD, TIOCSETD

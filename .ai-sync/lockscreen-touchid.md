@@ -53,3 +53,21 @@
 - 推送分支、开 PR，等待 `apk.yml`（签名构建，下载 artifact 并用 `keytool -printcert -jarfile` 核对证书指纹）与 `test.yml`（`local` 作业编译运行 iokittest/septest/acmtest）。
 - 运行结果与链接补记到本文件。
 - 边界：完整 iOS 侧 Touch ID（`biometrickitd` + `libBKDM1` + `mesa` 插件）仍未接入；软件 SEP 的 sbio 尚无 guest 可达调用路径；本轮只完成模型层与策略判定的语义和回归测试。
+
+## K90 Mesa 参考适配：libBKDM1 + /dev/annibale-fp + BioUnlocked（本轮，未验证真机）
+
+参考 `https://github.com/iola1999/hackios-redmi-k90-annibale`（MIT，子模块 `hackios-xnu-userland`/`hackios-xnu-kernel`，HEAD `fe9f47e9`）。
+
+- `guest/touchid/`（新增）：K90 的 `bkdm1_mesa.m`、`bkdm1_private.h`、`bkdm1_policy.h`、`bkdm1_alignment.h`、`bkdm1_catacomb.inc`、`bkdm1_trace.inc`、`annibale_fp.h` 与 MIT 许可。差异：本地定义 `__osLog`/`__osLogTrace`（去掉对 BiometricSupport 私有数据符号的依赖）；`ks_get_device_state` 缓冲 50 → 112 字节（总 128）。
+- `scripts/build-touchid.sh`（新增）：macOS/Xcode iPhoneOS SDK 下 `clang -arch arm64e -Os -fobjc-arc -dynamiclib -undefined dynamic_lookup -framework Foundation -framework IOKit` 编译 `/usr/lib/libBKDM1.dylib`，ad-hoc 签名并 `nm -gU` 检查 `_BKDMInitialize`/`_BKDMTerminate`；`.github/workflows/apk.yml` 的 ios job 调用它并把 `guest-touchid` 打进 ios artifact；`scripts/build-apk.sh` 打包到 `assets/touchid/` 并追加 MIT 许可到 `NOTICES.txt`（缺失时打印 `iOS Touch ID unavailable`）。
+- `kernel/biometric.h`（新增）+ `tests/host/biometrictest.cpp`（新增）：纯逻辑 `idroid::biometric::Model`（5 枚上限、slot 1..5 复用、3 步录入、UUID 去重、uid 过滤匹配、4 种删除模式、464 字节 `IDBIO001` v1+CRC32 持久化、restore 校验、SEP 枚数对账、关屏取消、cancel/pending）与 K90 `annibale_fp.h` 结构体/ioctl 号的 static_assert；测试 70 项 `BIOMETRIC_TESTS_DONE failures=0`。接入 `scripts/test-host.sh`。
+- `kernel/sep.h`：Keybag 新增 `BioUnlocked` 状态机（`sls=7`、`ss|=0x10`、`lock_state` bit4、`arm_bio_unlock(now,ttl)` 要求已设密码/首次解锁后/锁定/无退避/失败未满，空密码 `unlock` 有效期内消费一次；锁屏/改密/删密/失败/恢复/lock 清除）；`state_ss(now)`/`device_state_sls(now)`；默认 `now=kNoTime` 保持旧调用行为。
+- `kernel/iokit.h` / `kernel/iokit.cpp`：导出 `bio_sep_enroll/verify/delete/enrolled`、`aks_arm_bio_unlock`、`aks_drop_bio_unlock`、`aks_notify_lock_state`；`IOServiceAddInterestNotification` 新增 `AppleKeyStore` + `IOGeneralInterest` 注册；锁屏/解锁/改密成功向 `AppleKeyStore` 发 84 字节 packed `kMiniAKSLockStateEvent`（`0xe3ffd00d`）；selector 7/17/35 使用带时间的 lock state（BioUnlocked 期间后续解锁走 bio 验证态）。
+- `kernel/bsd.cpp`：新增 `/dev/annibale-fp` 虚拟驱动（仅 `--touch-id` + phone + `g_exe_path` 为 biometrickitd 时允许打开）：12 个 ioctl 全量实现（GET_STATUS/PROBE/TOKEN_TEST/LIST/ENROLL_BEGIN/ENROLL_STEP/MATCH/CANCEL/DELETE/DISPLAY_STATE/DROP_UNLOCK/WAIT_FINGER）；身份目录 `<root>/private/var/db/idroid/bio-identities.bin`；ENROLL/MATCH 经 `<root>/../biometric.sock` 请求 Android 指纹框（`AUTH <enroll|match> <ms>\n` → `1\n`/`0\n`，peer uid 校验）；match 成功 `bio_sep_verify(uuid)`、`for_credential_set` 给 `acm_granted`、`for_unlock` 调 `aks_arm_bio_unlock(30)`；失败/取消 15s 抑制；关屏取消 pending + drop unlock + 清 scrd；取消经 `IOC_CANCEL` 关闭 prompt 连接。
+- Android：新增 `BiometricHost.java`（`<home>/biometric.sock` 本地 SOCK_STREAM 服务，peer uid 校验，每次一条 `AUTH`，UI 线程调用 `BiometricLink.authenticateCancellable` 弹 `BiometricPrompt`，断开/超时用 `CancellationSignal` 取消、只回一次，activity onStart/onStop 生命周期）；`BiometricLink.java` 抽出可取消 `authenticateCancellable` + 回调 once 保护（复用现有字符串，不改文案/界面）；`MainActivity.java` 在 `haptics` 旁接线 `biometricHost` 开/关；`GuestFiles.java` 把 `assets/touchid/` 装到 guest `/usr/lib`。
+- `tools/fwprep/launchd.go`：`ownJobs` 在 `/usr/lib/libBKDM1.dylib` 存在时写入 `com.apple.biometrickitd.mesa` 作业（`/usr/libexec/biometrickitd -module 1`，独占 `com.apple.biometrickitd` MachServices，notifyd LaunchEvents，去 `_LimitLoadToDeviceTree` 以兼容 Touch ID 关闭时插件返回 ENODEV），移除固件 `com.apple.biometrickitd.pearl` 及其它 biometrickitd 作业；插件不在时不改动固件作业；cache stamp `own-v6` → `own-v7`（加 `bio=%t`）；`launchd_test.go` 新增 `TestMesaBiometricJob`。
+- 文档：`docs/touch-id.md` 重写为 Mesa 适配现状 + 已知边界/未验证风险。
+
+本地验证：`biometrictest` failures=0；`septest` failures=0；`tools/fwprep/with-apfs.sh test -run 'TestMesaBiometricJob|TestEnsureOwnJobs|TestDNSJob'` PASS；`sh -n scripts/build-touchid.sh scripts/build-apk.sh` 通过。本机无 Android SDK/NDK/Xcode：`kernel/bsd.cpp`/`iokit.cpp`、`BiometricHost.java`、`bkdm1_mesa.m` 的编译与真机/CI 结果待下节补记。
+
+未验证风险：iOS 27.2 BiometricSupport/BiometricKit 私有 ABI 与 K90 23G90 的差异；biometrickitd 路径/沙盒及能否 open `/dev/annibale-fp`；SpringBoard/coreauthd 是否消费 `kMiniAKSLockStateEvent`/BioUnlocked；`build-touchid.sh` 在 Xcode 27.2 下的实际编译；BiometricPrompt 与 Activity 生命周期竞争；全部链路未真机启动验证。

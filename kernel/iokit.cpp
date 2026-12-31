@@ -7191,6 +7191,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
       }
+      if (node >= 0 && g_nodes[node].cls == "AppleKeyStore" && type == "IOGeneralInterest") {
+        // SBFMobileKeyBag holds one of these to hear kMiniAKSLockStateEvent (0xe3ffd00d)
+        // when the keybag moves to BioUnlocked (sls=7) or back; aks_notify_lock_state()
+        // delivers it to every registered client.
+        std::lock_guard<std::mutex> hold(g_iter_lock);
+        out.reply_notifier = ipc::io_interest_create(rq.ports[0], rq.kobj_data);
+        if (!out.reply_notifier) { out.ret = kIOReturnBadArgument; return true; }
+        Interest c{out.reply_notifier, node, {12, 160, {}}};
+        memcpy(c.header.refs, refs, sizeof refs);
+        g_interest.push_back(c);
+        out.ports.push_back(0);
+        return true;
+      }
       out.ports.push_back(iterator_port({}));
       return true;
     }
@@ -8586,7 +8599,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // follow the Keybag state machine (locked/initial before first unlock, 4 once open).
         {
           shm::Hold hold(g_sep->keybag_lock);
-          oscal[0] = sep_keybag().lock_state();
+          oscal[0] = sep_keybag().lock_state(sep_now_seconds());
         }
       } else if (cls == "AppleKeyStore" && selector == 0) {
         // aks_keybag_init / 打开握手：成功、无输出（与公开的 AppleKeyStore 兼容层一致）。
@@ -8603,6 +8616,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           out.ret = sep_keybag().lock(scalars[0]);
           if (!out.ret) sep_keybag_save_locked();
         }
+        if (!out.ret) aks_notify_lock_state();
         if (!out.ret) {
           // 锁屏后先前由 SEP 验证过的 ACM 密码上下文不再复用，调用方须重新校验。
           std::vector<uint8_t> scrd_out;
@@ -8631,6 +8645,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         }
         scalar_out = 0;
         if (out.ret) return true;
+        aks_notify_lock_state();
       } else if (cls == "AppleKeyStore" && selector == 15) {
         // aks_change_secret / set passcode：11 或 12 个标量
         //   handle, s1, s2, old(ptr,len), new(ptr,len), blob(ptr,len), pair4(ptr,len), [options]
@@ -8693,6 +8708,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             std::vector<uint8_t> bio_out;
             sep_transact(sep::kEndpointSbio, sep::kSbioDelete, nullptr, 0, bio_out);
           }
+          aks_notify_lock_state();
         }
         inband_out = 0;
         if (out.ret) return true;
@@ -8834,10 +8850,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           } else {
             // 有密码设备输出完整 10 字段状态字典：ss/sls 随认证状态，sfa/sb 为失败计数与退避。
             sep::DeviceState ds;
-            ds.ss = sep_keybag().state_ss();
-            ds.sls = sep_keybag().device_state_sls();
+            const uint64_t state_now = sep_now_seconds();
+            ds.ss = sep_keybag().state_ss(state_now);
+            ds.sls = sep_keybag().device_state_sls(state_now);
             ds.sfa = sep_keybag().failed_attempts();
-            ds.sb = sep_keybag().backoff_seconds(sep_now_seconds());
+            ds.sb = sep_keybag().backoff_seconds(state_now);
             uint8_t full[160];
             const size_t n = sep::encode_device_state_full(full, sizeof full, ds);
             if (inband_out < n) { out.ret = kIOReturnNoSpace; return true; }
@@ -9694,6 +9711,87 @@ int32_t sep_transact(uint8_t endpoint, uint8_t op, const uint8_t* in, size_t in_
   const int32_t r = sep.transact(endpoint, op, in, in_len, out);
   if (sep.state_generation() != before) sep_enclave_save_locked();
   return r;
+}
+
+// ---- 指纹（/dev/annibale-fp 虚拟驱动）与软件 SEP / keybag 的接缝 ----------------------------
+
+int32_t bio_sep_enroll(const uint8_t tmpl[16]) {
+  if (!tmpl) return sep::kBadArgument;
+  std::vector<uint8_t> out;
+  return sep_transact(sep::kEndpointSbio, sep::kSbioEnroll, tmpl, 16, out);
+}
+
+int32_t bio_sep_verify(const uint8_t tmpl[16]) {
+  if (!tmpl) return sep::kBadArgument;
+  // 模板 id（16）+ now（8）+ ttl（8）：sbio 校验成功后把生物识别验证态标记 30 秒，
+  // 与 K90 驱动 FP_BIO_UNLOCK_TTL_SEC 一致；ACM 的 DeviceOwnerAuthenticationWithBiometrics
+  // 策略和 ACM 0x03 命令据此在窗口内满足。
+  uint8_t req[32];
+  memcpy(req, tmpl, 16);
+  const uint64_t now = sep_now_seconds(), ttl = 30;
+  memcpy(req + 16, &now, 8);
+  memcpy(req + 24, &ttl, 8);
+  std::vector<uint8_t> out;
+  return sep_transact(sep::kEndpointSbio, sep::kSbioVerify, req, sizeof req, out);
+}
+
+int32_t bio_sep_delete(const uint8_t tmpl[16]) {
+  std::vector<uint8_t> out;
+  return sep_transact(sep::kEndpointSbio, sep::kSbioDelete, tmpl, tmpl ? 16 : 0, out);
+}
+
+uint32_t bio_sep_enrolled() {
+  std::vector<uint8_t> out;
+  if (sep_transact(sep::kEndpointSbio, sep::kSbioGetState, nullptr, 0, out) != sep::kOk ||
+      out.size() < 4)
+    return 0;
+  uint32_t n = 0;
+  memcpy(&n, out.data(), 4);
+  return n;
+}
+
+void aks_notify_lock_state() {
+  // 与 XNU 的 IOService::messageClients(kMiniAKSLockStateEvent) 相同的兴趣通知负载：
+  // OSNotificationHeader64(12, 160, refs) + 消息 0xe3ffd00d + 空参数。
+  struct __attribute__((packed)) {
+    uint32_t content_size;
+    uint32_t notification_type;
+    uint64_t refs[8];
+    uint32_t message;
+    uint64_t argument;
+  } body{};
+  static_assert(sizeof(body) == 84);
+  body.content_size = sizeof body.message + sizeof body.argument;
+  body.notification_type = kIOServiceMessageNotificationType;
+  body.message = 0xe3ffd00du;  // kMiniAKSLockStateEvent
+  std::lock_guard<std::mutex> hold(g_iter_lock);
+  std::erase_if(g_interest, [&](Interest& c) {
+    if (c.node < 0 || g_nodes[c.node].cls != "AppleKeyStore") return false;
+    if (!ipc::io_interest_alive(c.notifier)) return true;
+    memcpy(body.refs, c.header.refs, sizeof body.refs);
+    ipc::io_interest_notify(c.notifier, 53, &body, sizeof body);
+    return false;
+  });
+}
+
+bool aks_arm_bio_unlock(uint32_t ttl_seconds) {
+  bool armed = false;
+  {
+    shm::Hold hold(g_sep->keybag_lock);
+    armed = sep_keybag().arm_bio_unlock(sep_now_seconds(), ttl_seconds) == sep::kOk;
+  }
+  if (armed) aks_notify_lock_state();
+  return armed;
+}
+
+void aks_drop_bio_unlock() {
+  bool was_armed = false;
+  {
+    shm::Hold hold(g_sep->keybag_lock);
+    was_armed = sep_keybag().bio_armed();
+    sep_keybag().drop_bio_unlock();
+  }
+  if (was_armed) aks_notify_lock_state();
 }
 
 void init() {

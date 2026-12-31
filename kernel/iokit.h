@@ -18,6 +18,23 @@ namespace idroid::iokit {
 int32_t sep_transact(uint8_t endpoint, uint8_t op, const uint8_t* in, size_t in_len,
                      std::vector<uint8_t>& out);
 
+// 指纹（Mesa）与软件 SEP / 软件 keybag 的接缝，供 kernel/bsd.cpp 的 /dev/annibale-fp
+// 虚拟驱动使用。所有函数自行加锁，可在任意 guest 线程调用。
+//   bio_sep_enroll  录入 16 字节模板 id（模板 id 即 BiometricKitIdentity 的 UUID）。
+//   bio_sep_verify  校验模板并把生物识别验证态标记 now+30s（ACM 的生物识别策略据此满足）。
+//   bio_sep_delete  删除一枚模板；tmpl 为空时清空全部。
+//   bio_sep_enrolled 返回 SEP 当前已录入的模板枚数（用于和身份目录对账）。
+int32_t bio_sep_enroll(const uint8_t tmpl[16]);
+int32_t bio_sep_verify(const uint8_t tmpl[16]);
+int32_t bio_sep_delete(const uint8_t tmpl[16]);
+uint32_t bio_sep_enrolled();
+
+// 指纹解锁令牌（BioUnlocked, sls=7）：匹配通过且 for_unlock 时布置，TTL 秒后失效；
+// 布置/撤销时向注册了 AppleKeyStore IOGeneralInterest 的进程广播锁状态事件。
+bool aks_arm_bio_unlock(uint32_t ttl_seconds);
+void aks_drop_bio_unlock();
+void aks_notify_lock_state();
+
 // Allocates the shared input queue before guest processes fork.
 void init_input();
 
