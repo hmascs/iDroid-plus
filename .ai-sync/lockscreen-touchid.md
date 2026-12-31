@@ -31,6 +31,12 @@
 - 原因：`swap_policy_active` 定义位于 `kernel/proc.cpp` 的匿名命名空间内，外部链接不可见。修复：把该函数（连同注释）上移到 `namespace {` 之前，并把 `tests/host/procsignaltest.cpp` 的时间线按 180 秒 boot grace 前移、为 >6.5 GiB 场景补足进程数——两处都与 `ai-sync/store272-inline-hooks`（`8fc7d93b`）中的同名修复逐字节一致，合入时不会产生语义分歧（至多文本冲突，保留任一份即可）。
 - 结果：run `53022541144` 中 `build-host` 已由红转绿，`local` 作业得以实际运行（其首个失败 `procsignaltest` 即上述第二处，已修复后重跑）。
 
+## 签名密钥落地：ANDROID_KEYSTORE secret（2026-12-31 19:20 UTC）
+
+- 发现：PR 首次 `APK` run（`53021590222`）的 artifact 用**临时生成**的密钥签名，证书 SHA-256 为 `83:DD:09:…:CE:E5`，不是用户提供的 `72:D7:27:…:30:A7`。查看 main 的 APK 日志（run `52994844825`）同样有 `no ANDROID_KEYSTORE secret: signed with a key made for this run` 警告；`GET /repos/hmascs/iDroid-plus/actions/secrets` 当时 `total_count: 0`——仓库里没有这个 secret，CI 一直在用每轮临时密钥签名。
+- 处理：用仓库管理权限把用户上传的 `iDroid-plus-debug.keystore`（base64）经 sealed-box 写入仓库 Actions secret `ANDROID_KEYSTORE`（`PUT …/actions/secrets/ANDROID_KEYSTORE` → 201，随后列表显示该 secret；密钥内容不进入仓库/日志/本记录）。
+- 防回归：`.github/workflows/apk.yml` 的 `APK` 步骤新增校验证书——当 `Signing key` 步骤输出 `signed=true` 时，比对 `keytool -list` 读出的 keystore 指纹与 `keytool -printcert -jarfile` 读出的 APK 证书，不一致即失败并打印两者。
+
 ## 待办 / 待 CI 结果
 
 - 推送分支、开 PR，等待 `apk.yml`（签名构建，下载 artifact 并用 `keytool -printcert -jarfile` 核对证书指纹）与 `test.yml`（`local` 作业编译运行 iokittest/septest/acmtest）。
