@@ -62,7 +62,7 @@ rm -rf "$MB_BUILD"
   -DCMAKE_OSX_ARCHITECTURES=arm64e \
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" \
   -DCMAKE_C_COMPILER="$CC" \
-  -DCMAKE_C_FLAGS="-Wno-unterminated-string-initialization" \
+  -DCMAKE_C_FLAGS="-Wno-error=unterminated-string-initialization" \
   -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
   -DUSE_SHARED_MBEDTLS_LIBRARY=OFF -DUSE_STATIC_MBEDTLS_LIBRARY=ON
 "$CM" --build "$MB_BUILD" -j4 --target mbedcrypto mbedx509 mbedtls
