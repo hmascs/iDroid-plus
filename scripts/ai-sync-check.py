@@ -85,8 +85,28 @@ def commits(base, branch):
 
 
 def changed_files(base, branch):
-    out = git("diff", "--name-only", "%s...%s" % (base, branch)).stdout
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    """Files the branch's own commits touch — not `diff base...branch`.
+
+    A branch that is merely behind `base` would otherwise "change" every file
+    the baseline advanced, and a stale copy of an old commit would look like
+    the branch had edited somebody else's record when it only sits behind.
+    What matters is what its commits actually edit: `log --name-only` over the
+    commits `base` does not already contain.
+    """
+    out = git("log", "--format=", "--name-only",
+              "%s..%s" % (base, branch)).stdout
+    return sorted({line.strip() for line in out.splitlines() if line.strip()})
+
+
+def content_differs(base, branch, path):
+    """True when the branch's version of `path` differs from the baseline's.
+
+    A commit may touch a file and still leave it exactly as `base` has it (a
+    duplicated delivery commit replayed by `pull --rebase` does that). Those
+    touch nothing when merged, so they must not be reported as a change.
+    """
+    proc = git("diff", "--quiet", base, branch, "--", path, check=False)
+    return proc.returncode == 1
 
 
 def last_update(branch):
@@ -133,7 +153,8 @@ def audit(base, with_dry_merge):
     for branch in remote_branches():
         task = task_name(branch)
         ahead = commits(base, branch)
-        files = changed_files(base, branch) if ahead else []
+        touched = changed_files(base, branch) if ahead else []
+        files = [f for f in touched if content_differs(base, branch, f)]
         stale = [sha for sha, subject in ahead if subject in subjects_on_main]
         boundary = sorted(
             f for f in files
