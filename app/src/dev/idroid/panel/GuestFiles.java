@@ -410,13 +410,14 @@ final class GuestFiles {
     }
 
     private static void camera(Context c, File root) {
-        File staging = new File(c.getFilesDir(), "camera-provider");
+        File home = root.getParentFile();
+        File staging = new File(home, "camera-provider");
         if (copyCached(c, "assets/camera/", staging) == 0) return;
         // "Back Ultra Wide Camera" is the back camera at its widest zoom (0.6x on a Galaxy
         // S24 Ultra) or a dedicated sensor; the telephoto is always the longer sensor, which
         // is its own camera id or the logical camera's zoom ratio. The selection only
         // advertises the lenses Android detected and the user left enabled.
-        File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
+        File inventory = new File(home, "camera-capabilities.json");
         org.json.JSONObject selected = new org.json.JSONObject();
         android.content.SharedPreferences.Editor prefs =
                 c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit();
@@ -463,7 +464,7 @@ final class GuestFiles {
                     MicLink.available(c));
             if (camera == null) return;
             Process p = camera.redirectErrorStream(true)
-                    .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
+                    .redirectOutput(new File(home, "fwprep-camera.log")).start();
             if (!awaitHelper(p, 30, "Camera preparation timed out") || p.exitValue() != 0) {
                 Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
                 return;
@@ -664,10 +665,10 @@ final class GuestFiles {
         Device device = Device.current(c);
         FirmwareRelease release = device.installedFirmware(c);
         File firmware = release == null ? null : release.directory(device.home(c));
-        File tree = firmware == null ? null : new File(firmware, device.deviceTree());
+        File tree = firmware == null ? null : new File(firmware, device.deviceTree(c));
         if (release == FirmwareRelease.IOS_272 && tree != null && !tree.isFile()) {
             // Installs predating build-specific directories used this location for 24B156.
-            tree = new File(new File(device.home(c), "firmware"), device.deviceTree());
+            tree = new File(new File(device.home(c), "firmware"), device.deviceTree(c));
         }
         java.util.List<String> cmd = new java.util.ArrayList<>(
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));

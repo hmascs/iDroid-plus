@@ -41,24 +41,19 @@ final class FirmwareRelease {
                 size, new String[] {"Firmware/all_flash/DeviceTree.d27ap.im4p", app, os, system}, sizes, crc);
     }
 
-    /** Never guess a build for files that will be used at boot. */
-    static FirmwareRelease phoneBuild(String build) {
-        if (IOS_272.build.equals(build)) return IOS_272;
-        if (IOS_273.build.equals(build)) return IOS_273;
-        return null;
+    boolean isPhone() {
+        return crc != null;
     }
 
-    static FirmwareRelease forSetup(String saved, boolean pending273) {
-        FirmwareRelease selected = phoneBuild(saved);
-        if (selected != null) return selected;
-        // An interrupted download from the previous Plus APK has no selection preference.
-        return pending273 ? IOS_273 : IOS_272;
+    String deviceTree() {
+        String member = members[0];
+        return member.substring(member.lastIndexOf('/') + 1);
     }
 
     File directory(File home) {
         File base = new File(home, "firmware");
         // Both iPhone builds have a tree of the same name and size, but different contents.
-        return this == IOS_272 || this == IOS_273 ? new File(base, build) : base;
+        return isPhone() ? new File(base, build) : base;
     }
 
     boolean matches(int index, long length, long checksum) {

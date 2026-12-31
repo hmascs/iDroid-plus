@@ -66,9 +66,12 @@ final class LogShare {
 
     /** Writes the archive (on a thread of the caller's: it reads megabytes) and returns it. */
     static File collect(Context c) throws IOException {
+        Device guest = Device.current(c);
+        return collect(c, guest, guest.home(c));
+    }
+
+    static File collect(Context c, Device guest, File home) throws IOException {
         return archive(LogProvider.dir(c), out -> {
-            Device guest = Device.current(c);
-            File home = guest.home(c);
             BootStats boot = Kernel.stats;
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + device(c)
                     + ThermalSnapshot.describe(new File("/sys"), thermalStatus(c)) + "\n"
@@ -140,7 +143,10 @@ final class LogShare {
 
     // A small, editable alternative to an archive. No logcat, crash reports or file listing.
     static String excerpt(Context c) {
-        File home = Kernel.home(c);
+        return excerpt(c, Kernel.home(c));
+    }
+
+    static String excerpt(Context c, File home) {
         StringBuilder text = new StringBuilder(device(c));
         appendExcerpt(text, new File(home, "gpu-probe.log"), 8192);
         appendExcerpt(text, new File(home, "ikernel.log"), 24576);

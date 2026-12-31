@@ -146,7 +146,7 @@ final class NetworkCheck {
     }
 
     private static SharedPreferences preferences(Context c, Device device) {
-        return c.getSharedPreferences("network-check-" + device.model, Context.MODE_PRIVATE);
+        return c.getSharedPreferences("network-check-" + device.model(c), Context.MODE_PRIVATE);
     }
 
     static String lastReport(Context c, Device device) {

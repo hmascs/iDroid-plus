@@ -21,4 +21,10 @@
     <string name="liquid_glass_unavailable">液态玻璃需要 Android 13 或更新版本。</string>
     <string name="liquid_glass_limited">省电模式或系统图形限制生效时，界面暂时使用纯色。</string>
     <string name="liquid_glass_off">液态玻璃已关闭。</string>
+    <string name="phone_models">iPhone 机型</string>
+    <string name="phone_ready_to_install">可安装</string>
+    <string name="phone_compatibility">其他机型兼容状态</string>
+    <string name="phone_compatibility_detail">%1$s 的固件尚未适配。</string>
+    <string name="phone_models_detail">每款 iPhone 单独保存系统、下载进度和用户数据。</string>
+    <string name="phone_switch_failed">无法切换机型</string>
 </resources>

@@ -177,6 +177,7 @@ enum Device {
     static Device[] listed() { return values(); }
     boolean installed(Context c) { return false; }
     boolean ios() { return this == PHONE; }
+    String setupKey(Context c, String key) { return key; }
     String name = "iPhone";
 }
 """,

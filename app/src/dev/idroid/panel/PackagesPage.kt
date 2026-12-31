@@ -281,7 +281,7 @@ internal class PackagesPage(a: SettingsActivity) : SettingsPage(a) {
             }.show())
     }
 
-    private fun forgetTweaks() = panel.edit().putBoolean(DaemonClient.TWEAKS_ENABLED + device.model, false).apply()
+    private fun forgetTweaks() = panel.edit().putBoolean(DaemonClient.TWEAKS_ENABLED + device.model(a), false).apply()
 
     /** What the daemon says of an installation while it goes on. */
     private inner class Progress {

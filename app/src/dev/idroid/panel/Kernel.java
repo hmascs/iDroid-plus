@@ -100,7 +100,7 @@ final class Kernel {
         if (shuttingDown || SystemMaintenance.active != null || displayFailure() != null) return State.FAILED;
         if (WatchActivity.companion) {
             return WatchActivity.locked(c, () -> {
-                if (!WatchActivity.available(c) || !panelAnswers(new File(c.getFilesDir(), "panel.sock")))
+                if (!WatchActivity.available(c) || !panelAnswers(new File(Device.PHONE.home(c), "panel.sock")))
                     return State.FAILED;
                 return boot(c, false, onColdBoot);
             });
@@ -155,9 +155,11 @@ final class Kernel {
         FirmwareRelease installedFirmware = booted.installedFirmware(c);
         if (installedFirmware != null) {
             File firmware = installedFirmware.directory(booted.home(c));
-            if (FirmwareInstall.cleanupPending(firmware))
-                new Thread(() -> FirmwareInstall.finishCleanup(installedFirmware, firmware, booted.deviceTree()),
+            if (FirmwareInstall.cleanupPending(firmware)) {
+                String tree = booted.deviceTree(c);
+                new Thread(() -> FirmwareInstall.finishCleanup(installedFirmware, firmware, tree),
                         "firmware cleanup").start();
+            }
         }
         if (Device.current(c) == Device.PHONE) GuestAirDrop.start(c);
         if (process != null && process.isAlive()) {
@@ -329,7 +331,7 @@ final class Kernel {
         if (enableIap) cmd.add(displayReady ? "--carplay" : "--carplay-bluetooth");
         // Preserve the old per-phone package opt-in independently of the tweak switch.
         if (packages && device == Device.PHONE
-                && panelPrefs.getBoolean(PackageBootstrap.ENABLED + device.model, false)) {
+                && panelPrefs.getBoolean(PackageBootstrap.ENABLED + device.model(c), false)) {
             try {
                 DaemonClient.adoptLegacyBootstrap(root);
             } catch (IOException | java.nio.file.DirectoryIteratorException e) {
@@ -337,7 +339,7 @@ final class Kernel {
             }
         }
         boolean tweaks = packages
-                && panelPrefs.getBoolean(DaemonClient.TWEAKS_ENABLED + device.model, false)
+                && panelPrefs.getBoolean(DaemonClient.TWEAKS_ENABLED + device.model(c), false)
                 && DaemonClient.readLocalBootstrap(root) != null;
         if (packages && !extra.contains("--packages")) cmd.add("--packages");
         if (tweaks && !extra.contains("--tweaks")) cmd.add("--tweaks");
@@ -414,7 +416,7 @@ final class Kernel {
             cmd.add("--serial");
             cmd.add(customSerial);
         }
-        String repairKey = IconCache.REBUILD + device.model;
+        String repairKey = IconCache.REBUILD + device.model(c);
         boolean repair = IconCache.eligible(device.ios(), program, gpu, extra)
                 && panelPrefs.getBoolean(repairKey, false);
         if (repair) {
@@ -433,7 +435,7 @@ final class Kernel {
         if (!safe && program.isEmpty() && !customArgs
                 && ((device == Device.PHONE && Device.WATCH.installed(c))
                     || (device == Device.WATCH && WatchActivity.companion))
-                && java.util.Arrays.asList("24B156", Device.PHONE.build).contains(Device.PHONE.installedBuild(c))
+                && java.util.Arrays.asList("24B156", Device.PHONE.latestFirmware(c).build).contains(Device.PHONE.installedBuild(c))
                 && "24S118".equals(Device.WATCH.installedBuild(c))
                 && GuestFiles.stopwatch(c, device, root)) {
             boolean alarms = WatchSettings.flag(c, NativeAlarms.ENABLED, false);
@@ -668,6 +670,15 @@ final class Kernel {
             switchLocked(c, d);
             return null;
         });
+    }
+
+    static synchronized void switchPhone(Context c, PhoneProfile profile) throws IOException {
+        if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
+                || SystemDeletion.running || SystemMaintenance.active != null)
+            throw new IOException(c.getString(R.string.settings_device_busy));
+        if (Device.current(c) == Device.PHONE && PhoneProfiles.current(c) == profile) return;
+        switchTo(c, Device.PHONE);
+        PhoneProfiles.select(c, profile);
     }
 
     private static void switchLocked(Context c, Device d) {

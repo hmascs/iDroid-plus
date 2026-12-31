@@ -51,10 +51,10 @@ internal fun <T> SettingsActivity.work(name: String, dialog: Dialogs.Builder?, w
  */
 internal fun SettingsActivity.switchTo(d: Device) {
     if (DownloadService.running()) return say(R.string.settings_device_busy)
-    Dialogs.builder(this).setTitle(getString(R.string.settings_device_switch, d.name))
+    Dialogs.builder(this).setTitle(getString(R.string.settings_device_switch, d.name(this)))
         .setMessage(
             if (Kernel.companionRunning(this)) getString(R.string.companion_switch)
-            else getString(R.string.settings_device_switch_detail, Device.current(this).name),
+            else getString(R.string.settings_device_switch_detail, Device.current(this).name(this)),
         )
         .setNegativeButton(android.R.string.cancel, null)
         .setPositiveButton(android.R.string.ok) { _, _ ->
@@ -66,6 +66,29 @@ internal fun SettingsActivity.switchTo(d: Device) {
                     if (DesktopWindow.openAs(this, d)) finish()
                     else reopen(Intent(app, MainActivity::class.java))
                 }
+            }
+        }.show()
+}
+
+internal fun SettingsActivity.switchPhone(profile: PhoneProfile) {
+    if (busy() || systemBusy || profile == PhoneProfiles.current(this)) return
+    val title = getString(R.string.settings_device_switch, profile.name)
+    Dialogs.builder(this).setTitle(title)
+        .setMessage(
+            if (Kernel.companionRunning(this)) getString(R.string.companion_switch)
+            else getString(R.string.settings_device_switch_detail, Device.PHONE.name(this)),
+        )
+        .setNegativeButton(android.R.string.cancel, null)
+        .setPositiveButton(android.R.string.ok) { _, _ ->
+            val app = applicationContext
+            work("switch iPhone", Dialogs.builder(this).setTitle(title),
+                { Kernel.switchPhone(app, profile) },
+            ) { result ->
+                result.onSuccess { reopen(Intent(app, MainActivity::class.java)) }
+                    .onFailure {
+                        Dialogs.builder(this).setTitle(R.string.phone_switch_failed)
+                            .setMessage(it.localizedMessage).setPositiveButton(android.R.string.ok, null).show()
+                    }
             }
         }.show()
 }

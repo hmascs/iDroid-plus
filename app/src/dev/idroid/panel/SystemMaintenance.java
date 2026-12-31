@@ -24,12 +24,14 @@ final class SystemMaintenance {
 
     static final class Outcome {
         final Device device;
+        final String model;
         final Task task;
         final Status status;
         final String message;
 
-        Outcome(Device device, Task task, Status status, String message) {
+        Outcome(Device device, String model, Task task, Status status, String message) {
             this.device = device;
+            this.model = model;
             this.task = task;
             this.status = status;
             this.message = message;
@@ -37,7 +39,8 @@ final class SystemMaintenance {
     }
 
     static volatile Outcome result;
-    private static boolean offered;
+    private static final java.util.Set<String> offered = new java.util.HashSet<>();
+    final String model;
     final Device device;
     final Task task;
     final Uri document;
@@ -48,8 +51,9 @@ final class SystemMaintenance {
     private volatile boolean cancelled;
     private volatile Process helper;
 
-    private SystemMaintenance(Device d, Task t, Uri uri, boolean anyNetwork) {
+    private SystemMaintenance(Context c, Device d, Task t, Uri uri, boolean anyNetwork) {
         device = d;
+        model = d.model(c);
         task = t;
         document = uri;
         metered = anyNetwork;
@@ -63,9 +67,9 @@ final class SystemMaintenance {
     // A cold launch offers the system before booting it. APK updates use a separate dialog.
     static boolean redirect(Activity a) {
         if (active == null) {
-            if (offered || Device.current(a) != Device.PHONE || DownloadService.running()
+            if (Device.current(a) != Device.PHONE || DownloadService.running()
                     || !Intent.ACTION_MAIN.equals(a.getIntent().getAction())) return false;
-            offered = true;
+            if (!offered.add(Device.PHONE.model(a))) return false;
             String version = Device.PHONE.installedVersion(a);
             if (version != null && !newer(version)) return false;
         }
@@ -77,18 +81,18 @@ final class SystemMaintenance {
         if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
                 || Device.current(c) != d || !d.installed(c)) {
             if (active == null)
-                result = new Outcome(d, task, Status.FAILED, c.getString(R.string.settings_device_busy));
+                result = new Outcome(d, d.model(c), task, Status.FAILED, c.getString(R.string.settings_device_busy));
             return;
         }
         result = null;
-        SystemMaintenance job = new SystemMaintenance(d, task, uri, anyNetwork);
+        SystemMaintenance job = new SystemMaintenance(c, d, task, uri, anyNetwork);
         job.detail = c.getString(R.string.maintenance_check);
         active = job;
         try {
             if (c.startService(new Intent(c, DownloadService.class).setAction(ACTION)) == null)
                 throw new IOException("DownloadService");
         } catch (IOException | RuntimeException e) {
-            result = new Outcome(d, task, Status.FAILED, c.getString(R.string.maintenance_failure, e.getMessage()));
+            result = new Outcome(d, d.model(c), task, Status.FAILED, c.getString(R.string.maintenance_failure, e.getMessage()));
             active = null;
         }
     }
@@ -103,7 +107,7 @@ final class SystemMaintenance {
         String v = d.installedVersion(c), b = d.installedBuild(c);
         if (v != null && b != null) return v + " " + b;
         // Binary SystemVersion.plist on older installations.
-        return new SystemMaintenance(d, null, null, false).command(c, "version");
+        return new SystemMaintenance(c, d, null, null, false).command(c, "version");
     }
 
     private void transfer(InputStream input, OutputStream output) throws IOException {
@@ -122,7 +126,7 @@ final class SystemMaintenance {
         File log = File.createTempFile("maintenance-", ".log", c.getCacheDir());
         try {
             String tool = c.getApplicationInfo().nativeLibraryDir + "/libfwprep.so";
-            Process p = helper = new ProcessBuilder(Pin.wrap(tool, "userdata", op, device.model))
+            Process p = helper = new ProcessBuilder(Pin.wrap(tool, "userdata", op, model))
                     .directory(home).redirectError(log).start();
             if (cancelled) throw new IOException("Cancelled");
             boolean reading = op.equals("import") || op.equals("verify");
@@ -167,21 +171,21 @@ final class SystemMaintenance {
                 perform(service, download);
                 return null;
             });
-            result = new Outcome(device, task, Status.SUCCESS, service.getString(R.string.maintenance_done));
+            result = new Outcome(device, model, task, Status.SUCCESS, service.getString(R.string.maintenance_done));
         } catch (Exception e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             Log.w("iDroid", "Maintenance " + task, cause);
             String message = cancelled ? service.getString(R.string.firmware_paused)
                     : service.getString(R.string.maintenance_failure,
                             cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage());
-            result = new Outcome(device, task, cancelled ? Status.PAUSED : Status.FAILED, message);
+            result = new Outcome(device, model, task, cancelled ? Status.PAUSED : Status.FAILED, message);
         }
     }
 
     private void perform(DownloadService service, FirmwareDownload download) throws Exception {
         File home = device.home(service);
         synchronized (Kernel.class) {
-            if (Device.current(service) != device || !device.installed(service) || cancelled)
+            if (Device.current(service) != device || !model.equals(device.model(service)) || !device.installed(service) || cancelled)
                 throw new IOException(service.getString(R.string.settings_device_busy));
             if (task != Task.VERIFY) Kernel.stopForMaintenance(service, device);
         }

@@ -105,7 +105,7 @@ PANEL_STUBS = {
         public String installedBuild(android.content.Context c) { return build; }
         public java.io.File home(android.content.Context c) { return c.getFilesDir(); }
         public FirmwareRelease installedFirmware(android.content.Context c) { return null; }
-        public String deviceTree() { return "dt"; }
+        public String deviceTree(android.content.Context c) { return "dt"; }
     """,
     "FirmwareDownload": """
         public static java.io.File file(java.io.File dir, String member) { return new java.io.File(dir, member); }

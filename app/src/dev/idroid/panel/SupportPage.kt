@@ -43,11 +43,12 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
 
     override fun settle() {
         if (a.isDestroyed || a.isFinishing) return
-        a.reports.take(device)?.let { result ->
+        val model = device.model(a)
+        a.reports.take(model)?.let { result ->
             if (result.preview != null) preview(result.preview) else crashes(result.entries.orEmpty())
             return
         }
-        val zip = Logs.take(device) ?: return
+        val zip = Logs.take(model) ?: return
         LogShare.share(a, zip)
     }
 
@@ -56,9 +57,10 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
         val ios = device.ios()
         val writing = LocalLogs.enabled(a)
         val access = LocalLogs.hasAccess(a)
-        val busy = Logs.busy(device)
-        val failure = Logs.failure(device)
-        val report = a.reports.forDevice(device)
+        val model = device.model(a)
+        val busy = Logs.busy(model)
+        val failure = Logs.failure(model)
+        val report = a.reports.forModel(model)
         fun reportRow(title: Int, keywords: String): RowItem {
             val mine = report?.title == title
             val loading = mine && report.reading
@@ -120,7 +122,7 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
         if (!ios) return@buildList
         add(Section(
             listOf(switch(
-                R.string.rebuild_icons, IconCache.REBUILD + device.model, keywords = "repair cache placeholder blank 修复 缓存 空白",
+                R.string.rebuild_icons, IconCache.REBUILD + device.model(a), keywords = "repair cache placeholder blank 修复 缓存 空白",
             )),
             footer = words(R.string.rebuild_icons_detail),
         ))
@@ -182,31 +184,33 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
 /** Survives rotation without holding an Activity or saving a log excerpt in the instance state. */
 internal class ReportReader : ViewModel() {
     class Report(
-        val device: Device, val title: Int, val reading: Boolean = false, val failed: Boolean = false,
+        val model: String, val title: Int, val reading: Boolean = false, val failed: Boolean = false,
         val preview: String? = null, val entries: List<AppCrashes.Entry>? = null,
     )
 
     private var current by mutableStateOf<Report?>(null)
-    fun forDevice(device: Device) = current?.takeIf { it.device == device }
+    fun forModel(model: String) = current?.takeIf { it.model == model }
 
-    fun take(device: Device) = forDevice(device)?.takeIf { !it.reading && !it.failed }?.also { current = null }
+    fun take(model: String) = forModel(model)?.takeIf { !it.reading && !it.failed }?.also { current = null }
 
     fun read(app: Context, device: Device, title: Int) {
-        if (forDevice(device)?.reading == true) return
-        val request = Report(device, title, reading = true)
+        val model = device.model(app)
+        if (forModel(model)?.reading == true) return
+        val home = device.home(app)
+        val request = Report(model, title, reading = true)
         current = request
         viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    if (title == R.string.logs_text) Report(device, title, preview = LogShare.excerpt(app))
-                    else Report(device, title, entries = AppCrashes.read(File(device.home(app), "ikernel.log")))
+                    if (title == R.string.logs_text) Report(model, title, preview = LogShare.excerpt(app, home))
+                    else Report(model, title, entries = AppCrashes.read(File(home, "ikernel.log")))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                Report(device, title, failed = true)
+                Report(model, title, failed = true)
             }
-            if (current === request) current = result.takeIf { device == Device.current(app) }
+            if (current === request) current = result.takeIf { model == Device.current(app).model(app) }
         }
     }
 }
@@ -216,30 +220,38 @@ internal class ReportReader : ViewModel() {
  * shared once, by the page that is in front then, and only as the device whose logs it has.
  */
 private object Logs {
-    private var of by mutableStateOf<Device?>(null)
+    private var of by mutableStateOf<String?>(null)
     private var collecting by mutableStateOf(false)
     private var error by mutableStateOf<String?>(null)
     private var made by mutableStateOf<File?>(null)
 
-    fun busy(device: Device) = collecting && of == device
-    fun failure(device: Device) = error.takeIf { of == device }
-    fun take(device: Device) = made.takeIf { of == device }?.also { made = null }
+    fun busy(model: String) = collecting && of == model
+    fun failure(model: String) = error.takeIf { of == model }
+    fun take(model: String) = made.takeIf { of == model }?.also { made = null }
 
     fun collect(c: Context, device: Device) {
-        if (busy(device)) return
-        of = device
+        val model = device.model(c)
+        if (busy(model)) return
+        of = model
         collecting = true
         error = null
         made = null
         val app = c.applicationContext
+        val home = device.home(app)
         thread(name = "logs") {
-            val result = runCatching { LogShare.collect(app) }
+            val result = runCatching { LogShare.collect(app, device, home) }
             Handler(Looper.getMainLooper()).post {
                 // Asked for again meanwhile, as another device: that one's are on the way.
-                if (of != device) return@post
+                if (of != model || Device.current(app).model(app) != model) {
+                    result.getOrNull()?.delete()
+                    if (of == model) {
+                        collecting = false
+                        of = null
+                    }
+                    return@post
+                }
                 collecting = false
-                if (Device.current(app) != device) of = null
-                else result.onSuccess { made = it }.onFailure { error = it.message.orEmpty() }
+                result.onSuccess { made = it }.onFailure { error = it.message.orEmpty() }
             }
         }
     }

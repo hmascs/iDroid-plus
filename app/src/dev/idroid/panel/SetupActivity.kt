@@ -94,6 +94,7 @@ class SetupActivity : ScreenActivity() {
 
     /** A device chosen on the first page is being made the app's (Kernel.switchTo takes a moment). */
     private var switching by mutableStateOf<Device?>(null)
+    private var oldProfile: PhoneProfile? = null
     private var allSystems by mutableStateOf(false)
 
     /** The user asked for the way with a computer. */
@@ -114,6 +115,7 @@ class SetupActivity : ScreenActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         opened = Device.current(this)
+        oldProfile = if (opened.iphone()) PhoneProfiles.current(this) else null
         lastSeen = read(null)
         val firmware = intent.getBooleanExtra(FIRMWARE_STEP, false)
         val s = seen
@@ -159,6 +161,7 @@ class SetupActivity : ScreenActivity() {
     private data class Seen(
         val device: Device,
         val firmware: FirmwareRelease,
+        val profile: PhoneProfile,
         val installed: Set<Device>,
         val hasFirmware: Boolean,
         val running: Boolean,
@@ -203,6 +206,7 @@ class SetupActivity : ScreenActivity() {
         return Seen(
             device = device,
             firmware = device.downloadFirmware(c),
+            profile = PhoneProfiles.current(c),
             installed = Device.listed().filterTo(mutableSetOf()) { it.installed(c) },
             hasFirmware = hasFirmware,
             running = running,
@@ -340,9 +344,9 @@ class SetupActivity : ScreenActivity() {
             val installed = d in s.installed
             val version = if (installed) d.installedVersion(this) else d.downloadFirmware(this).version
             RowItem(
-                if (d == Device.PHONE && !installed) d.name else listOfNotNull(d.system, version).joinToString(" "),
+                if (d == Device.PHONE && !installed) d.name(this) else listOfNotNull(d.system, version).joinToString(" "),
                 if (d == Device.PHONE && !installed) getString(R.string.welcome_phone_firmware)
-                else "${d.name} · " + if (installed) getString(R.string.welcome_installed)
+                else "${d.name(this)} · " + if (installed) getString(R.string.welcome_installed)
                     else getString(R.string.welcome_download, Setup.bytes(d.downloadFirmware(this).downloadTotal())),
                 icon = d.tile(), selected = d == chosen,
             ) { if (d != chosen) choose(d) }
@@ -362,7 +366,12 @@ class SetupActivity : ScreenActivity() {
                     }) else devices,
                     footer = if (chosen == Device.VISION) getString(R.string.vision_intro) + "\n\n" + note else note,
                 ))
-                if (chosen == Device.PHONE && switching == null && !s.hasFirmware) add(phoneReleases(s))
+                if (chosen == Device.PHONE && s.device == chosen) {
+                    add(phoneModels(this@SetupActivity, layout, s.profile, switching == null && !s.running) {
+                        choose(Device.PHONE, it)
+                    })
+                    if (switching == null && !s.hasFirmware) add(phoneReleases(s))
+                }
                 add(Section(listOf(ChoiceItem(
                     getString(R.string.layout_title), getString(layout.title),
                     { AppLayout.entries.map { Option(getString(it.title), getString(it.detail)) } },
@@ -376,7 +385,8 @@ class SetupActivity : ScreenActivity() {
     }
 
     private fun phoneReleases(s: Seen) = Section(
-        items = listOf(FirmwareRelease.IOS_272, FirmwareRelease.IOS_273).map { release ->
+        items = listOf(FirmwareRelease.IOS_272.build, FirmwareRelease.IOS_273.build)
+            .mapNotNull { s.profile.release(it) }.map { release ->
             RowItem(
                 "iOS ${release.version}",
                 "${release.build} · ${Setup.bytes(release.downloadTotal())}",
@@ -399,7 +409,7 @@ class SetupActivity : ScreenActivity() {
      * it, or, where its firmware is installed already, the app opens as it. Not while a firmware is
      * downloaded or installed: that is the current device's.
      */
-    private fun choose(d: Device) {
+    private fun choose(d: Device, phone: PhoneProfile? = null) {
         if (DownloadService.running()) {
             overlay.alert(
                 getString(R.string.welcome_choose), getString(R.string.settings_device_busy),
@@ -412,11 +422,21 @@ class SetupActivity : ScreenActivity() {
         val app = applicationContext
         lifecycleScope.launch {
             looking?.cancel()  // what it has read is the device's before
-            val fresh = withContext(Dispatchers.IO) {
-                reading.withLock {
-                    Kernel.switchTo(app, d)
-                    if (Setup.needed(app)) read(seen) else null
+            val fresh = try {
+                withContext(Dispatchers.IO) {
+                    reading.withLock {
+                        if (phone == null) Kernel.switchTo(app, d) else Kernel.switchPhone(app, phone)
+                        if (Setup.needed(app)) read(seen) else null
+                    }
                 }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                switching = null
+                overlay.alert(getString(R.string.phone_switch_failed),
+                    error.localizedMessage ?: getString(R.string.settings_device_busy), AlertButton(getString(android.R.string.ok)))
+                look()
+                return@launch
             }
             if (fresh != null) {
                 lastSeen = fresh
@@ -444,7 +464,8 @@ class SetupActivity : ScreenActivity() {
     private fun mayDraw() = seen.cpuAllowed || verdict()?.cpuRendering() == false
 
     /** A failed boot can be retried directly if this device passes the independent check. */
-    private fun bootRefused() = intent.getBooleanExtra(GPU_STEP, false) && seen.device == opened
+    private fun bootRefused() = intent.getBooleanExtra(GPU_STEP, false) && seen.device == opened &&
+        (opened != Device.PHONE || seen.profile == oldProfile)
 
     private fun askGpu() {
         if (probing || verdict() != null || !Gpu.supportsHost()) return
@@ -643,7 +664,7 @@ class SetupActivity : ScreenActivity() {
         if (!seen.staging) return null
         return RowItem(getString(R.string.staging_clean), icon = Tile(Signs.Trash, Hue.Slate), action = true) {
             overlay.alert(
-                getString(R.string.staging_title, device.name), words(R.string.staging_detail),
+                getString(R.string.staging_title, device.name(this)), words(R.string.staging_detail),
                 AlertButton(getString(android.R.string.cancel)),
                 AlertButton(getString(R.string.staging_clean)) {
                     if (device == Device.current(this) && !DownloadService.running()) DownloadService.clean(this, device)
@@ -917,7 +938,7 @@ class SetupActivity : ScreenActivity() {
         return page(
             words(R.string.firmware_title),
             if (s.hasDownload) getString(R.string.firmware_paused).takeIf { s.phase != FirmwareDownload.Phase.FAILED }
-                else getString(R.string.firmware_body, s.firmware.version, s.firmware.build, d.name, size, d.system),
+                else getString(R.string.firmware_body, s.firmware.version, s.firmware.build, d.name(this), size, d.system),
             listOfNotNull(
                 Section(notes).takeIf { notes.isNotEmpty() },
                 Section(

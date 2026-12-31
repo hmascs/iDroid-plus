@@ -114,6 +114,8 @@ final class FirmwareInstall {
 
     boolean run(Upgrade upgrade) {
         final long[] WEIGHTS = weights = device.installWeights;
+        final String model = device.model(context);
+        final String tree = device.deviceTree(context);
         status.step = -1;
         status.done = 0;
         status.startedAt = System.nanoTime();
@@ -130,7 +132,7 @@ final class FirmwareInstall {
                     "-firmware", firmware.getPath(),
                     "-root", staging.getPath(),
                     "-ikernel", libs + "/libikernel.so",
-                    "-device", device.model))
+                    "-device", model))
                     .directory(home)
                     .redirectError(new File(home, "fwprep.log"));
             // fwprep would delete the images before the root is in place: an app ended there would
@@ -191,7 +193,7 @@ final class FirmwareInstall {
                 if (local == null) cleanupMarker(firmware).createNewFile();
                 if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
             }
-            finishCleanup(release, firmware, device.deviceTree());
+            finishCleanup(release, firmware, tree);
             status.done = total();
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");
@@ -211,7 +213,7 @@ final class FirmwareInstall {
             process = null;
             if (socketPath != null) socketPath.delete();
             if (local != null)
-                new File(firmware, device.deviceTree() + ".local").delete();
+                new File(firmware, tree + ".local").delete();
             // fwprep starts again from an empty staging, so what it unpacked is of no use once it
             // fails: free it, or the guide's storage check counts it against the retry.
             if (status.phase != Phase.DONE) deleteTree(staging);

@@ -71,7 +71,7 @@ class SettingsActivity : ScreenActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         reports = ViewModelProvider(this)[ReportReader::class.java]
-        model = Device.current(this).model
+        model = Device.current(this).model(this)
         val wanted = intent.getStringExtra(EXTRA_PAGE)
         tabbed = wanted == null
         val selected = if (tabbed) savedInstanceState?.getString(EXTRA_PAGE) else wanted
@@ -128,7 +128,7 @@ class SettingsActivity : ScreenActivity() {
         // Each page has a window of its own, and the brightness is the window's.
         WindowBrightness.apply(this)
         // Another device than the one whose settings these are.
-        if (Device.current(this).model != model) return if (tabbed || entry == Pages.MAIN) recreate() else finish()
+        if (Device.current(this).model(this) != model) return if (tabbed || entry == Pages.MAIN) recreate() else finish()
         opening = false
         inFront = true
         if (tabbed && entry == Pages.SUPPORT && layout == AppLayout.CARDS) selectTab(Pages.MAIN)

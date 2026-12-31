@@ -21,4 +21,10 @@
     <string name="liquid_glass_unavailable">Liquid Glass requires Android 13 or later.</string>
     <string name="liquid_glass_limited">Solid surfaces are in use while battery saver or system graphics limits are active.</string>
     <string name="liquid_glass_off">Liquid Glass is off.</string>
+    <string name="phone_models">iPhone model</string>
+    <string name="phone_ready_to_install">Available to install</string>
+    <string name="phone_compatibility">More model compatibility</string>
+    <string name="phone_compatibility_detail">Pending firmware support for %1$s.</string>
+    <string name="phone_models_detail">Each iPhone model keeps its own system, downloads and user data.</string>
+    <string name="phone_switch_failed">Could not switch devices</string>
 </resources>

@@ -46,7 +46,7 @@ final class BootedSettings {
                     : desktop.preset + " " + desktop.customWidth + "x" + desktop.customHeight);
         }
         if (device.ios()) now.put("language", AppLanguage.guest(c));
-        now.put("tweaks", "" + panel.getBoolean(DaemonClient.TWEAKS_ENABLED + device.model, false));
+        now.put("tweaks", "" + panel.getBoolean(DaemonClient.TWEAKS_ENABLED + device.model(c), false));
         now.put("serial", String.valueOf(Kernel.serial(c)));  // the user's own: the first boot makes the default
         if (device != Device.VISION) now.put("refresh", Gpu.RefreshMode.current(c).name());
         now.put("driver", Gpu.DriverMode.current(c).name());
@@ -56,7 +56,7 @@ final class BootedSettings {
     }
 
     private static String key(Context c, String name) {
-        return Device.current(c).model + "/" + name;
+        return Device.current(c).model(c) + "/" + name;
     }
 
     /** Called as a boot begins, before it reads any of them. */
@@ -76,7 +76,7 @@ final class BootedSettings {
         SharedPreferences booted = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         // Asked for once, and forgotten by the boot that does it.
         boolean icons = c.getSharedPreferences("panel", Context.MODE_PRIVATE)
-                .getBoolean(IconCache.REBUILD + Device.current(c).model, false);
+                .getBoolean(IconCache.REBUILD + Device.current(c).model(c), false);
         int waiting = icons && Kernel.rebuildsIcons(c) ? 1 : 0;
         for (Map.Entry<String, String> setting : now(c).entrySet()) {
             String then = booted.getString(key(c, setting.getKey()), null);

@@ -38,9 +38,9 @@ public final class DownloadService extends Service {
     private static volatile FirmwareInstall installing;
     private static volatile boolean localRun;
     private static volatile boolean cancelled;
-    private static boolean cleaning;  // main thread
+    private static volatile boolean cleaning;
     // A request sent from the guide, before onStartCommand has been dispatched.
-    private static long cleanupRequestedUntil;
+    private static volatile long cleanupRequestedUntil;
     static boolean cleaning() {
         return cleaning || android.os.SystemClock.uptimeMillis() < cleanupRequestedUntil;
     }
@@ -49,7 +49,7 @@ public final class DownloadService extends Service {
         cleanupRequestedUntil = android.os.SystemClock.uptimeMillis() + 2000;
         try {
             if (c.startService(new Intent(c, DownloadService.class).setAction(CLEAN)
-                    .putExtra("model", device.model)) != null) return;
+                    .putExtra("model", device.model(c))) != null) return;
         } catch (RuntimeException e) {
             Log.w("iDroid", "Could not request unfinished install cleanup", e);
         }
@@ -72,14 +72,14 @@ public final class DownloadService extends Service {
         return request(c, new Intent(c, DownloadService.class).setAction(START).putExtra(ANY_NETWORK, anyNetwork));
     }
 
-    private static long requestedUntil;
+    private static volatile long requestedUntil;
 
     private static boolean request(Context c, Intent intent) {
         if (running() || cleaning()) return false;
         Device device = Device.current(c);
         if (device.installed(c)) return false;
         FirmwareRelease release = device.downloadFirmware(c);
-        intent.putExtra("model", device.model).putExtra("build", release.build);
+        intent.putExtra("model", device.model(c)).putExtra("build", release.build);
         requestedUntil = android.os.SystemClock.uptimeMillis() + 2000;
         try {
             if (c.startService(intent) != null) return true;
@@ -135,10 +135,10 @@ public final class DownloadService extends Service {
         if (cleanup) cleanupRequestedUntil = 0;
         if (running != null) return START_NOT_STICKY;
         final Device device = job == null ? Device.current(this) : job.device;
-        final FirmwareRelease release = job == null ? device.downloadFirmware(this) : device.firmware;
+        final FirmwareRelease release = job == null ? device.downloadFirmware(this) : device.latestFirmware(this);
         if (START.equals(action)) {
             requestedUntil = 0;
-            if (device.installed(this) || !device.model.equals(intent.getStringExtra("model"))
+            if (device.installed(this) || !device.model(this).equals(intent.getStringExtra("model"))
                     || !release.build.equals(intent.getStringExtra("build"))) {
                 stopSelf(startId);
                 return START_NOT_STICKY;
@@ -236,7 +236,7 @@ public final class DownloadService extends Service {
     private int clearStaging(String model) {
         synchronized (Kernel.class) {
             Device device = Device.current(this);
-            if (!device.model.equals(model) || Kernel.hasFirmware(this)) return R.string.staging_changed;
+            if (!device.model(this).equals(model) || Kernel.hasFirmware(this)) return R.string.staging_changed;
             try {
                 FirmwareStaging.clear(device.home(this));
                 return R.string.staging_cleared;

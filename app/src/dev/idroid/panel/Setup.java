@@ -77,11 +77,11 @@ final class Setup {
         if (!Kernel.hasFirmware(c)) return true;
         if (new File(Kernel.home(c), "setup-by-script").exists()) return false;
         if (needsMacGuide(c)) return true;
-        return !prefs(c).getBoolean(DONE, false) || phantom(c) == Phantom.ON;
+        return !prefs(c).getBoolean(Device.current(c).setupKey(c, DONE), false) || phantom(c) == Phantom.ON;
     }
 
     static void markDone(Context c) {
-        prefs(c).edit().putBoolean(DONE, true).apply();
+        prefs(c).edit().putBoolean(Device.current(c).setupKey(c, DONE), true).apply();
         if (Device.current(c) == Device.MAC) {
             try {
                 macGuideSeenFile(c).createNewFile();

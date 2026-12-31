@@ -14,5 +14,6 @@ enum Device {
 
     static Device current(android.content.Context c) { return current; }
     java.io.File home(android.content.Context c) { return this == PHONE ? c.files : new java.io.File(c.files, "ipad"); }
-    String deviceTree() { return "tree.im4p"; }
+    String model(android.content.Context c) { return model; }
+    String deviceTree(android.content.Context c) { return "tree.im4p"; }
 }

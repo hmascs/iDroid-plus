@@ -32,7 +32,7 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
             val installed = d.installed(a)
             val version = if (installed) d.installedVersion(a) else d.downloadFirmware(a).version
             RowItem(
-                d.name,
+                d.name(a),
                 listOfNotNull(d.system, version).joinToString(" ") + " · " + if (installed) text(R.string.welcome_installed)
                     else a.getString(R.string.welcome_download, Setup.bytes(d.downloadFirmware(a).downloadTotal())),
                 icon = d.tile(), selected = d == now, keywords = "switch 切换",
@@ -48,6 +48,8 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
                 DeviceCards(devices)
             },
         ) else devices))
+        if (now == Device.PHONE) add(phoneModels(a, a.layout, PhoneProfiles.current(a),
+            !DownloadService.running() && !systemBusy, a::switchPhone))
         if (now == Device.WATCH) add(Section(
             listOf(SwitchItem(
                 text(R.string.settings_watch_charger), BatteryLink.watchOnCharger(a), "nightstand 充电 床头",

@@ -143,18 +143,41 @@ enum Device {
         this.panelWidth = panelWidth;
     }
 
+    /** The selected iPhone model owns its own directories and download/update target. */
+    String model(Context c) { return iphone() ? PhoneProfiles.current(c).model : model; }
+
+    String name(Context c) { return iphone() ? PhoneProfiles.current(c).name : name; }
+
+    String setupKey(Context c, String key) {
+        return iphone() ? PhoneProfiles.current(c).key(key) : key;
+    }
+
+    FirmwareRelease latestFirmware(Context c) {
+        return iphone() ? PhoneProfiles.current(c).latest() : firmware;
+    }
+
     /** A first-install choice is never a request to replace an installed system. */
     FirmwareRelease downloadFirmware(Context c) {
-        if (this != PHONE || installed(c)) return firmware;
-        String saved = c.getSharedPreferences("setup", Context.MODE_PRIVATE).getString(PHONE_RELEASE, null);
-        return FirmwareRelease.forSetup(saved, saved == null && firmware.directory(home(c)).isDirectory());
+        if (!iphone()) return firmware;
+        PhoneProfile profile = PhoneProfiles.current(c);
+        FirmwareRelease latest = profile.latest();
+        if (installed(c)) return latest;
+        String saved = c.getSharedPreferences("setup", Context.MODE_PRIVATE)
+                .getString(profile.key(PHONE_RELEASE), null);
+        FirmwareRelease selected = profile.release(saved);
+        if (selected != null) return selected;
+        // Preserve a resumed download from an APK before the picker existed.
+        return saved == null && latest.directory(home(c)).isDirectory()
+                ? latest : profile.release(FirmwareRelease.IOS_272.build);
     }
 
     boolean chooseFirmware(Context c, FirmwareRelease release) {
-        if (this != PHONE || current(c) != this || installed(c) || DownloadService.running()
-                || DownloadService.cleaning() || release == null || FirmwareRelease.phoneBuild(release.build) != release)
-            return false;
-        c.getSharedPreferences("setup", Context.MODE_PRIVATE).edit().putString(PHONE_RELEASE, release.build).apply();
+        if (!iphone() || current(c) != this || installed(c) || DownloadService.running()
+                || DownloadService.cleaning() || release == null) return false;
+        PhoneProfile profile = PhoneProfiles.current(c);
+        if (profile.release(release.build) != release) return false;
+        c.getSharedPreferences("setup", Context.MODE_PRIVATE).edit()
+                .putString(profile.key(PHONE_RELEASE), release.build).apply();
         FirmwareDownload.resetStatus();
         FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
         FirmwareInstall.status.error = null;
@@ -162,7 +185,7 @@ enum Device {
     }
 
     FirmwareRelease installedFirmware(Context c) {
-        return this == PHONE ? FirmwareRelease.phoneBuild(installedBuild(c)) : firmware;
+        return iphone() ? PhoneProfiles.current(c).release(installedBuild(c)) : firmware;
     }
 
     /**
@@ -199,17 +222,20 @@ enum Device {
     }
 
     /** The device tree's file name (the download keeps the base name). */
-    String deviceTree() {
-        if (ota()) return "DeviceTree.j255ap.im4p";
-        return firmware.members[0].substring(firmware.members[0].lastIndexOf('/') + 1);
+    String deviceTree(Context c) {
+        return ota() ? "DeviceTree.j255ap.im4p" : latestFirmware(c).deviceTree();
     }
 
     /** Where this device's root, firmware and logs are. */
     File home(Context c) {
-        if (subdirectory == null) return c.getFilesDir();
-        File d = new File(c.getFilesDir(), subdirectory);
+        File d = homePath(c);
         d.mkdirs();
         return d;
+    }
+
+    private File homePath(Context c) {
+        if (iphone()) return PhoneProfiles.home(c, PhoneProfiles.current(c));
+        return new File(c.getFilesDir(), subdirectory);
     }
 
     /**
@@ -222,8 +248,7 @@ enum Device {
 
     /** Whether this device's firmware is installed (Kernel.hasFirmware, for any device; makes no directory). */
     boolean installed(Context c) {
-        File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
-        return new File(home, "root/sbin/launchd").exists();
+        return new File(homePath(c), "root/sbin/launchd").exists();
     }
 
     static boolean isVivoSnapdragon8Elite() {
@@ -237,15 +262,18 @@ enum Device {
      * which an imported or older root can have apart from {@link #build}; null when unknown.
      */
     String installedBuild(Context c) {
-        return installedProperty(c, "ProductBuildVersion", "os_build");
+        return installedProperty(homePath(c), "ProductBuildVersion", "os_build");
     }
 
     String installedVersion(Context c) {
-        return installedProperty(c, "ProductVersion", "os_version");
+        return installedVersion(homePath(c));
     }
 
-    private String installedProperty(Context c, String key, String field) {
-        File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
+    static String installedVersion(File home) {
+        return installedProperty(home, "ProductVersion", "os_version");
+    }
+
+    private static String installedProperty(File home, String key, String field) {
         File plist = new File(home, "root/System/Library/CoreServices/SystemVersion.plist");
         try {
             if (plist.length() <= 64 * 1024) {
@@ -330,7 +358,9 @@ enum Device {
             hole.set(rects.get(0));
         }
         // Without a --phone-display option iOS has the iPhone 14's screen.
-        int width = display == null ? 1170 : display.width, height = display == null ? 2532 : display.height;
+        PhoneProfile profile = PhoneProfiles.current(c);
+        int width = display == null ? profile.width : display.width;
+        int height = display == null ? profile.height : display.height;
         // Pixel-perfect, a smaller picture has a margin all around it.
         if (width < Math.min(real.x, real.y) && c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE)
                 .getBoolean(PhoneDisplay.PIXEL_PERFECT, false)) return null;

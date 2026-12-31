@@ -29,6 +29,8 @@ import kotlinx.coroutines.withContext
 
 class MaintenanceActivity : ScreenActivity() {
     private val device by lazy { Device.current(this) }
+    private val model by lazy { device.model(this) }
+    private val target by lazy { device.latestFirmware(this) }
     private val launch get() = intent.getBooleanExtra("launch", false)
     private val home get() = device.home(this)
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) {
@@ -42,6 +44,10 @@ class MaintenanceActivity : ScreenActivity() {
     }
 
     private fun begin(action: Task, uri: Uri? = null, metered: Boolean = false) {
+        if (device != Device.current(this) || model != device.model(this)) {
+            finish()
+            return
+        }
         SystemMaintenance.start(this, device, action, uri, metered)
         changed()
     }
@@ -67,11 +73,11 @@ class MaintenanceActivity : ScreenActivity() {
     }
 
     private fun update(version: String) {
-        val remaining = (device.firmware.downloadTotal() - FirmwareDownload.have(this)).coerceAtLeast(0)
-        val message = getString(R.string.maintenance_offer, version, device.version,
+        val remaining = (target.downloadTotal() - FirmwareDownload.have(this)).coerceAtLeast(0)
+        val message = getString(R.string.maintenance_offer, version, target.version,
             Setup.bytes(remaining), Setup.bytes(home.usableSpace))
         val metered = remaining > 0 && FirmwareDownload.metered(this)
-        val dialog = Dialogs.sheet(this).setTitle(getString(R.string.maintenance_update, device.version))
+        val dialog = Dialogs.sheet(this).setTitle(getString(R.string.maintenance_update, target.version))
             .setMessage(if (metered) message + "\n\n" + getString(R.string.firmware_metered, Setup.bytes(remaining)) else message)
             .setNegativeButton(R.string.update_later) { _, _ -> if (launch) openGuest() }
             .setPositiveButton(R.string.maintenance_apply) { _, _ -> begin(Task.UPDATE) }
@@ -87,7 +93,7 @@ class MaintenanceActivity : ScreenActivity() {
         if (job.downloading) {
             val s = FirmwareDownload.status
             if (s.phase == FirmwareDownload.Phase.WAITING && s.metered) return Setup.waitingForWifi(this)
-            return getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(device.firmware.downloadTotal()))
+            return getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(target.downloadTotal()))
         }
         return job.detail + if (job.bytes > 0) " · " + Setup.bytes(job.bytes) else ""
     }
@@ -101,7 +107,8 @@ class MaintenanceActivity : ScreenActivity() {
         var busy by remember { mutableStateOf(SystemMaintenance.active != null) }
         var failed by remember { mutableStateOf(false) }
         LaunchedEffect(revision) {
-            if (device != Device.current(this@MaintenanceActivity) || !device.installed(this@MaintenanceActivity)) {
+            if (device != Device.current(this@MaintenanceActivity) || model != device.model(this@MaintenanceActivity) ||
+                !device.installed(this@MaintenanceActivity)) {
                 finish()
                 return@LaunchedEffect
             }
@@ -118,7 +125,7 @@ class MaintenanceActivity : ScreenActivity() {
                 runCatching { SystemMaintenance.version(this@MaintenanceActivity, device) }.getOrDefault("")
             }
             failed = release.isBlank()
-            outcome = SystemMaintenance.result?.takeIf { it.device == device }
+            outcome = SystemMaintenance.result?.takeIf { it.device == device && it.model == model }
             val v = release.substringBefore(' ')
             if (!offered) {
                 offered = true
@@ -152,7 +159,7 @@ class MaintenanceActivity : ScreenActivity() {
                     Status.PAUSED, null -> null
                 }) },
                 if (canUpdate) RowItem(
-                    getString(if (resumeUpdate) R.string.ui_retry else R.string.maintenance_update, device.version),
+                    getString(if (resumeUpdate) R.string.ui_retry else R.string.maintenance_update, target.version),
                     action = true,
                 ) { update(v) } else null,
                 if (failed) RowItem(getString(R.string.ui_retry), action = true) { changed() } else null,
@@ -161,7 +168,7 @@ class MaintenanceActivity : ScreenActivity() {
             if (!failed) SectionCard(Section(listOfNotNull(
                 RowItem(getString(R.string.maintenance_export), action = true) {
                     confirm(R.string.maintenance_export, R.string.maintenance_sensitive) {
-                        export.launch("iDroid-" + device.model + "-" + release.substringAfter(' ') + ".iddata")
+                        export.launch("iDroid-" + model + "-" + release.substringAfter(' ') + ".iddata")
                     }
                 },
                 RowItem(getString(R.string.maintenance_verify), action = true) { check.launch(arrayOf("*/*")) },
