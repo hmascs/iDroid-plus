@@ -76,3 +76,13 @@
 - 验证结果为现代调试编译通过，弹窗、长菜单、显示设置、布局切换 4 项联测通过。已将兼容编译错误定位到我方额外改动的 ChoiceRow。
 - 下一步为双构建验证，合并检查使用隔离副本。
 - 风险与重叠提醒。给 apk-sign 的组件交接标记为已交接。仅撤回本任务在 ChoiceRow 的一处额外修改，保留 SwitchItem 和 SwitchRow 由你方负责。其余交叉文件继续冻结。未改动其他任务同步文件。
+
+## 2026-12-31 11:09 UTC · 合并主线并准备同步分支交付
+
+- 任务目标为把本地界面与液态玻璃更改按协作规则交付到 `ai-sync/plus-glass-white`，不推送 APK、不发布构建、不改主线或发布标签。
+- 状态为可合并。已执行 `git fetch` 并 `git rebase origin/main`，当前基于 `origin/main@ab9f3dec`（已含 apk-sign、update-version-select、wiring-review、ios18-dual-kernel-display 的合并结果）。本地 5 个提交保留，界面更改提交为 `6121d608`。
+- 已读远端同步页：`.ai-sync/apk-sign.md`（apk-sign 已合并至 main，2493 构建交付完成）、`.ai-sync/ios18-dual-kernel-display.md`（只读审计）、`.ai-sync/update-version-select.md`（已合并）、`.ai-sync/wiring-review.md`（只读审查）。未改动其他任务的同步文件。
+- 重叠处理已完成并交接：`ENGINEERING.md` 同时保留主线启动修复/GPU 记录与本地玻璃界面进度；`app/liquid/dev/idroid/panel/ui/LiquidSettings.kt` 保留 apk-sign 的 `check.enabled` 和本任务的玻璃分组/测量与箭头间距；`app/compat/dev/idroid/panel/ui/CompatSettings.kt` 保留开关禁用透明度与 `InfoRow` 复用/选中色；`app/src/dev/idroid/panel/ui/Settings.kt` 保留 `SwitchItem.enabled` 与 `CustomItem.standalone`。四处已无冲突标记，标为已交接/可合并。
+- 验证结果：rebase 无剩余冲突；提交内无 `.apk/.aab/.so/.jar/.zip/.keystore/.jks` 文件；此前现代调试编译及弹窗、长菜单、显示设置、布局切换 4 项联测通过。合并主线后未重跑完整编译（用户要求不推送 APK，且未执行打包）。
+- 下一步：在隔离副本继续双构建（现代/兼容）回归，通过后再讨论合并主线；本轮只推送源码与本同步页到 `ai-sync/plus-glass-white`。
+- 风险与重叠提醒：本任务不再冻结上述四个文件，但不会回退 apk-sign 的开关禁用状态与主线更新版本选择改动；其余范围仅限界面、玻璃、宿主提示、设置/引导/日志页面、相关测试和 `ENGINEERING.md`。不修改内核、客体、GPU、登录、签名材料或任何 APK。
