@@ -126,7 +126,6 @@ final class GuestFiles {
         if (device == Device.PHONE) dynamicIsland(c, root);
         if (enableCamera) {
             camera(c, root);
-            cameraCache(c, root);
         }
     }
 
@@ -412,17 +411,16 @@ final class GuestFiles {
         // advertises the lenses Android detected and the user left enabled.
         File inventory = new File(c.getFilesDir(), "camera-capabilities.json");
         org.json.JSONObject selected = new org.json.JSONObject();
+        android.content.SharedPreferences.Editor prefs =
+                c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit();
         try {
             org.json.JSONObject lenses = CameraLink.capabilities(c);
             Set<String> detected = CameraLink.detectedLenses(lenses);
             Set<String> active = CameraLink.enabledLenses(c, detected);
-            android.content.SharedPreferences.Editor prefs =
-                    c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit();
             if (!detected.isEmpty()) {
                 prefs.putStringSet(CameraLink.DETECTED_LENSES, new HashSet<>(detected));
                 prefs.putStringSet(CameraLink.ACTIVE_LENSES, new HashSet<>(active));
                 prefs.putBoolean(CameraLink.HAS_WIDE, active.contains(CameraLink.ULTRA_WIDE));
-                prefs.apply();
             }
             // iOS always needs a "Back Camera" device. If the user turned that lens off,
             // the enabled rear lens with the widest role takes over that device, so a
@@ -449,6 +447,7 @@ final class GuestFiles {
         } catch (android.hardware.camera2.CameraAccessException | org.json.JSONException
                 | SecurityException e) {
             Log.w(TAG, "Cannot refresh camera inventory", e);
+            return;
         }
         try {
             ProcessBuilder camera = cameraCommand(
@@ -458,8 +457,12 @@ final class GuestFiles {
             if (camera == null) return;
             Process p = camera.redirectErrorStream(true)
                     .redirectOutput(new File(c.getFilesDir(), "fwprep-camera.log")).start();
-            if (awaitHelper(p, 30, "Camera preparation timed out") && p.exitValue() != 0)
+            if (!awaitHelper(p, 30, "Camera preparation timed out") || p.exitValue() != 0) {
                 Log.w(TAG, "Camera preparation failed (files/fwprep-camera.log)");
+                return;
+            }
+            prefs.apply();
+            cameraCache(c, root);
         } catch (IOException | SecurityException e) {
             Log.w(TAG, "Cannot prepare camera", e);
         }
