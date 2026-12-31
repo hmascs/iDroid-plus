@@ -40,13 +40,32 @@ docs/gpu 已知界面错误（Adreno 花斑/黑点/绿 YCbCr、Photos 缩略图�
 ## 验证结果
 
 - 修改区域为纯逻辑新增（wait_for + erase + AImage_deleteAsync(oldest, -1)，均为文件内已有用法的组合）；`held_` 无序化语义（release 路径的 swap-back）不受影响。
-- 本机无法编译 gpu-host（需 Android NDK 的 AImageReader/AHardwareBuffer 头与 aarch64 工具链）；**编译与真机回归（scripts/build-gpu.sh + scripts/test-gpu.sh --script gpu/tests/regress.sh）待 CI 或设备环境**。
+- 编译验证已完成：NDK 29 aarch64 交叉编译 gpu-host.cpp（含本修复）`-Werror` 通过（见"编译验证"一节）。链接与真机回归（scripts/build-gpu.sh + scripts/test-gpu.sh --script gpu/tests/regress.sh）仍待设备环境。
 - 主机显示测试基线（上表）与本修改正交，已先行跑绿。
 
 ## 下一步
 
-1. CI 构建确认后合并；真机上可复现"ANR 后画面冻结"场景验证修复。
-2. 若要继续 GPU 优化（性能向），候选是 display 链路的 sendmsg 合帧（协议变更，需 app 侧配合，本任务未做）。
+1. ~~CI 构建确认后合并~~ → 编译验证已完成（见下）；真机上可复现"ANR 后画面冻结"场景验证修复。
+2. ~~sendmsg 合帧（性能向候选）~~ → 经协议核对**判定不做**（见下）。
+
+## 编译验证（2026-12-31 补）
+
+本机安装 Android NDK 29.0.14206865 后完成交叉编译验证：
+
+- `scripts/gpu-sources.sh reims-vgpu` 建立 reims-vgpu@54088c08 打补丁的工作副本（wire 头与本仓库补丁系列一致，含 `rvg_android_*`）。
+- `aarch64-linux-android33-clang++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-unused-parameter`（含 reims-vgpu-graphics/include、reims-vgpu-c/include、guest/kext/src、kernel/）编译 `gpu/host/gpu-host.cpp` → **BUILD OK**，无警告，产出 aarch64 可重定位目标（gpu-host.o）。修复代码在 `-Werror` 下编译通过。
+- 链接与运行（需 libreims_vgpu.so 与真机）仍未做：真机回归 `scripts/test-gpu.sh --script gpu/tests/regress.sh` 仍待设备环境。
+
+## sendmsg 合帧：协议核对结论（不做）
+
+核实接收端 `app/jni/display.c`（帧读循环，约 L1261-1310）后判定合并发送不安全：
+
+1. 接收端是**逐包 recvmsg**：iov 固定为单个包（union DisplayPacket/DisplayColorPacket 大小），靠 `n` 与 magic 区分包。
+2. 流式套接字一次写入多包时，recvmsg 按 iov 填满会**吞掉包边界**（如 FrameTime 20B + IDFC 前 20B 读成一个 40B 的 FrameTime），协议错位。
+3. SCM_RIGHTS 的 fence fd 附着于整条消息、随**第一个** recvmsg 到达：FrameTime 分支会 `close(fence)` 直接丢弃，随后的 kDisplayFrame 因 `descriptors != expected` 断链。
+4. 收益仅每帧省 1 次 syscall（约 1-3 µs，60fps 下 <0.02% CPU）；代价是 app 端解析器需重构为按包边界组装缓冲的跨端协议改动。
+
+结论：不做。若未来真机测量显示 send 开销显著，重构方向是 app 端改环形缓冲逐包解析 + 主机端多 iov 一次发送，两端需同步发版。
 
 ## 风险 / 重叠提醒
 
