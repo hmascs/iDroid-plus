@@ -184,11 +184,15 @@ jobs:
             /opt/idroid/docker/web-panel.py --panel-port 27042 --listen-host 0.0.0.0 \
             --listen-port 18081
           trap 'docker rm -f pyfallback >/dev/null 2>&1 || true' EXIT
-          timeout 30 sh -c 'until curl -fsS http://127.0.0.1:18081/api/status; do sleep 0.3; done'
+          status=$(timeout 30 sh -c 'until curl -fsS http://127.0.0.1:18081/api/status; do sleep 0.3; done')
+          echo "python panel said: $status"
+          echo "$status" | grep -q '"power"'
           docker rm -f pyfallback >/dev/null
 
           run_panel -e IDROID_WEB_PORT=18082 --entrypoint sh idroid:ci -c \
             'mv /usr/local/bin/web-panel /tmp/hidden-panel && exec /opt/idroid/docker/entrypoint.sh' \
             | tee /tmp/autofallback.log
           grep -q 'running the Python fallback' /tmp/autofallback.log
-          grep -q 'listening on http://0.0.0.0:18082' /tmp/autofallback.log
+          # No "listening on" check here: the entrypoint ends by exec'ing ikernel,
+          # which exits in about 20 ms without a real rootfs, well before the panel
+          # can print its port. The panel binding is proven by the python3 run above.
