@@ -12,7 +12,6 @@
     <string name="nav_pin">Připnout obrazovku</string>
     <string name="nav_unpin">Odepnout obrazovku</string>
     <string name="nav_pin_unavailable">Nejprve povolte Připínání aplikací v nastavení zabezpečení Androidu</string>
-    <string name="nav_assist">AssistiveTouch</string>
     <string name="companion_auto_float">Otevírat Apple Watch s iPhone</string>
     <string name="companion_auto_float_detail">Při startu iPhone zobrazit hodinky jako plovoucí okno. Provoz obou systémů spotřebovává víc paměti a baterie.</string>
     <string name="companion_open">Otevřít Apple Watch</string>
@@ -35,4 +34,6 @@
     <string name="companion_pip_failed">Obraz v obraze není dostupný. Zkontrolujte oprávnění Androidu pro iDroid.</string>
     <string name="companion_alarms">Synchronizovat nové budíky Apple Watch</string>
     <string name="companion_alarms_detail">Nové jednorázové budíky zůstávají v souladu, dokud jsou oba připojené. Po restartu nejprve otevřete seznam budíků na obou z nich. Zastavení budíku v první minutě může zastavit oba.</string>
+    <string name="nav_home_cores">Zrychlení dotyků na ploše (experimentální)</string>
+    <string name="nav_home_cores_detail">Od příštího spuštění iOS se při dotyku obrazovky krátce upřednostní rychlejší jádra CPU pro plochu. Platí i pro dotyky v aplikacích a může spotřebovat víc energie.</string>
 </resources>

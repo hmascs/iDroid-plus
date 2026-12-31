@@ -12,7 +12,6 @@
     <string name="nav_pin">Fissa schermo</string>
     <string name="nav_unpin">Rimuovi blocco app</string>
     <string name="nav_pin_unavailable">Attiva prima il blocco app nelle impostazioni di sicurezza di Android</string>
-    <string name="nav_assist">AssistiveTouch</string>
     <string name="companion_auto_float">Apri Apple Watch con iPhone</string>
     <string name="companion_auto_float_detail">Fluttua l’orologio quando iPhone si avvia. Eseguire entrambi i sistemi usa più memoria e batteria.</string>
     <string name="companion_open">Apri Apple Watch</string>
@@ -35,4 +34,6 @@
     <string name="companion_pip_failed">La picture-in-picture non è disponibile. Controlla l’autorizzazione di Android per iDroid.</string>
     <string name="companion_alarms">Sincronizza i nuovi allarmi di Apple Watch</string>
     <string name="companion_alarms_detail">I nuovi allarmi singoli restano allineati finché entrambi sono connessi. Dopo un riavvio, apri prima la lista degli allarmi su ciascuno dei due. Fermare un allarme nel suo primo minuto può fermarli entrambi.</string>
+    <string name="nav_home_cores">Potenziamento del tocco nella schermata Home (sperimentale)</string>
+    <string name="nav_home_cores_detail">Dal prossimo avvio di iOS, al tocco dello schermo i core della CPU più veloci vengono favoriti per un momento per la schermata Home. Vale anche per i tocchi nelle app e può consumare più energia.</string>
 </resources>

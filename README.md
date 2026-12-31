@@ -91,3 +91,4 @@ iDroid+ 在 Android 手机上以普通应用的方式原生运行未修改的 iO
 - 本项目基于上游 iDroid 的 GPL-3.0 开源许可进行修改与分发，请遵守相应开源许可与上游项目规范。
 - 本项目与 Apple 公司无任何关联；iOS 及相关商标归 Apple 所有。
 - 本项目为社区优化与轻量修改版本，作者会尽量修复问题，但不保证与上游保持同步更新频率。
+- 内核文件名匹配使用的 Unicode 字符数据库受 [Unicode License V3](kernel/gen/UNICODE-LICENSE.txt) 许可。

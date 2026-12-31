@@ -37,6 +37,7 @@ final class BootedSettings {
                 now.put("lenses", new java.util.TreeSet<>(panel.getStringSet(
                         CameraLink.LENSES, java.util.Collections.emptySet())).toString());
             now.put("alarms", "" + panel.getBoolean(NativeAlarms.ENABLED, false));
+            now.put("home_cores", "" + panel.getBoolean(Kernel.HOME_CORES, false));
         } else if (device == Device.MAC) {
             now.put("orientation", Device.MacOrientation.current(c).name());
             now.put("resolution", Device.MacResolutionCap.current(c).name());

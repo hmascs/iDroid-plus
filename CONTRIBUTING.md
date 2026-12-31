@@ -41,6 +41,7 @@ projects' work, under those projects' licenses:
 | `tests/host/fairplay_synth.py` | MPL-2.0, adapted from the nx789j-hakios-ios26 FairPlay tests |
 | `tools/fwprep/lzraven/` | a Go port of [liblzraven-rs](https://github.com/GravityLinux/liblzraven-rs)'s decoder, under its license: `GPL-2.0-or-later` |
 | `app/res/font/inter.ttf` | a subset of [Inter](https://github.com/rsms/inter) (`tools/gen_inter.sh`): SIL Open Font License 1.1 ([its text](app/libs/LICENSES.txt)) |
+| `kernel/gen/unicode_names.inc` | data of the Unicode Character Database: `Unicode-3.0`, Unicode, Inc.'s ([its text](kernel/gen/UNICODE-LICENSE.txt)) |
 
 ## Sign-off (Developer Certificate of Origin)
 

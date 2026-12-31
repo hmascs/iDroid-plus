@@ -11,7 +11,6 @@
     <string name="nav_confirm_restart">Перезапустить текущую гостевую систему iOS?</string>
     <string name="nav_switcher">Переключатель приложений</string>
 
-    <string name="nav_assist">AssistiveTouch</string>
     <string name="nav_pin">Закрепить экран</string>
     <string name="nav_unpin">Открепить экран</string>
     <string name="nav_pin_unavailable">Сначала включите закрепление приложений в настройках безопасности Android</string>
@@ -37,4 +36,6 @@
     <string name="companion_pip_failed">Картинка в картинке недоступна. Проверьте разрешение Android для iDroid.</string>
     <string name="companion_alarms">Синхронизировать новые будильники Apple Watch</string>
     <string name="companion_alarms_detail">Новые разовые будильники синхронизируются, пока подключены оба устройства. После перезапуска сначала откройте список будильников на каждом из них. Остановка будильника в первую минуту может остановить оба.</string>
+    <string name="nav_home_cores">Ускорение касаний на Домашнем экране (экспериментально)</string>
+    <string name="nav_home_cores_detail">Со следующего запуска iOS при касании экрана для Домашнего экрана ненадолго предпочитаются более быстрые ядра CPU. Это касается и касаний в приложениях, и может расходовать больше энергии.</string>
 </resources>

@@ -12,7 +12,6 @@
     <string name="nav_pin">Fixar tela</string>
     <string name="nav_unpin">Desafixar tela</string>
     <string name="nav_pin_unavailable">Ative primeiro a fixação de apps nas configurações de segurança do Android</string>
-    <string name="nav_assist">AssistiveTouch</string>
     <string name="companion_auto_float">Abrir o Apple Watch com o iPhone</string>
     <string name="companion_auto_float_detail">Deixe o relógio flutuando quando o iPhone iniciar. Rodar os dois sistemas usa mais memória e bateria.</string>
     <string name="companion_open">Abrir o Apple Watch</string>
@@ -35,4 +34,6 @@
     <string name="companion_pip_failed">A imagem em imagem não está disponível. Verifique a permissão do Android para o iDroid.</string>
     <string name="companion_alarms">Sincronizar novos alarmes do Apple Watch</string>
     <string name="companion_alarms_detail">Novos alarmes únicos ficam em sincronia enquanto os dois estiverem conectados. Depois de reiniciar, abra primeiro a lista de alarmes em cada um deles. Parar um alarme no primeiro minuto pode parar os dois.</string>
+    <string name="nav_home_cores">Aceleração do toque na Tela de Início (experimental)</string>
+    <string name="nav_home_cores_detail">A partir da próxima inicialização do iOS, ao tocar na tela os núcleos da CPU mais rápidos são favorecidos por um instante para a Tela de Início. Isso vale também para toques dentro de apps e pode gastar mais energia.</string>
 </resources>

@@ -454,9 +454,8 @@ public final class IosFiles extends DocumentsProvider {
 
     /** Readable and writable by everyone, as iOS's own files there: the umask makes it this user's alone. */
     static void shared(File f) {
-        if (!f.setReadable(true, false) || !f.setWritable(true, false))
-            Log.w(TAG, "cannot share " + f);
-        if (f.isDirectory()) f.setExecutable(true, false);
+        String failed = IosFileTree.share(f);
+        if (failed != null) Log.w(TAG, "cannot share " + f + ": not " + failed);
     }
 
     private void changed(String parentId) {

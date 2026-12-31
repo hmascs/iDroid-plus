@@ -2129,7 +2129,7 @@ final class CameraLink implements Closeable {
         }
     }
 
-    private void startRepeating(Client client, boolean reused) throws IOException, CameraAccessException {
+    private void startRepeating(Client client, boolean reused) throws CameraAccessException {
         previewCallback = new PreviewCallback();
         client.earliestPreview = reused ? Long.MAX_VALUE : 0;
         // Consume any zoom update that arrived while the capture session was configuring.
@@ -2163,7 +2163,20 @@ final class CameraLink implements Closeable {
         for (ImageReader src : new ImageReader[]{reader, still})
             dimensions.putInt(swap ? src.getHeight() : src.getWidth()).putInt(swap ? src.getWidth() : src.getHeight());
         if (client.sentPreview == null) {
-            client.socket.getOutputStream().write(dimensions.array());
+            // Keep a single stream writer across both fresh and reused sessions.
+            // Queue the header before the first frame and drop it if the peer changed.
+            final byte[] handshake = dimensions.array();
+            if (!sender.post(() -> {
+                if (current != client || closed) return;
+                try {
+                    client.socket.getOutputStream().write(handshake);
+                } catch (IOException e) {
+                    disconnect(client.socket);
+                }
+            })) {
+                disconnect(client.socket);
+                return;
+            }
             client.sentCameraId = camera.getId();
             client.sentRotationSwap = swap;
             client.sentPreview = new Size(reader.getWidth(), reader.getHeight());
@@ -2225,7 +2238,6 @@ final class CameraLink implements Closeable {
                     if (client.selected != null) rejectLens(client, "preview start");
                     else lose();
                 }
-                catch (IOException e) { disconnect(client.socket); }
             }
             @Override public void onConfigureFailed(CameraCaptureSession failed) {
                 if (opened != generation || current != client || closed || paused) return;
