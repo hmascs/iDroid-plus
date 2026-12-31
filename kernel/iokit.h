@@ -44,6 +44,10 @@ extern bool g_adaptive_phase;
 extern bool g_dynamic_island;
 // Includes the firmware's native island even without --dynamic-island.
 bool has_dynamic_island();
+// --touch-id: publish /arm-io/mesa so MobileGestalt's touch-id answer (HasMesa) is yes and
+// BiometricKit/LocalAuthentication offer Touch ID. The fingerprint itself is the host's
+// (Android BiometricLink); see iokit.cpp load() and docs/touch-id.md.
+extern bool g_touch_id;
 
 // Answers an IOKit MIG request (ids 2800..2899) sent to the main port or to an IOKit
 // object. Returns false if the routine is not one handled here.

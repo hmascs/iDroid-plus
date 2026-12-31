@@ -70,13 +70,14 @@ fun SectionCard(section: Section, focus: String? = null) = Column(Modifier.fillM
 @Composable
 private fun SwitchRow(item: SwitchItem) = Row(
     Modifier.fillMaxWidth().heightIn(min = 52.dp)
-        .toggleable(item.on, role = Role.Switch, onValueChange = item.onChange)
+        .toggleable(item.on, enabled = item.enabled, role = Role.Switch, onValueChange = item.onChange)
+        .alpha(if (item.enabled) 1f else .5f)
         .padding(horizontal = 16.dp, vertical = 10.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Text(item.title, Modifier.weight(1f))
-    Toggle(item.on)
+    Toggle(item.on, item.enabled)
 }
 
 @Composable

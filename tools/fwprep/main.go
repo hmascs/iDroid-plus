@@ -16,8 +16,8 @@
 //	                                                         host permissions on /private/var (perms.go)
 //	fwprep job -root DIR [-packages] [-carplay] [-watch-companion] [-island-fill yes|no] [-lockscreen yes|no]   iDroid's own daemons into launchd's
 //	                                                         job cache (launchd.go)
-//	fwprep island -root DIR                                   native Dynamic Island in MobileGestalt's
-//	                                                         cache (island.go)
+//	fwprep island -root DIR [-island] [-screen-class N]       native Dynamic Island and main-screen-class
+//	                                                         in MobileGestalt's cache (island.go)
 //	fwprep locale -root DIR [-locale L ...]                  Android's language, region,
 //	                                                         clock format, appearance (locale.go)
 //	fwprep ls IMAGE.aea [PATH], extract, decrypt              looking into the images

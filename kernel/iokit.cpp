@@ -81,6 +81,7 @@ int g_glass_lead_us = -1;
 bool g_frame_pace = true;
 bool g_adaptive_phase = false;
 bool g_dynamic_island = false;
+bool g_touch_id = false;
 
 namespace {
 std::atomic<bool>* g_panel_on;
@@ -2067,6 +2068,41 @@ void load() {
     Value corner = u32(model->corner * scale);
     corner.s += u32(scale).s;
     set_prop(product->props, "display-corner-radius", std::move(corner));
+  }
+  // --touch-id: a device tree with /arm-io/mesa (carrying its name property) answers
+  // MobileGestalt's touch-id (HasMesa) yes, the single switch that makes BiometricKit and
+  // LocalAuthentication treat the phone as having Touch ID. Added here rather than by fwprep
+  // so a root prepared before it has it too. No pearl-sep (Face ID's) and no mesaType=2
+  // (which makes SpringBoard wait for a press on the sensor); the fingerprint prompt and
+  // enrolment are the host's (Android BiometricLink, docs/touch-id.md).
+  if (g_touch_id && identity::phone()) {
+    int armio = -1;
+    uint64_t top = 0;
+    bool have_mesa = false;
+    for (size_t i = 0; i < g_nodes.size(); ++i) {
+      if (g_nodes[i].id > top) top = g_nodes[i].id;
+      if ((g_nodes[i].planes & 2) && g_nodes[i].name == "arm-io") armio = static_cast<int>(i);
+      if (g_nodes[i].name == "mesa") have_mesa = true;
+    }
+    if (armio >= 0 && !have_mesa) {
+      auto bytes = [](const char* s) {
+        Value v;
+        v.t = Value::kData;
+        v.s = s;
+        return v;
+      };
+      Node n;
+      n.name = "mesa";
+      n.cls = "IOPlatformDevice";
+      n.chain = {"IOPlatformDevice", "IOService", "IORegistryEntry", "OSObject"};
+      n.id = ++top;
+      n.planes = 2;
+      n.props.t = Value::kDict;
+      n.props.dict = {{"name", bytes("mesa")}, {"compatible", bytes("mesa")}};
+      n.parent = armio;
+      g_nodes[armio].children.push_back(static_cast<int>(g_nodes.size()));
+      g_nodes.push_back(std::move(n));
+    }
   }
   sync_display_timing();
   configure_platform();

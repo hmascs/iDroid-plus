@@ -51,4 +51,24 @@ enum GuestMobileGestaltAnswers {
         }
         return .updated(data)
     }
+
+    /// main-screen-class, as the cache keys it.
+    static let mainScreenClassKey = "fdh+s6j3VijuyrK7xLjd7g"
+
+    /// `cache` with main-screen-class set to `screenClass` in `CacheExtra`; the rest of
+    /// the cache is kept as it is. The host pins a class of its choosing (tools/fwprep/
+    /// island.go) when its --phone-display gives the guest a panel that is no iPhone's,
+    /// which iOS 27.3's migration progress window would otherwise refuse.
+    static func answeringScreenClass(_ screenClass: Int, in cache: Data) -> Update {
+        guard var plist = try? PropertyListSerialization.propertyList(from: cache, format: nil) as? [String: Any],
+              var extra = plist["CacheExtra"] as? [String: Any]
+        else { return .unreadable }
+        if let current = extra[mainScreenClassKey] as? Int, current == screenClass { return .present }
+        extra[mainScreenClassKey] = screenClass
+        plist["CacheExtra"] = extra
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .binary, options: 0) else {
+            return .unreadable
+        }
+        return .updated(data)
+    }
 }

@@ -298,7 +298,8 @@ final class Kernel {
             boolean lockScreen = device == Device.PHONE && !safe
                     && panelPrefs.getBoolean(LockScreen.LOCK_PREF, false);
             if (device != Device.VISION)
-                GuestFiles.install(c, root, camera, packages, islandFill, lockScreen);
+                GuestFiles.install(c, root, camera, packages, islandFill, lockScreen,
+                        device == Device.PHONE && !"off".equals(islandMode));
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
             boot.guestFilesReady(android.os.SystemClock.elapsedRealtime());
@@ -389,6 +390,9 @@ final class Kernel {
                 cmd.add("--dynamic-island");
                 cmd.add(islandMode);
             }
+            // iOS sees Touch ID only with the device tree's /arm-io/mesa (kernel/iokit.cpp),
+            // and the fingerprint itself is Android's system prompt (BiometricLink).
+            if (BiometricLink.enabled(c)) cmd.add("--touch-id");
         }
         Gpu.RefreshMode refresh = Gpu.RefreshMode.current(c);
         if (cpuDisplay) {
@@ -1420,13 +1424,15 @@ final class Kernel {
         boolean camera = expected != Device.PHONE || prefs.getBoolean(CameraLink.ENABLED, true);
         boolean packages = expected.ios() || expected == Device.TV;
         boolean lockScreen = expected == Device.PHONE && prefs.getBoolean(LockScreen.LOCK_PREF, false);
-        boolean islandFill = expected == Device.PHONE && "always".equals(BootStats.resolveDynamicIslandMode(
+        String islandMode = expected == Device.PHONE ? BootStats.resolveDynamicIslandMode(
                 prefs.getString(DYNAMIC_ISLAND, "off"),
-                lines(new File(expected.home(c), "ikernel.args"))));
+                lines(new File(expected.home(c), "ikernel.args"))) : "off";
+        boolean islandFill = "always".equals(islandMode);
         if (expected == Device.VISION) {
             if (!GuestFiles.prepareVision(c, root)) throw new IOException("Cannot prepare visionOS");
         } else {
-            GuestFiles.install(c, root, camera, packages, islandFill, lockScreen);
+            GuestFiles.install(c, root, camera, packages, islandFill, lockScreen,
+                    expected == Device.PHONE && !"off".equals(islandMode));
         }
         if (expected.ios()) Locales.apply(c, root);
     }

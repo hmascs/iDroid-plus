@@ -23,6 +23,7 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
         if (device != Device.PHONE) return
         if (MicLink.optedIn(a) && !MicLink.enabled(a)) MicLink.toggle(a, false)
         if (CellularLink.optedIn(a) && !CellularLink.granted(a)) CellularLink.toggle(a, false)
+        if (BiometricLink.optedIn(a) && !BiometricLink.available(a)) BiometricLink.setOptIn(a, false)
     }
 
     override fun sections(): List<Section> = buildList {
@@ -67,6 +68,33 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
                 a.changed()
             },
         ), footer = text(R.string.mic_siri_detail)))
+        val biometric = BiometricLink.status(a)
+        // A missing permission is still askable: tapping the switch requests it. Only a
+        // missing fingerprint sensor, enrolment or platform support greys the switch out.
+        val canFingerprint = biometric == BiometricLink.OK || biometric == BiometricLink.NO_PERMISSION
+        add(Section(listOf(
+            SwitchItem(
+                text(R.string.settings_touch_id), biometric == BiometricLink.OK && BiometricLink.optedIn(a),
+                "fingerprint touch id biometric unlock 指纹 解锁 生物识别",
+                enabled = canFingerprint,
+            ) { on ->
+                if (!on) {
+                    BiometricLink.setOptIn(a, false)
+                    a.changed()
+                } else {
+                    // Android's system prompt decides; the switch turns on only after it succeeds.
+                    BiometricLink.authenticate(a) { ok ->
+                        if (ok) BiometricLink.setOptIn(a, true)
+                        a.changed()
+                    }
+                }
+            },
+        ), footer = when (biometric) {
+            BiometricLink.OK -> text(R.string.settings_touch_id_detail)
+            BiometricLink.NO_PERMISSION -> text(R.string.settings_touch_id_ask)
+            BiometricLink.NOT_ENROLLED -> text(R.string.settings_touch_id_not_enrolled)
+            else -> text(R.string.settings_touch_id_unavailable)
+        }))
         add(Section(
             listOf(switch(
                 R.string.settings_audio_effects, MainActivity.AUDIO_EFFECTS, keywords = "sound dolby equalizer 音效 均衡器",
@@ -166,6 +194,11 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
         CellularLink.REQUEST ->
             if (CellularLink.granted(a)) CellularLink.toggle(a, true)
             else denied(permission, R.string.cellular_status, R.string.cellular_status_denied)
+        BiometricLink.REQUEST ->
+            if (granted) BiometricLink.authenticate(a) { ok ->
+                if (ok) BiometricLink.setOptIn(a, true)
+                a.changed()
+            } else denied(permission, R.string.settings_touch_id, R.string.settings_touch_id_denied)
         else -> Unit
     }
 

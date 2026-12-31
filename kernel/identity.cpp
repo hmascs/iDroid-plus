@@ -97,7 +97,8 @@ bool configure_device_model(const char* model) {
 
 bool model_overridden() { return g_model_overridden; }
 
-bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, bool dynamic_island) {
+bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, bool dynamic_island,
+                             bool touch_id) {
   if (!root || !ios()) return false;
   std::string d(root);
   while (d.size() > 1 && d.back() == '/') d.pop_back();
@@ -128,13 +129,14 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
     return false;
   }
 
+  char flags[48];
+  snprintf(flags, sizeof flags, "%s%s", dynamic_island ? " island" : "", touch_id ? " touch-id" : "");
   char mode[96];
   if (!model_overridden()) {
-    snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(),
-             dynamic_island ? " island" : "");
+    snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(), flags);
   } else {
-    snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v2\n", width, height, display_scale(),
-             dynamic_island ? " island" : "", get().machine);
+    snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v2\n", width, height, display_scale(), flags,
+             get().machine);
   }
   if (!had_marker || strcmp(last, mode) != 0) {
     if (unlink(cache.c_str()) == 0 || errno == ENOENT) {
@@ -146,6 +148,28 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
     }
   }
   return false;
+}
+
+// Real iPhone panels and their density. A panel that is one of these keeps its published
+// ppi; anything else (a custom --phone-display width) scales the iPhone 14's 460 ppi with
+// the width as before. MobileGestalt matches a panel by size and ppi when it picks a
+// screen class, and iOS 27.3's migration progress window refuses one it has no artwork
+// for, so the exact density of the panels the app can produce matters.
+unsigned panel_ppi_for(unsigned width, unsigned height) {
+  struct PanelSize { unsigned width, height, ppi; };
+  static constexpr PanelSize kPanels[] = {
+      {1080, 2340, 476},  // iPhone 12/13 mini, 360 x 780 pt
+      {1125, 2436, 458},  // iPhone X/XS/11 Pro, 375 x 812 pt
+      {1170, 2532, 460},  // iPhone 12/13/14, 390 x 844 pt
+      {1170, 2556, 460},  // iPhone 14 Pro, 393 x 852 pt
+      {1206, 2622, 460},  // iPhone 16 Pro/17, 402 x 874 pt
+      {1284, 2778, 458},  // iPhone 12/13 Pro Max and 14 Plus, 428 x 926 pt
+      {1290, 2796, 460},  // iPhone 14 Pro Max/15 Plus, 430 x 932 pt
+      {1320, 2868, 460},  // iPhone 16 Pro Max, 440 x 956 pt
+  };
+  for (const auto& p : kPanels)
+    if (p.width == width && p.height == height) return p.ppi;
+  return (460 * width + 585) / 1170;
 }
 
 bool configure_display(const char* spec) {
@@ -163,7 +187,7 @@ bool configure_display(const char* spec) {
       if (strcmp(spec, mode)) continue;
       g_id.panel_width = w;
       g_id.panel_height = h;
-      g_id.panel_ppi = (460 * w + 585) / 1170;
+      g_id.panel_ppi = panel_ppi_for(w, h);
       g_scale = scale;
       return true;
     }

@@ -46,9 +46,10 @@ sealed interface Item {
 /** A row's icon: a sign, white on a tile of its own colour ([Hue]). */
 class Tile(val sign: Signs, val color: Color)
 
-/** On or off. */
+/** On or off. A switch that is not [enabled] is shown greyed out and cannot be changed. */
 class SwitchItem(
-    override val title: String, val on: Boolean, override val keywords: String = "", val onChange: (Boolean) -> Unit,
+    override val title: String, val on: Boolean, override val keywords: String = "",
+    val enabled: Boolean = true, val onChange: (Boolean) -> Unit,
 ) : Item
 
 /**

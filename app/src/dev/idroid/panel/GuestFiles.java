@@ -58,7 +58,7 @@ final class GuestFiles {
     }
 
     static void install(Context c, File root, boolean enableCamera, boolean enablePackages,
-            boolean islandFill, boolean lockScreen) {
+            boolean islandFill, boolean lockScreen, boolean island) {
         Device device = Device.current(c);
         if (device == Device.MAC) {
             copyCached(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
@@ -122,7 +122,7 @@ final class GuestFiles {
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
-        if (device == Device.PHONE) dynamicIsland(c, root);
+        if (device == Device.PHONE) dynamicIsland(c, root, island);
         if (enableCamera) {
             camera(c, root);
         }
@@ -692,14 +692,20 @@ final class GuestFiles {
     /**
      * Lets iOS draw its own Dynamic Island instead of the panel painting a cutout: `fwprep
      * island` sets MobileGestalt's Dynamic Island capability and iPhone 14 Pro layout keys in
-     * the guest's cache. A fresh Data volume has no cache yet; the guest makes it at first
-     * boot, and the next boot's pass patches it.
+     * the guest's cache when [island] is on. It also pins main-screen-class to a value the
+     * migration progress window knows (36 with the island, 18 without): a custom
+     * --phone-display panel other than an iPhone's and iOS 27.3's "Unsupported screen class"
+     * would make DataMigrator record the first migration as failed. A fresh Data volume has
+     * no cache yet; the guest makes it at first boot, and the idroid daemon reads the marker
+     * `fwprep island` leaves to pin the class in it.
      */
-    private static void dynamicIsland(Context c, File root) {
+    private static void dynamicIsland(Context c, File root, boolean island) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
         try {
-            Process p = new ProcessBuilder(fwprep.getPath(), "island", "-root", root.getPath())
+            Process p = new ProcessBuilder(fwprep.getPath(), "island", "-root", root.getPath(),
+                    "-island=" + (island ? "true" : "false"),
+                    "-screen-class=" + (island ? "36" : "18"))
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-island.log"))
                     .start();

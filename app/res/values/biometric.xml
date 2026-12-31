@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings_touch_id">Touch ID (fingerprint)</string>
+    <string name="settings_touch_id_prompt">Confirm your fingerprint to enable Touch ID for iOS</string>
+    <string name="settings_touch_id_detail">iOS uses this phone’s fingerprint through Android’s system prompt. Takes effect after iOS restarts.</string>
+    <string name="settings_touch_id_unavailable">No fingerprint is available on this phone, so Touch ID cannot be turned on.</string>
+    <string name="settings_touch_id_not_enrolled">Add a fingerprint in Android settings, then return here to turn on Touch ID.</string>
+    <string name="settings_touch_id_ask">Turning this on asks Android for fingerprint access and then for your fingerprint.</string>
+    <string name="settings_touch_id_denied">Allow fingerprint access for iDroid in Android settings, then turn on Touch ID.</string>
+</resources>

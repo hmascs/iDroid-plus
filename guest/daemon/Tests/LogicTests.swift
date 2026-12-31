@@ -540,6 +540,19 @@ enum LogicTests {
         expectEqual(GuestMobileGestaltAnswers.answeringYes(answers, in: Data("half a fi".utf8)), .unreadable)
         let noExtra = try! PropertyListSerialization.data(fromPropertyList: ["CacheVersion": "24A446"], format: .binary, options: 0)
         expectEqual(GuestMobileGestaltAnswers.answeringYes(answers, in: noExtra), .unreadable, "a cache needs CacheExtra")
+
+        guard case let .updated(withClass) = GuestMobileGestaltAnswers.answeringScreenClass(36, in: original) else {
+            expect(false, "a cache without main-screen-class is updated")
+            return
+        }
+        let classPlist = try! PropertyListSerialization.propertyList(from: withClass, format: nil) as! [String: Any]
+        let classExtra = classPlist["CacheExtra"] as! [String: Any]
+        expectEqual(classExtra[GuestMobileGestaltAnswers.mainScreenClassKey] as? Int, 36, "main-screen-class")
+        expectEqual(classExtra["ybGkijAwLTwevankfVzsDQ"] as? Data, Data(count: 16), "other answers are kept")
+        expectEqual(GuestMobileGestaltAnswers.answeringScreenClass(36, in: withClass), .present, "a second pass changes nothing")
+        if case .updated = GuestMobileGestaltAnswers.answeringScreenClass(18, in: withClass) {} else {
+            expect(false, "a different screen class is written")
+        }
     }
 
     static func locationServicesOffError() {

@@ -33,10 +33,19 @@ func islandFixture(t *testing.T, root string) string {
 	return path
 }
 
+func readMarker(t *testing.T, root string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, screenClassMarker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
 func TestEnableIsland(t *testing.T) {
 	root := t.TempDir()
 	path := islandFixture(t, root)
-	if err := enableIsland(root); err != nil {
+	if err := enableIsland(root, true, screenClassIsland); err != nil {
 		t.Fatal(err)
 	}
 	doc := readDict(t, path)
@@ -54,6 +63,12 @@ func TestEnableIsland(t *testing.T) {
 	if extra[islandCapabilityKey] != true || extra["OtherKey"] != "kept" {
 		t.Fatalf("extra %#v", extra)
 	}
+	if !plistIntEquals(extra[screenClassKey], screenClassIsland) {
+		t.Fatalf("main-screen-class %#v", extra[screenClassKey])
+	}
+	if got := readMarker(t, root); got != "36\n" {
+		t.Fatalf("screen class marker %q", got)
+	}
 	if data, _ := doc["CacheData"].([]byte); !bytes.Equal(data, []byte{1, 2, 3, 4}) || doc["CacheUUID"] != "uuid" {
 		t.Fatalf("other keys changed: %#v", doc)
 	}
@@ -63,7 +78,7 @@ func TestEnableIsland(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := enableIsland(root); err != nil {
+	if err := enableIsland(root, true, screenClassIsland); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(path)
@@ -75,13 +90,45 @@ func TestEnableIsland(t *testing.T) {
 	}
 }
 
+// Without the Dynamic Island only main-screen-class is pinned: the firmware's notch
+// artwork and capability stay as they were, and the marker tells the guest's daemon the
+// notch class for a cache made at first boot.
+func TestEnableIslandWithoutIsland(t *testing.T) {
+	root := t.TempDir()
+	path := islandFixture(t, root)
+	if err := enableIsland(root, false, screenClassNotch); err != nil {
+		t.Fatal(err)
+	}
+	doc := readDict(t, path)
+	extra, ok := doc["CacheExtra"].(map[string]any)
+	if !ok {
+		t.Fatalf("no CacheExtra: %#v", doc)
+	}
+	art, ok := extra[islandArtworkKey].(map[string]any)
+	if !ok || !plistIntEquals(art[islandSubtypeKey], 2532) {
+		t.Fatalf("notch artwork changed: %#v", extra[islandArtworkKey])
+	}
+	if extra[islandCapabilityKey] != false {
+		t.Fatalf("notch capability changed: %#v", extra[islandCapabilityKey])
+	}
+	if !plistIntEquals(extra[screenClassKey], screenClassNotch) {
+		t.Fatalf("main-screen-class %#v", extra[screenClassKey])
+	}
+	if got := readMarker(t, root); got != "18\n" {
+		t.Fatalf("screen class marker %q", got)
+	}
+}
+
 func TestEnableIslandWithoutCache(t *testing.T) {
 	root := t.TempDir()
-	if err := enableIsland(root); err != nil {
+	if err := enableIsland(root, true, screenClassIsland); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, islandCachePath)); !os.IsNotExist(err) {
 		t.Fatalf("cache created: %v", err)
+	}
+	if got := readMarker(t, root); got != "36\n" {
+		t.Fatalf("screen class marker %q", got)
 	}
 }
 
@@ -94,7 +141,7 @@ func TestEnableIslandRejectsBadCache(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not a plist"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := enableIsland(root); err == nil {
+	if err := enableIsland(root, true, screenClassIsland); err == nil {
 		t.Fatal("bad cache accepted")
 	}
 	if b, err := os.ReadFile(path); err != nil || string(b) != "not a plist" {

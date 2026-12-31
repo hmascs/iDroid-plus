@@ -2691,13 +2691,13 @@ SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_
     }
   }
 
-  // Require either tight host MemAvailable (< 22%, or < 25% on <= 6.5 GiB phones) or bloated
-  // guest process count (> 140 in foreground / > 110 in background; > 95 / > 75 on <= 6.5 GiB
-  // phones) before shedding idle daemons on system-wide swap alone, so another Android app's
-  // zram usage never triggers daemon shedding during a clean iOS boot.
+  // Shedding idle daemons needs both tight host MemAvailable and a crowded guest. A clean
+  // boot's daemons have all just launched and Android's other apps may already fill swap;
+  // the 2026-12-31 15.8 GB first boot logged 57 idle daemons shed at 20-21% available with
+  // ~100 processes, so available memory alone no longer triggers it on > 6.5 GiB phones.
   const bool fg_daemon_pressure =
       low_ram ? (swap_used_pct >= 30 && (pct < 25 || (pct < 32 && live_procs > 95)))
-              : (swap_used_pct >= 45 && (pct < 22 || (pct < 28 && live_procs > 140)));
+              : (swap_used_pct >= 45 && pct < 28 && live_procs > 140);
   const bool bg_daemon_pressure =
       low_ram ? (hidden_long && swap_used_pct >= 20 && pct < 35 &&
                  (live_procs == 0 || live_procs > 75))
@@ -3088,6 +3088,11 @@ bool reap_picked_idle_exit(int32_t pid, pid_t host, int64_t now, int64_t min_idl
   return false;
 }
 
+// The swap/background policy stays off while the guest is booting: first boot starts every
+// daemon at once, and Android's ZRAM may already be busy with other apps. Three minutes
+// covers a cold boot and the first migration; severe memory still sheds through shed_budget.
+bool swap_policy_active(int64_t uptime_ns) { return uptime_ns >= kSwapPolicyBootGraceNs; }
+
 void shed_under_pressure() {
   static std::atomic<int64_t> last_ns{0};
   const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -3122,7 +3127,7 @@ void shed_under_pressure() {
     booted_at = first_ns.load(std::memory_order_relaxed);
   }
   const int64_t uptime_ns = now >= booted_at ? (now - booted_at) : 0;
-  const bool past_boot_grace = uptime_ns >= 60000000000LL;
+  const bool past_boot_grace = swap_policy_active(uptime_ns);
   const bool is_mac = identity::mac();
 
   const long pct = pressure.level;

@@ -54,7 +54,7 @@ internal fun SettingRow(item: Item, separator: Boolean) {
     val check = item as? SwitchItem
     val note = item as? NoteItem
     val mark = row?.mark ?: note?.mark
-    val enabled = row?.enabled ?: choice?.enabled ?: true
+    val enabled = row?.enabled ?: choice?.enabled ?: check?.enabled ?: true
     val selected = row?.selected
     val tap = row?.onClick
     val value = row?.value ?: choice?.value
@@ -64,7 +64,7 @@ internal fun SettingRow(item: Item, separator: Boolean) {
         else -> palette.ink
     }
     val modifier = when {
-        check != null -> Modifier.toggleable(check.on, role = Role.Switch, onValueChange = check.onChange)
+        check != null -> Modifier.toggleable(check.on, enabled = check.enabled, role = Role.Switch, onValueChange = check.onChange)
         selected != null && tap != null -> Modifier.selectable(selected, enabled, Role.RadioButton, onClick = tap)
         else -> Modifier
     }
@@ -104,7 +104,7 @@ internal fun SettingRow(item: Item, separator: Boolean) {
         trailing = {
             when {
                 check != null -> GlasmioSwitch(check.on, check.onChange, Modifier.clearAndSetSemantics {},
-                    backdrop = LocalGlassBackdrop.current)
+                    check.enabled, LocalGlassBackdrop.current)
                 choice?.enabled == true -> Sign(Signs.UpDown, 17.dp, palette.secondary)
                 selected != null -> Box(Modifier.size(21.dp)) { if (selected) Sign(Signs.Check, 21.dp, palette.tint) }
                 mark != null && mark != Mark.NEXT -> MarkSign(mark)

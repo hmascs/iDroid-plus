@@ -1039,6 +1039,19 @@ int main() {
         printf("swap_pressure_policy(clean boot): FAILED\n");
         failures++;
       }
+      // 15.8 GB first boot (the 2026-12-31 log): 21% available and half of RAM in swap while
+      // only ~90 guests are up -> tight memory alone must not shed the booting daemons.
+      const auto boot16 = proc::swap_pressure_policy(15500000, 3278000, 16000000, 8000000, 0, false, 90);
+      if (boot16.shed_idle_daemons || boot16.elevated_pressure) {
+        printf("swap_pressure_policy(boot 16GB): FAILED\n");
+        failures++;
+      }
+      // The policy is off for the first three minutes of a boot, then applies.
+      if (proc::swap_policy_active(60000000000LL) || proc::swap_policy_active(179000000000LL) ||
+          !proc::swap_policy_active(180000000000LL)) {
+        printf("swap_policy_active(boot grace): FAILED\n");
+        failures++;
+      }
       // Backgrounded >=30s with moderate swap (30% used, 28% avail >= 18%, 12 GB RAM, 150 procs):
       // keep 6 suspended user apps (>=60s), 0 helpers, shed clean idle daemons, raise pressure.
       const auto bg = proc::swap_pressure_policy(11274928, 3156980, 12582908, 9200000, 35 * kSec, false, 150);

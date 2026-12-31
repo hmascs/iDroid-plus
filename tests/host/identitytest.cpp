@@ -220,6 +220,11 @@ int main() {
     fprintf(stderr, "FAIL 1080x2340@3 does not set the panel\n");
     ++failures;
   }
+  // 1080 x 2340 is the iPhone 12/13 mini panel: its published ppi, not the width-scaled one.
+  if (identity::get().panel_ppi != 476) {
+    fprintf(stderr, "FAIL 1080x2340@3 ppi %u, want 476\n", identity::get().panel_ppi);
+    ++failures;
+  }
 
   // What PhoneDisplay never makes.
   expect("1080x2340@4", false);   // no 4x

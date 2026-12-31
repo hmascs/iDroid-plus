@@ -428,6 +428,10 @@ struct SwapPressurePolicy {
 SwapPressurePolicy swap_pressure_policy(long total_kb, long avail_kb, long swap_total_kb,
                                         long swap_free_kb, int64_t hidden_for_ns, bool is_mac,
                                         int live_procs = 0);
+// True after the first three minutes of a boot, when swap_pressure_policy() starts to
+// apply. Before that only the plain memory-level budget sheds processes.
+inline constexpr int64_t kSwapPolicyBootGraceNs = 180LL * 1000000000LL;
+bool swap_policy_active(int64_t uptime_ns);
 // True when a process is a user-facing .app suspended in the background via pid_suspend long
 // enough to be safely jetsam'd (never foreground/active apps, never /System/Library/*, never
 // PosterBoard/InputUI/Spotlight/SpringBoard/Carousel, and never non-user UI helper .apps).

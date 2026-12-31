@@ -128,6 +128,58 @@ enum GuestMobileGestaltCache {
         return true
     }
 
+    /// The marker `fwprep island` writes (in the root's `private/var/root`) with the
+    /// main-screen-class to pin in a cache the host could not patch: a fresh Data volume
+    /// has none until the guest's first boot builds it.
+    private static let screenClassMarker = "/var/root/Library/Caches/com.idroid.screen-class"
+
+    /// Pins main-screen-class from the host's marker as soon as the cache exists. Like
+    /// the Always On display answers, libMobileGestalt creates the cache on its first
+    /// query, so this polls in the background: at once, then every second for a minute
+    /// and every five seconds for ten minutes. iOS 27.3's migration progress window reads
+    /// the class right after launch and marks the migration failed if the panel is no
+    /// iPhone's; this reaches the cache before that on all but the slowest first boots,
+    /// and the next boot's fwprep pass patches any cache that already exists.
+    static func presentScreenClassOnStartup() {
+        guard let raw = try? String(contentsOfFile: screenClassMarker, encoding: .utf8),
+              let value = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              value > 0, value < 1000
+        else { return }
+        DispatchQueue.global(qos: .utility).async {
+            for attempt in 0 ..< 360 {
+                if presentScreenClass(value) { return }
+                Thread.sleep(forTimeInterval: attempt < 60 ? 1 : 5)
+            }
+            NSLog("vphoned: MobileGestalt cache: none written in 10 minutes, main-screen-class %ld not set", value)
+        }
+    }
+
+    /// True when the cache answers the pinned screen class, now or already; false to try again.
+    private static func presentScreenClass(_ screenClass: Int) -> Bool {
+        guard let cache = FileManager.default.contents(atPath: cachePath) else { return false }
+        let data: Data
+        switch GuestMobileGestaltAnswers.answeringScreenClass(screenClass, in: cache) {
+        case .unreadable: return false
+        case .present: return true
+        case let .updated(updated): data = updated
+        }
+        var status = stat()
+        guard lstat(cachePath, &status) == 0 else { return false }
+        let temporary = cachePath + ".vphoned"
+        guard (try? data.write(to: URL(fileURLWithPath: temporary))) != nil,
+              chown(temporary, status.st_uid, status.st_gid) == 0,
+              chmod(temporary, status.st_mode & 0o7777) == 0,
+              rename(temporary, cachePath) == 0
+        else {
+            NSLog("vphoned: MobileGestalt cache: cannot set main-screen-class: %@", String(cString: strerror(errno)))
+            unlink(temporary)
+            return true
+        }
+        markRestartPending()
+        NSLog("vphoned: MobileGestalt cache: main-screen-class set to %ld", screenClass)
+        return true
+    }
+
     private static func markRestartPending() {
         if let session = currentBootSessionUUID,
            (try? Data(session.utf8).write(to: URL(fileURLWithPath: dropMarker), options: .atomic)) != nil

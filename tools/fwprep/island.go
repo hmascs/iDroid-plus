@@ -17,12 +17,31 @@ import (
 // make it lay out and run the island natively (iPhone 14 Pro's 2556 layout, and the
 // capability flag modern iOS checks as well); like the jailbreak/restore tools did, only
 // this cache is changed, not the product, board, CPU or serial.
+//
+// The same cache carries main-screen-class. iOS 27.3's ProgressUI (in DataMigrator's
+// migration progress window) looks the class up in a table of iPhone panels, and a panel
+// that matches none of them - iDroid's --phone-display can pick any width its
+// PhoneDisplay supports, such as 1080x2340 (360 pt at 3x) - is "Unsupported screen
+// class", which makes DataMigrator record the migration as failed and SpringBoard never
+// reaches the Home Screen. MobileGestalt serves an answer from CacheExtra before working
+// it out, so the class is pinned here to a value in that table: the Dynamic Island class
+// (36, the iPhone 17/18 Pro panel) with the island, and the d3x notch class (18) without.
 const (
 	islandArtworkKey    = "oPeik/9e8lQWMszEjbPzng"
 	islandSubtypeKey    = "ArtworkDeviceSubType"
 	islandCapabilityKey = "YlEtTtHlNesRBMal1CqRaA"
 	islandSubtype       = 2556
+
+	screenClassKey    = "fdh+s6j3VijuyrK7xLjd7g" // main-screen-class
+	screenClassNotch  = 18
+	screenClassIsland = 36
 )
+
+// A Data volume made fresh has no MobileGestalt cache until the guest's first boot makes
+// one, after this program runs. The guest's daemon reads this file and pins the class in
+// the cache as soon as it appears; the number is written here on every boot, so a changed
+// display or island setting reaches the next cache the guest builds.
+const screenClassMarker = "private/var/root/Library/Caches/com.idroid.screen-class"
 
 // The SystemGroup cache is the one MobileGestalt reads on iOS; the old per-user path is
 // kept for roots that still carry one (Kernel.clearMobileGestaltCache removes both).
@@ -79,9 +98,10 @@ func plistTrue(v any) bool {
 	return false
 }
 
-// patchIslandCache sets the island keys in one cache, keeping every other key and type.
-// Says whether the file had to change; a missing or non-regular file is left alone.
-func patchIslandCache(path string) (bool, error) {
+// patchIslandCache sets the island keys (when island) and main-screen-class in one cache,
+// keeping every other key and type. Says whether the file had to change; a missing or
+// non-regular file is left alone.
+func patchIslandCache(path string, island bool, screenClass int) (bool, error) {
 	st, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
@@ -107,21 +127,27 @@ func patchIslandCache(path string) (bool, error) {
 	if !ok {
 		return false, fmt.Errorf("%s: no CacheExtra dictionary", path)
 	}
-	art, ok := extra[islandArtworkKey].(map[string]any)
-	if !ok {
-		if extra[islandArtworkKey] != nil {
-			return false, fmt.Errorf("%s: %s is not a dictionary", path, islandArtworkKey)
-		}
-		art = map[string]any{}
-		extra[islandArtworkKey] = art
-	}
 	changed := false
-	if !plistIntEquals(art[islandSubtypeKey], islandSubtype) {
-		art[islandSubtypeKey] = uint64(islandSubtype)
-		changed = true
+	if island {
+		art, ok := extra[islandArtworkKey].(map[string]any)
+		if !ok {
+			if extra[islandArtworkKey] != nil {
+				return false, fmt.Errorf("%s: %s is not a dictionary", path, islandArtworkKey)
+			}
+			art = map[string]any{}
+			extra[islandArtworkKey] = art
+		}
+		if !plistIntEquals(art[islandSubtypeKey], islandSubtype) {
+			art[islandSubtypeKey] = uint64(islandSubtype)
+			changed = true
+		}
+		if !plistTrue(extra[islandCapabilityKey]) {
+			extra[islandCapabilityKey] = true
+			changed = true
+		}
 	}
-	if !plistTrue(extra[islandCapabilityKey]) {
-		extra[islandCapabilityKey] = true
+	if screenClass > 0 && !plistIntEquals(extra[screenClassKey], uint64(screenClass)) {
+		extra[screenClassKey] = uint64(screenClass)
 		changed = true
 	}
 	if !changed {
@@ -141,12 +167,23 @@ func patchIslandCache(path string) (bool, error) {
 	return true, nil
 }
 
-// enableIsland patches every MobileGestalt cache present in root. A fresh Data volume
-// has none yet: the guest makes it at first boot, and the next boot patches it.
-func enableIsland(root string) error {
+// enableIsland patches every MobileGestalt cache present in root and writes the class
+// marker the guest's daemon uses when it has to make the cache itself. A fresh Data
+// volume has none yet: the guest makes it at first boot, and the next boot patches it.
+func enableIsland(root string, island bool, screenClass int) error {
+	if screenClass <= 0 || screenClass > 999 {
+		return fmt.Errorf("island: invalid main-screen-class %d", screenClass)
+	}
+	marker := filepath.Join(root, screenClassMarker)
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		return err
+	}
+	if err := writeFileAtomicMode(marker, []byte(fmt.Sprintf("%d\n", screenClass)), 0o644); err != nil {
+		return err
+	}
 	patched := 0
 	for _, path := range islandCachePaths(root) {
-		changed, err := patchIslandCache(path)
+		changed, err := patchIslandCache(path, island, screenClass)
 		if err != nil {
 			return err
 		}
@@ -163,9 +200,12 @@ func enableIsland(root string) error {
 func islandCmd(args []string) error {
 	fl := flag.NewFlagSet("island", flag.ExitOnError)
 	root := fl.String("root", "", "the root whose MobileGestalt cache to enable the Dynamic Island in")
+	island := fl.Bool("island", true, "also set the Dynamic Island artwork and capability keys")
+	screenClass := fl.Int("screen-class", screenClassIsland,
+		"main-screen-class to write (36 with the Dynamic Island, 18 for the notch)")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
-	return enableIsland(*root)
+	return enableIsland(*root, *island, *screenClass)
 }

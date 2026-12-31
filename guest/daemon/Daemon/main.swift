@@ -44,6 +44,7 @@ let eventPublisher = GuestEventPublisher(hub: hub)
 // still load even if the control socket bind retries.
 let startupQueue = DispatchQueue(label: "dev.idroid.daemon.startup", qos: .userInitiated)
 startupQueue.async {
+    GuestMobileGestaltCache.presentScreenClassOnStartup()
     GuestIrisinInstaller.refreshBootstrapOnStartup()
 }
 

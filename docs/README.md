@@ -24,6 +24,8 @@ Developer and technical documentation for iDroid.
 - [GPU engineering notes](gpu/README.md) — deep-dive investigations and Vulkan driver
   workarounds (for GPU architecture, build, tests, and benchmarks, see
   [gpu/README.md](../gpu/README.md)).
+- [Touch ID / fingerprint](touch-id.md) — Android's system fingerprint prompt, the
+  `--touch-id` kernel switch and `/arm-io/mesa` node, and what is still missing on iOS.
 
 ## Top-level project files
 

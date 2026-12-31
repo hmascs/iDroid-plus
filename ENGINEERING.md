@@ -73,3 +73,17 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - [x] 已合入 OpenDroid 参考配置 4a86ae96。首次设置和设备页可在 iPhone 14 与 iPhone 14 Plus 之间切换，两个型号分别保存下载、系统、数据、共享目录授权和麦克风设置。另四款在界面列出适配状态。设备切换后日志预览、归档和维护结果按实际型号匹配。
 - [x] 完整的 iPhone 14 官方 24C101 固件在 ARM64 隔离目录安装成功，SystemOS、AppOS、设备树、注册表与数据卷准备完成。系统启动后输出 780×1688 的初始设置界面帧。独立虚拟机完成镜像挂载和解包交叉检查，完整安装结论来自 ARM64 工作区。显卡路径、触摸和相机尚待真机。
 - [x] 机型隔离、媒体镜头、前端状态、固件发布、后台清理和用户数据回归测试已运行。将通过原项目签名打包 Android 12 及以上版本与 API 26 兼容版本。24B156 实际安装与迁移正在复测。
+
+### 2026-12-31 27.3.1 首启卡死与指纹开关
+
+- [x] 日志根因：iOS 27.3.1（24C101）首启时 `com.apple.datamigrator`（pid 71）崩溃，`reason "unsupported screen class"`、`exception 0xbadedbad`。ProgressUI 按 MobileGestalt `main-screen-class` 选不到启动图形，迁移结果写为失败，SpringBoard 停在迁移阶段，`home_ready_ms` 为空。用户手机 `--phone-display` 生成的像素面板不在 iPhone 屏幕表中，且 MobileGestalt 选屏幕类依赖准确的面板尺寸与 ppi。
+- [x] `tools/fwprep/island.go`：`island` 子命令新增 `-island` 与 `-screen-class`，写入 MobileGestalt `CacheExtra["fdh+s6j3VijuyrK7xLjd7g"]`（动态岛 36、刘海 18），并在数据卷 `/private/var/root/Library/Caches/com.idroid.screen-class` 留标记；仅动态岛模式写 island artwork 与 capability。`island_test.go` 覆盖两种模式、无缓存和损坏缓存。
+- [x] 客体守护进程：`GuestMobileGestaltCache` 启动后后台读取标记，等 MobileGestalt cache 生成后原子写入 `main-screen-class` 并 `markRestartPending()`；`GuestMobileGestaltAnswers` 负责读写该键，`LogicTests` 增加序列化与保留其它键的断言。
+- [x] `GuestFiles` 每次安装按机型与动态岛模式调用 `libfwprep.so island -island=... -screen-class=...`；`Kernel` 的启动与恢复分支都传入动态岛开关，手机以外保持关闭。
+- [x] `kernel/identity.cpp`：`panel_ppi_for` 为真实 iPhone 面板（1080×2340@476、1125×2436@458、1170×2532@460 等）保留正确密度，其它尺寸仍按宽度线性缩放；`display-mode` 标记含 `touch-id` 状态，切换时使旧 MobileGestalt cache 失效。`identitytest` 增加 1080×2340 的 476 ppi 断言。
+- [x] `kernel/proc.cpp`：首启空闲进程回收的启动宽限由 60 秒延长到 180 秒（`swap_policy_active`），非低内存设备的 `fg_daemon_pressure` 收紧为 `swap_used_pct >= 45` 且可用内存低于 28% 且存活进程超过 140，减少首启阶段大量守护进程被回收。`locktest` 增加策略断言，需 ARM64 Linux 运行。
+- [x] 指纹：Android 侧新增 `BiometricLink.java`、`HardwarePage.kt` 开关与提示、`SwitchItem.enabled` 及两套界面实现的灰色不可点样式，`AndroidManifest.xml` 声明 `USE_BIOMETRIC` 与旧版 `USE_FINGERPRINT`。开关仅在手机、指纹可用时显示可点击；无传感器、未录入或平台不支持为灰色，开启需通过 Android 系统权限与指纹验证，状态按机型隔离保存。可用时 `Kernel` 才会向 ikernel 传 `--touch-id`。
+- [x] 内核与客体：`--touch-id` 时 `kernel/iokit.cpp` 在 `/arm-io` 下发布带 `name` 的 `mesa` 节点（不发布 `pearl-sep`、不设 `mesaType=2`），使 MobileGestalt 的 `touch-id`（HasMesa）为真。详细边界见 [指纹与 Touch ID](docs/touch-id.md)。
+- [x] 已验证：`tools/fwprep/with-apfs.sh test ./...` 全部通过；`tests/host/identitytest.cpp` 本地编译运行通过；`scripts/check-translations.py` 与 `tests/android/test_translations.py` 通过。
+- [ ] 未验证：Kotlin/Java 编译、Swift 守护进程测试、ARM64 内核编译与 `locktest`、真机启动和指纹验证。本环境没有 Android SDK、Xcode 与 ARM64 交叉工具链。
+- [ ] 遗留：首启时若守护进程在 MobileGestalt cache 生成前就超时退出，DataMigrator 仍可能写入失败迁移记录；`com.apple.migration.plist` 中已有的 `success=false` 不会因重新启动自动清除，需真机日志确认后决定在 fwprep 或守护进程清理该记录。iOS 端完整 Touch ID 解锁还需要 `libBKDM1` 与 `com.apple.biometrickitd.mesa.plist` 插件及真机验证，当前仅提供能力声明与 Android 系统指纹验证。
