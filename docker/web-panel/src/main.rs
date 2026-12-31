@@ -95,6 +95,8 @@ static ENCODE_NS: AtomicU64 = AtomicU64::new(0);
 static ENCODE_LAST_NS: AtomicU64 = AtomicU64::new(0);
 /// Viewers whose stream was closed by the write timeout (a suspended tab).
 static WRITE_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+/// Viewers that closed their side first (a reload, a closed tab).
+static VIEWER_DISCONNECTS: AtomicU64 = AtomicU64::new(0);
 /// Connections open right now, streams and one-shot requests alike.
 static CONNS: AtomicUsize = AtomicUsize::new(0);
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -974,7 +976,7 @@ fn metrics_json(bridge: &Arc<Bridge>) -> String {
          \"frames\": {}, \"frames_in\": {}, \"frames_encoded\": {}, \"frames_dropped\": {}, \
          \"viewers\": {}, \"max_viewers\": {}, \"refused_viewers\": {}, \"bytes_out\": {}, \
          \"conns\": {}, \"queued\": {}, \"encode_ms_last\": {:.3}, \"encode_ms_avg\": {:.3}, \
-         \"encode_count\": {}, \"write_timeouts\": {}, \"write_timeout_s\": {}, \
+         \"encode_count\": {}, \"write_timeouts\": {}, \"viewer_disconnects\": {}, \"write_timeout_s\": {}, \
          \"viewer_width\": {}, \"jpeg_quality\": {}}}",
         uptime().as_secs(),
         connected,
@@ -994,6 +996,7 @@ fn metrics_json(bridge: &Arc<Bridge>) -> String {
         encode_avg_ms,
         encoded,
         WRITE_TIMEOUTS.load(Ordering::Relaxed),
+        VIEWER_DISCONNECTS.load(Ordering::Relaxed),
         conf().write_timeout.as_secs(),
         conf().viewer_max_width,
         conf().jpeg_quality,
@@ -1366,16 +1369,25 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
         part.extend_from_slice(b"\r\n\r\n");
         part.extend_from_slice(&jpg);
         part.extend_from_slice(b"\r\n");
-        if out.write_all(&part).is_err() || out.flush().is_err() {
-            // Either the viewer went away, or it stopped reading for the whole
-            // write timeout (a suspended tab). Count the second kind: it is a
-            // resource the limit has to absorb, not a client error.
-            let n = WRITE_TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
-            if n <= 3 || n % 100 == 0 {
-                eprintln!(
-                    "[web-panel] viewer dropped after no write completed in {:?} ({n} so far)",
-                    conf().write_timeout
-                );
+        let failed = out.write_all(&part).and_then(|()| out.flush()).err();
+        if let Some(e) = failed {
+            // Two very different things end a stream here: the viewer closed its
+            // side (a reload — EPIPE/ECONNRESET) or it stopped reading for the whole
+            // write timeout (a suspended tab). Only the second is a resource the
+            // limit has to absorb, so they are counted apart.
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) {
+                let n = WRITE_TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 3 || n % 100 == 0 {
+                    eprintln!(
+                        "[web-panel] viewer dropped after no write completed in {:?} ({n} so far)",
+                        conf().write_timeout
+                    );
+                }
+            } else {
+                VIEWER_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
             }
             break;
         }

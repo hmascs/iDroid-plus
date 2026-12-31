@@ -395,6 +395,7 @@ def sweep(args):
         # Stalled viewers next to one real one: the limit has to absorb them.
         if args.slow:
             _drain(url, args.seconds)
+            before = _metrics(url)
             results = {}
             threads = [threading.Thread(target=_viewer,
                                         args=(url, args.seconds, results, i, True))
@@ -406,14 +407,26 @@ def sweep(args):
             for t in threads:
                 t.join(timeout=args.seconds + 15)
             real = results.get(args.slow) or {}
-            after = _metrics(url)
+            # The counters are cumulative for the life of the server, so this
+            # phase reports the delta it caused, not the total since startup.
+            drops = 0
+            if before and after:
+                drops = (after.get("write_timeouts", 0) + after.get("viewer_disconnects", 0)
+                         - before.get("write_timeouts", 0)
+                         - before.get("viewer_disconnects", 0))
             row = {
                 "impl": args.impl, "viewers": f"{args.slow} stalled + 1 real",
                 "fps": round(real.get("frames", 0) / args.seconds, 1),
                 "stalled_accepted": sum(1 for i in range(args.slow)
                                         if (results.get(i) or {}).get("status") == "stalled"),
                 "refused": sum(1 for r in results.values() if r and "503" in str(r.get("status"))),
-                "write_timeouts": (after or {}).get("write_timeouts"),
+                "write_timeouts": (after.get("write_timeouts", 0)
+                                   - before.get("write_timeouts", 0)) if before and after else None,
+                "viewer_disconnects": (after.get("viewer_disconnects", 0)
+                                       - before.get("viewer_disconnects", 0))
+                                      if before and after else None,
+                "viewers_dropped_during": drops,
+                "viewers_left": (after or {}).get("viewers"),
             }
             rows.append(row)
             print(f"sweep: {args.impl} {args.slow} stalled + 1 real: "
