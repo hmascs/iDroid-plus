@@ -3881,6 +3881,7 @@ static void test_sep_biometry_policy() {
     put32(packed, 1);
     put32(packed, 6);
     packed.append("654321", 6);
+    packed.append(2, '\0');  // slots are padded to 4 bytes
     expect("biometry: unlock with passcode",
            call_method(aks, 42, {}, packed.data(), packed.size(), 0).ret, 0);
   }
