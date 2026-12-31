@@ -313,7 +313,8 @@ event the workflow builds and loads `idroid:ci` and then checks:
   print the fallback line, and `python3 web-panel.py` runs directly and answers `/api/status`.
 
 **Green:** run [52994338430](https://github.com/hmascs/iDroid-plus/actions/runs/52994338430)
-on `09029fc8`, `ubuntu-24.04-arm`, all steps passed. Evidence from that run:
+on `09029fc8`, and again [52995118248](https://github.com/hmascs/iDroid-plus/actions/runs/52995118248)
+on the tip `e8c27e06` — `ubuntu-24.04-arm`, every step passed both times. Evidence from the run:
 
 ```
 ldd /usr/local/bin/web-panel → linux-vdso.so.1, libgcc_s.so.1, libc.so.6   (no turbojpeg)
@@ -350,13 +351,30 @@ fallback's startup lines survive an early exit.
   and no second delivery commit. `git diff origin/main..HEAD -- .ai-sync ENGINEERING.md` shows
   additions only, no modifications to anyone else's records.
 
-## 8. Commits in this round
+## 8. Frontend files on this branch
+
+`docker/web-panel/viewer.html` is new as a *file*, but not new as content: it is the 5002-byte
+HTML blob that `docker/web-panel.py` embeds, moved out so the Rust panel can serve the same
+document from disk. Byte comparison against the Python source string: identical, 5002 = 5002.
+No markup, no style, no script, no copy changed. Nothing else under `site/**`, no `.java` and
+no `.kt` in the diff against main.
+
+## 9. Housekeeping that turned up in the diff
+
+`cargo build` inside `docker/web-panel` left a `target-static/` directory, and 294 of its files
+(54 MB, including a 2 MB binary and cargo fingerprints) had been committed. The crate
+`.gitignore` only listed `target/`, so the second output directory walked past it. They are
+untracked now (history is not rewritten — the objects stay there, nothing force-pushed) and
+`target-static/` plus `.cargo/` are ignored. The diff against main went from 312 files to 18.
+
+## 10. Commits in this round
 
 `ba3cfd9c` contract script + error bodies + catch-up single-flight + flags + metrics + sweep +
 pinned digests + CI smoke · `91c79677` view counter fix, 5 s write timeout, CI quoting ·
 `b4ff403c` 256 KiB viewer stacks, sweep drain, in-image decode · `6b68802e` entrypoint check by
 log · `2406293f` unbuffered fallback logs, serve the old panel · `f757e19b` timeouts vs
-disconnects, per-phase deltas · `09029fc8` green arm64 CI.
+disconnects, per-phase deltas · `09029fc8` green arm64 CI · `ce8410d8` this record ·
+`e8c27e06` drop the 54 MB of tracked build output.
 
 ## Unverified, or true only on this box
 
