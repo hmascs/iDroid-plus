@@ -10,7 +10,7 @@
 
 ## 状态
 
-已完成并推送 `ai-sync/sync-coordinator`。本轮只新增两个文件（本记录 + `scripts/ai-sync-check.py`），未改动任何他人分支、他人记录、业务代码。复核期间 `main` 从 `a5e50685` 前进到 `cbdda432`（apk-sign 交付 0.14.1 / 2498，含 App Store 登录辅助程序打包），本分支已合入新 main，无冲突。
+已完成并推送 `ai-sync/sync-coordinator`，分支已与 main 同步（落后 0）。本轮只新增两个文件（本记录 + `scripts/ai-sync-check.py`），未改动任何他人分支、他人记录、业务代码。复核期间 `main` 从 `a5e50685` 前进到 `cbdda432`（apk-sign 交付 0.14.1 / 2498，含 App Store 登录辅助程序打包），本分支已合入新 main，无冲突。
 
 ## 现状总览（`scripts/ai-sync-check.py --dry-merge --markdown` 实测）
 
@@ -20,7 +20,7 @@
 | `origin/ai-sync/gpu-display-robust` | 3 | 落后 8 | 含 1 个已落后于 main 的重复提交；越界改 `.ai-sync/apk-sign.md`；合并冲突 `.ai-sync/apk-sign.md`、`ENGINEERING.md` | 2026-12-31 20:29 |
 | `origin/ai-sync/ios18-dual-kernel-display` | 0（已合入） | 落后 37 | 无待合并改动 | 2026-12-31 18:14 |
 | `origin/ai-sync/plus-glass-white` | 0（已合入） | 落后 12 | 无待合并改动 | 2026-12-31 19:09 |
-| `origin/ai-sync/sync-coordinator` | 1（本任务） | 落后 1 | 可干净合并 | 2026-12-31 22:47 |
+| `origin/ai-sync/sync-coordinator` | 6（本任务） | 落后 0 | 可干净合并；含 1 个内容中性的重复提交（见发现 7） | 2026-12-31 23:15 |
 | `origin/ai-sync/update-version-select` | 0（已合入） | 落后 38 | 无待合并改动 | 2026-12-31 18:35 |
 | `origin/ai-sync/webpanel-perf-rust` | 5 | 落后 18 | 可干净合并（无冲突） | 2026-12-31 19:43 |
 | `origin/ai-sync/wiring-review` | 0（已合入） | 落后 34 | 无待合并改动 | 2026-12-31 18:19 |
@@ -33,7 +33,9 @@
 2. **已验证的合并配方**（本地临时分支实测，未推送）：`git merge origin/ai-sync/gpu-display-robust` → 两个冲突文件按 main 一侧解决（`git checkout --ours`）→ 提交后相对 main 的净差异只剩 `gpu/host/display_out.hpp`(+23/−1) 与 `.ai-sync/gpu-display-robust.md`(+77)，`.ai-sync/apk-sign.md` 与 main 逐字节一致。即"取 main 一侧"是正确解，不是妥协。
 3. **`webpanel-perf-rust` 合并干净**（试合并 0 冲突）。风险不在 git 而在构建：Dockerfile 新增 `rust:1-bookworm` builder 阶段、turbojpeg 改静态链接，需 arm64 CI 首跑确认；本环境无 cargo、无 Docker，该项**未验证**，不做背书。
 4. 其余同步分支相对 main 均无未合入提交，其记录已在 main 上，属"已完成、可回查"状态。
-5. `main` 在本轮期间已被 apk-sign 推进到 2498（`cbdda432`），主线仍在持续交付；任何长时间开着的分支都要先 `pull --rebase` 再谈合并。
+5. `main` 在本轮期间已被 apk-sign 推进到 2498（`cbdda432`），主线仍在持续交付；任何长时间开着的分支都要先同步再谈合并。
+6. **脚本自测抓到两个自己的误判，已修**：① 原先用 `git diff base...branch` 判断"分支改了哪些文件"，于是**仅仅落后于 main** 的分支会把 main 侧推进的文件也算成自己改的（本任务分支一度被误报"越界改 `.ai-sync/apk-sign.md`"）；改为按"分支自己的提交 + 内容是否真的不同"判定。② 原来不区分重复提交的后果，现在把"合并后会改内容"与"内容中性、合并后不改变任何文件"分开报。
+7. **本任务自己踩了这个坑，留作案例**：把 `origin/main` 合进本分支时用了 `git pull --rebase`，它把那个 merge 提交压平成 `4fb2781b`——与 main 上 `cbdda432` 内容相同、哈希不同的"2498 交付"副本。本分支因此与 `gpu-display-robust` 属同一类错误（内容中性，不造成回退）。按"不强推"的约束，我**没有**改写历史，而是保留该提交并在此具名说明；维护者若要干净历史，可在合并前单独对本分支 `rebase -i` + `force-with-lease`。**教训：整合 main 到同步分支用 `git merge origin/main` 后直接 push，不要用 `pull --rebase`。**
 
 ## 新增工具：`scripts/ai-sync-check.py`
 
