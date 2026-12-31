@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import dev.idroid.panel.ui.ActionBar
+import dev.idroid.panel.ui.AppLayout
 import dev.idroid.panel.ui.AlertButton
 import dev.idroid.panel.ui.LocalOverlay
 import dev.idroid.panel.ui.LocalPalette
@@ -42,7 +43,6 @@ import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SectionCard
 import dev.idroid.panel.ui.SettingsTabs
 import dev.idroid.panel.ui.Text
-import dev.idroid.panel.ui.hasTabs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -73,9 +73,10 @@ class SettingsActivity : ScreenActivity() {
         reports = ViewModelProvider(this)[ReportReader::class.java]
         model = Device.current(this).model
         val wanted = intent.getStringExtra(EXTRA_PAGE)
-        tabbed = hasTabs && wanted == null
+        tabbed = wanted == null
         val selected = if (tabbed) savedInstanceState?.getString(EXTRA_PAGE) else wanted
-        entry = Pages.entries.find { it.name == selected } ?: Pages.MAIN
+        entry = Pages.entries.find { it.name == selected } ?: if (tabbed) landing() else Pages.MAIN
+        if (tabbed && entry == Pages.SUPPORT && layout == AppLayout.CARDS) entry = Pages.MAIN
         page = entry.make(this)
         if (tabbed) tabs[entry] = page
         if (!page.available) finish()
@@ -89,6 +90,8 @@ class SettingsActivity : ScreenActivity() {
         outState.putString(EXTRA_FOCUS, focus)
         super.onSaveInstanceState(outState)
     }
+
+    private fun landing() = if (layout == AppLayout.CARDS) Pages.DEVICE else Pages.MAIN
 
     private fun selectTab(next: Pages) {
         if (!tabbed || next == entry || opening || !inFront) return
@@ -128,7 +131,8 @@ class SettingsActivity : ScreenActivity() {
         if (Device.current(this).model != model) return if (tabbed || entry == Pages.MAIN) recreate() else finish()
         opening = false
         inFront = true
-        page.shown()
+        if (tabbed && entry == Pages.SUPPORT && layout == AppLayout.CARDS) selectTab(Pages.MAIN)
+        else page.shown()
     }
 
     override fun onPause() {
@@ -171,7 +175,8 @@ class SettingsActivity : ScreenActivity() {
     @Composable
     override fun Content() {
         val states = rememberSaveableStateHolder()
-        BackHandler(tabbed && entry != Pages.MAIN) { selectTab(Pages.MAIN) }
+        val landing = landing()
+        BackHandler(tabbed && entry != landing) { selectTab(landing) }
         states.SaveableStateProvider(entry.name) {
             if (entry == Pages.MAIN) Main() else Detail()
         }
@@ -305,7 +310,8 @@ class SettingsActivity : ScreenActivity() {
 
     internal fun open(page: Pages, focus: String? = null) {
         if (opening || isFinishing) return
-        if (tabbed && focus == null && (page == Pages.DEVICE || page == Pages.SUPPORT)) return selectTab(page)
+        if (tabbed && focus == null && (page == Pages.DEVICE || (page == Pages.SUPPORT && layout == AppLayout.GROUPED)))
+            return selectTab(page)
         opening = true
         startActivity(Intent(this, SettingsActivity::class.java).putExtra(EXTRA_PAGE, page.name).putExtra(EXTRA_FOCUS, focus))
     }

@@ -38,10 +38,12 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import dev.idroid.panel.ui.GlassPrefs
 import dev.idroid.panel.ui.GlassTier
 import dev.idroid.panel.ui.IdroidTheme
 import dev.idroid.panel.ui.LocalDialogWindow
 import dev.idroid.panel.ui.LocalGlassTier
+import dev.idroid.panel.ui.LocalGlassStrength
 import dev.idroid.panel.ui.RichText
 import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.SettingRow
@@ -101,7 +103,11 @@ open class PlatformDialog internal constructor(context: Context, private val b: 
             for (button in buttons) addView(button)
             addView(ComposeView(context).apply {
                 setContent {
-                    CompositionLocalProvider(LocalGlassTier provides tier, LocalDialogWindow provides true) {
+                    CompositionLocalProvider(
+                        LocalGlassTier provides tier,
+                        LocalGlassStrength provides GlassPrefs.strength(from),
+                        LocalDialogWindow provides true,
+                    ) {
                         IdroidTheme(Dialogs.palette(from).dark) { WindowContent() }
                     }
                 }

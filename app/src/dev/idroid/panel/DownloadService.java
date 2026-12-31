@@ -59,16 +59,38 @@ public final class DownloadService extends Service {
     static boolean localRunning() { return localRun; }
     // Started from the guide on screen, so a plain start is allowed; the service then puts itself
     // in the foreground, and a phone that refuses that leaves no foreground owed (see onStartCommand).
-    static void startLocal(Context c, Uri uri) {
-        c.startService(new Intent(c, DownloadService.class).setAction(START).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+    static boolean startLocal(Context c, Uri uri) {
+        return request(c, new Intent(c, DownloadService.class).setAction(START).setData(uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
     }
     private final Handler main = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
 
     /** @param anyNetwork the user was told that the network is metered, and goes on (FirmwareDownload) */
-    static void start(Context c, boolean anyNetwork) {
-        c.startService(new Intent(c, DownloadService.class).setAction(START).putExtra(ANY_NETWORK, anyNetwork));
+    static boolean start(Context c, boolean anyNetwork) {
+        return request(c, new Intent(c, DownloadService.class).setAction(START).putExtra(ANY_NETWORK, anyNetwork));
+    }
+
+    private static long requestedUntil;
+
+    private static boolean request(Context c, Intent intent) {
+        if (running() || cleaning()) return false;
+        Device device = Device.current(c);
+        if (device.installed(c)) return false;
+        FirmwareRelease release = device.downloadFirmware(c);
+        intent.putExtra("model", device.model).putExtra("build", release.build);
+        requestedUntil = android.os.SystemClock.uptimeMillis() + 2000;
+        try {
+            if (c.startService(intent) != null) return true;
+        } catch (RuntimeException e) {
+            Log.w("iDroid", "Could not start firmware service", e);
+        }
+        requestedUntil = 0;
+        FirmwareDownload.status.error = c.getString(R.string.firmware_service_failed);
+        FirmwareDownload.status.noSpace = false;
+        FirmwareDownload.status.phase = FirmwareDownload.Phase.FAILED;
+        return false;
     }
 
     static void pause(Context c) {
@@ -76,7 +98,8 @@ public final class DownloadService extends Service {
     }
 
     static boolean running() {
-        return running != null || SystemMaintenance.active != null;
+        return running != null || SystemMaintenance.active != null
+                || android.os.SystemClock.uptimeMillis() < requestedUntil;
     }
 
     static boolean installing() {
@@ -110,6 +133,20 @@ public final class DownloadService extends Service {
         final Uri local = intent == null ? null : intent.getData();
         final boolean cleanup = CLEAN.equals(action);
         if (cleanup) cleanupRequestedUntil = 0;
+        if (running != null) return START_NOT_STICKY;
+        final Device device = job == null ? Device.current(this) : job.device;
+        final FirmwareRelease release = job == null ? device.downloadFirmware(this) : device.firmware;
+        if (START.equals(action)) {
+            requestedUntil = 0;
+            if (device.installed(this) || !device.model.equals(intent.getStringExtra("model"))
+                    || !release.build.equals(intent.getStringExtra("build"))) {
+                stopSelf(startId);
+                return START_NOT_STICKY;
+            }
+        } else if (!cleanup && job == null) {
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         // The first foreground notification is built before the worker starts.
         if (running == null) {
             cleaning = cleanup;
@@ -127,8 +164,7 @@ public final class DownloadService extends Service {
             // service, so best with iDroid open.
             Log.w("iDroid", "firmware download: not let into the foreground", e);
         }
-        if (running != null) return START_NOT_STICKY;
-        final FirmwareDownload d = new FirmwareDownload(this,
+        final FirmwareDownload d = new FirmwareDownload(this, device, release,
                 job != null ? job.metered : intent != null && intent.getBooleanExtra(ANY_NETWORK, false));
         running = d;
         cancelled = false;
@@ -144,13 +180,13 @@ public final class DownloadService extends Service {
                     int notice = clearStaging(intent.getStringExtra("model"));
                     main.post(() -> Toast.makeText(this, notice, Toast.LENGTH_LONG).show());
                 } else if (local != null) {
-                    installing = new FirmwareInstall(this, local);
-                    if (!cancelled && !Kernel.hasFirmware(this)) installing.run();
+                    installing = new FirmwareInstall(this, d.device, d.release, local);
+                    if (!cancelled && !d.device.installed(this)) installing.run();
                 } else {
-                    if (!FirmwareDownload.downloaded(this)) d.run();
+                    if (!d.downloaded()) d.run();
                     else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
-                    if (!cancelled && FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !Kernel.hasFirmware(this)) {
-                        installing = new FirmwareInstall(this);
+                    if (!cancelled && FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !d.device.installed(this)) {
+                        installing = new FirmwareInstall(this, d.device, d.release, null);
                         if (!cancelled) installing.run();
                     }
                 }
@@ -175,8 +211,8 @@ public final class DownloadService extends Service {
         return START_NOT_STICKY;
     }
 
-    void installUpgrade(FirmwareInstall.Upgrade publish) throws IOException {
-        installing = new FirmwareInstall(this);
+    void installUpgrade(FirmwareDownload download, FirmwareInstall.Upgrade publish) throws IOException {
+        installing = new FirmwareInstall(this, download.device, download.release, null);
         if (cancelled || !installing.run(publish)) throw new IOException(FirmwareInstall.status.error);
     }
 

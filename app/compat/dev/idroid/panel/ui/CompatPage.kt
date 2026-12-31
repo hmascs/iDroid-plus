@@ -60,9 +60,11 @@ internal fun Screen(
                     .then(if (overlay.open) Modifier.clearAndSetSemantics { } else Modifier),
             ) {
                 Box(
-                    Modifier.fillMaxSize().layerBackdrop(backdrop).background(palette.background),
-                    content = behind,
-                )
+                    Modifier.fillMaxSize().layerBackdrop(backdrop),
+                ) {
+                    ScreenBackground()
+                    behind()
+                }
                 over()
             }
             OverlayHost(overlay)

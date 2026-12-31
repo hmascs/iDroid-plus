@@ -20,7 +20,23 @@ final class SystemMaintenance {
     static final String ACTION = "dev.idroid.panel.MAINTENANCE";
     enum Task { UPDATE, EXPORT, IMPORT, VERIFY, UNDO, ROLLBACK, CLEAR_DATA, CLEAR_SYSTEM, CLEAR_TEMP }
     static volatile SystemMaintenance active;
-    static volatile String result;
+    enum Status { SUCCESS, FAILED, PAUSED }
+
+    static final class Outcome {
+        final Device device;
+        final Task task;
+        final Status status;
+        final String message;
+
+        Outcome(Device device, Task task, Status status, String message) {
+            this.device = device;
+            this.task = task;
+            this.status = status;
+            this.message = message;
+        }
+    }
+
+    static volatile Outcome result;
     private static boolean offered;
     final Device device;
     final Task task;
@@ -60,7 +76,8 @@ final class SystemMaintenance {
     static void start(Context c, Device d, Task task, Uri uri, boolean anyNetwork) {
         if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
                 || Device.current(c) != d || !d.installed(c)) {
-            result = c.getString(R.string.settings_device_busy);
+            if (active == null)
+                result = new Outcome(d, task, Status.FAILED, c.getString(R.string.settings_device_busy));
             return;
         }
         result = null;
@@ -71,7 +88,7 @@ final class SystemMaintenance {
             if (c.startService(new Intent(c, DownloadService.class).setAction(ACTION)) == null)
                 throw new IOException("DownloadService");
         } catch (IOException | RuntimeException e) {
-            result = c.getString(R.string.maintenance_failure, e.getMessage());
+            result = new Outcome(d, task, Status.FAILED, c.getString(R.string.maintenance_failure, e.getMessage()));
             active = null;
         }
     }
@@ -150,12 +167,14 @@ final class SystemMaintenance {
                 perform(service, download);
                 return null;
             });
-            result = service.getString(R.string.maintenance_done);
+            result = new Outcome(device, task, Status.SUCCESS, service.getString(R.string.maintenance_done));
         } catch (Exception e) {
             Throwable cause = e.getCause() == null ? e : e.getCause();
             Log.w("iDroid", "Maintenance " + task, cause);
-            result = cancelled ? service.getString(R.string.firmware_paused)
-                    : service.getString(R.string.maintenance_failure, cause.getMessage());
+            String message = cancelled ? service.getString(R.string.firmware_paused)
+                    : service.getString(R.string.maintenance_failure,
+                            cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage());
+            result = new Outcome(device, task, cancelled ? Status.PAUSED : Status.FAILED, message);
         }
     }
 
@@ -177,19 +196,19 @@ final class SystemMaintenance {
                 if (device != Device.PHONE || !newer(info[0]) || system.exists())
                     throw new IOException(service.getString(R.string.maintenance_unavailable));
                 long dataBytes = Long.parseLong(command(service, "size"));
-                long required = Math.addExact(device.storageNeeded - FirmwareDownload.have(service), dataBytes);
+                long required = Math.addExact(device.storageNeeded - download.have(), dataBytes);
                 if (home.getUsableSpace() < required)
                     throw new IOException(service.getString(R.string.ipa_no_space, Setup.bytes(required),
                             Setup.bytes(home.getUsableSpace())));
                 downloading = true;
                 try {
-                    if (!FirmwareDownload.downloaded(service)) download.run();
-                    if (cancelled || !FirmwareDownload.downloaded(service))
+                    if (!download.downloaded()) download.run();
+                    if (cancelled || !download.downloaded())
                         throw new IOException(FirmwareDownload.status.error);
                 } finally {
                     downloading = false;
                 }
-                service.installUpgrade(() -> command(service, "publish"));
+                service.installUpgrade(download, () -> command(service, "publish"));
                 break;
             case CLEAR_DATA:
             case CLEAR_SYSTEM:

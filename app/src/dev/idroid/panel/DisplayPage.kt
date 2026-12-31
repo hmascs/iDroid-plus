@@ -30,9 +30,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import dev.idroid.panel.ui.AppLayout
 import dev.idroid.panel.ui.ChoiceItem
+import dev.idroid.panel.ui.GlassPrefs
+import dev.idroid.panel.ui.GlassTier
 import dev.idroid.panel.ui.CustomItem
 import dev.idroid.panel.ui.LocalPalette
+import dev.idroid.panel.ui.NoteItem
 import dev.idroid.panel.ui.Option
 import dev.idroid.panel.ui.Palette
 import dev.idroid.panel.ui.Section
@@ -58,6 +62,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
     override fun sections(): List<Section> = buildList {
         val device = device
         add(appearance())
+        add(glass())
         if (device == Device.PHONE) phone()
         add(brightness(device))
         if (device == Device.MAC) add(mac())
@@ -67,6 +72,14 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
     private fun appearance() = Section(
         header = text(R.string.settings_appearance),
         items = buildList {
+            val layout = a.layout
+            add(ChoiceItem(text(R.string.layout_title), text(layout.title),
+                { AppLayout.entries.map { Option(text(it.title), text(it.detail)) } },
+                layout.ordinal, keywords = "layout cards lists interface 界面 布局 卡片 列表",
+            ) {
+                AppLayout.entries[it].save(a)
+                a.changed()
+            })
             add(CustomItem(
                 text(R.string.settings_theme), "theme dark light 主题 深色 浅色",
                 listOf(text(R.string.theme_light), text(R.string.theme_dark)),
@@ -77,6 +90,40 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
             })
         },
     )
+
+    private fun glass(): Section {
+        val supported = GlassTier.supported()
+        val enabled = GlassPrefs.enabled(a)
+        return Section(
+            header = text(R.string.liquid_glass),
+            footer = when {
+                !supported -> text(R.string.liquid_glass_unavailable)
+                enabled && GlassTier.of(a) == GlassTier.SOLID && a.glassStrength > 0 ->
+                    text(R.string.liquid_glass_limited)
+                else -> text(R.string.liquid_glass_strength_detail)
+            },
+            items = if (!supported) listOf(NoteItem(text(R.string.liquid_glass_off)))
+            else listOf(
+                SwitchItem(text(R.string.liquid_glass), enabled, "glass blur refraction 液态玻璃 模糊 折射") {
+                    GlassPrefs.enable(a, it)
+                    a.changed()
+                },
+                CustomItem(text(R.string.liquid_glass_strength), "glass intensity 强度 透明度") {
+                    val strength = a.glassStrength
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(text(R.string.liquid_glass_strength), style = Type.callout)
+                            Text(a.getString(R.string.liquid_glass_percent, strength), style = Type.callout,
+                                color = LocalPalette.current.secondary)
+                        }
+                        Slider(text(R.string.liquid_glass_strength), strength / 100f, enabled) {
+                            a.changeGlassStrength((it * 100).roundToInt())
+                        }
+                    }
+                },
+            ),
+        )
+    }
 
     private fun choose(mode: Int) {
         ThemePrefs.setMode(a, mode)

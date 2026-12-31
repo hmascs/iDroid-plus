@@ -103,13 +103,13 @@ PANEL_STUBS = {
         public boolean tvos() { return false; }
         public String build = "24C101";
         public String installedBuild(android.content.Context c) { return build; }
-        public String appCryptex() { return null; }
+        public java.io.File home(android.content.Context c) { return c.getFilesDir(); }
+        public FirmwareRelease installedFirmware(android.content.Context c) { return null; }
         public String deviceTree() { return "dt"; }
     """,
     "FirmwareDownload": """
-        public static java.io.File file(android.content.Context c, String member) { return new java.io.File(member); }
-        public static java.io.File dir(android.content.Context c) { return new java.io.File("."); }
-        public static FirmwareDownload forMember(Device d, int a, int b, long deadline) { return null; }
+        public static java.io.File file(java.io.File dir, String member) { return new java.io.File(dir, member); }
+        public static FirmwareDownload forMember(Device d, FirmwareRelease release, int a, int b, long deadline) { return null; }
         public boolean isStopped() { return false; }
         public boolean isTimedOut() { return false; }
         public void fetchMemberResumable(String member, java.io.File dst) throws java.io.IOException {}
@@ -241,7 +241,7 @@ class GuestFilesCleanupTest(unittest.TestCase):
             (pkg_dir / "Probe.java").write_text(DRIVER, encoding="utf-8")
             subprocess.run(
                 ["javac", "--release", "8", "-encoding", "UTF-8", "-d", tmp,
-                 *root.rglob("*.java"), PANEL / "BootWait.java", PANEL / "GuestFiles.java"],
+                 *root.rglob("*.java"), PANEL / "BootWait.java", PANEL / "GuestFiles.java", PANEL / "FirmwareRelease.java"],
                 check=True, timeout=30,
             )
             subprocess.run(["java", "-cp", tmp, "dev.idroid.panel.Probe"], check=True, timeout=20)

@@ -13,8 +13,8 @@ plugins {
 
 // What scripts/build-apk.sh prepares: lib/, assets/ and the version it takes from git. A build
 // from an IDE packs what the script last put there.
-// Glasmio uses platform shader APIs. Build the Compose-only version for API 26–32
-// with -PlegacyUi=true, so those devices never load shader-dependent classes.
+// Glasmio's controls support API 31. Its liquid glass shaders are gated at API 33.
+// -PlegacyUi=true keeps the same layouts on devices as early as API 26.
 val legacyUi = providers.gradleProperty("legacyUi").map(String::toBoolean).orElse(false).get()
 val prepared = rootDir.resolve("build/apk")
 val version = Properties().apply {
@@ -33,7 +33,7 @@ android {
 
     defaultConfig {
         applicationId = "com.antutu.ABenchMark"
-        minSdk = if (legacyUi) 26 else 33
+        minSdk = if (legacyUi) 26 else 31
         targetSdk = 37
         versionName = version.getProperty("name", "0.0-unknown")
         versionCode = version.getProperty("code", "1").toInt()

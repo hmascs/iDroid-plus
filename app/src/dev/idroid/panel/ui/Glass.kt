@@ -19,10 +19,14 @@ enum class GlassTier {
     SOLID;
 
     companion object {
-        fun of(c: Context): GlassTier = when {
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S || blurOff(c) -> SOLID
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> BLUR
-            else -> LENS
+        internal fun supported(): Boolean =
+            hasLiquidGlass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+        fun of(c: Context, strength: Int = GlassPrefs.strength(c)): GlassTier = when {
+            !GlassPrefs.enabled(c) || strength == 0 || blurOff(c) -> SOLID
+            supported() -> LENS
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> BLUR
+            else -> SOLID
         }
 
         /** Android's own switch for blurs, and its power saver, which turns them off as well. */

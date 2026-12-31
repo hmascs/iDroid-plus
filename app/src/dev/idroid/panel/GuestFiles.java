@@ -177,8 +177,9 @@ final class GuestFiles {
      * a short boot wait so slow connections complete once instead of restarting on every boot.
      */
     private static void appCryptex(Context c, File root, Device device) {
-        if (device == Device.PHONE && !device.build.equals(device.installedBuild(c))) return;
-        String member = device.appCryptex();
+        FirmwareRelease release = device.installedFirmware(c);
+        if (release == null) return;
+        String member = release.appCryptex();
         if (member == null) return;
         boolean mac = device == Device.MAC;
         String sentinel = mac
@@ -211,13 +212,13 @@ final class GuestFiles {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return;
         File home = root.getParentFile();
-        File existing = FirmwareDownload.file(c, member);
+        File existing = FirmwareDownload.file(release.directory(home), member);
         if (existing.isFile()) cancelAppCryptexBackfill(root);
         File dmg = existing.isFile() ? existing : (stagedDmg.isFile() ? stagedDmg : null);
         if (dmg == null) {
             if (!hasUnmeteredInternet(c)) return;
             if (!hasAppCryptexSpace(c, home)) return;
-            BackfillTask task = startAppCryptexBackfill(key, root, cryptexesDir, backfillDir, device, member, stagedDmg);
+            BackfillTask task = startAppCryptexBackfill(key, root, cryptexesDir, backfillDir, device, release, member, stagedDmg);
             try {
                 task.thread.join(APP_CRYPTEX_BOOT_WAIT_MS);
             } catch (InterruptedException e) {
@@ -272,14 +273,14 @@ final class GuestFiles {
     }
 
     private static BackfillTask startAppCryptexBackfill(String key, File root, File cryptexesDir,
-                                                        File backfillDir, Device device,
+                                                        File backfillDir, Device device, FirmwareRelease release,
                                                         String member, File stagedDmg) {
         synchronized (BACKFILL_LOCK) {
             BackfillTask current = activeBackfills.get(key);
             if (current != null && current.thread.isAlive()) return current;
             long deadline = System.nanoTime() + APP_CRYPTEX_BG_DEADLINE_NS;
             if (deadline == 0) deadline = 1L;
-            FirmwareDownload download = FirmwareDownload.forMember(device, 5000, 10000, deadline);
+            FirmwareDownload download = FirmwareDownload.forMember(device, release, 5000, 10000, deadline);
             Thread worker = new Thread(() -> {
                 try {
                     if (download.isStopped() || !root.isDirectory()) return;
@@ -660,10 +661,17 @@ final class GuestFiles {
     private static boolean registry(Context c, File root) {
         File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
         if (!fwprep.exists()) return false;
-        File tree = new File(FirmwareDownload.dir(c), Device.current(c).deviceTree());
+        Device device = Device.current(c);
+        FirmwareRelease release = device.installedFirmware(c);
+        File firmware = release == null ? null : release.directory(device.home(c));
+        File tree = firmware == null ? null : new File(firmware, device.deviceTree());
+        if (release == FirmwareRelease.IOS_272 && tree != null && !tree.isFile()) {
+            // Installs predating build-specific directories used this location for 24B156.
+            tree = new File(new File(device.home(c), "firmware"), device.deviceTree());
+        }
         java.util.List<String> cmd = new java.util.ArrayList<>(
                 Arrays.asList(fwprep.getPath(), "registry", "-root", root.getPath()));
-        if (tree.exists()) cmd.add(tree.getPath());
+        if (tree != null && tree.isFile()) cmd.add(tree.getPath());
         Pin.wrap(cmd);  // S20: off the M5 cores (#1961)
         try {
             Process p = new ProcessBuilder(cmd)

@@ -152,9 +152,13 @@ final class Kernel {
         if (!hasFirmware(c)) return State.NO_FIRMWARE;
         // The images of an install the app ended in, after its root was in place.
         Device booted = Device.current(c);
-        File firmware = FirmwareDownload.dir(c);
-        if (FirmwareInstall.cleanupPending(firmware))
-            new Thread(() -> FirmwareInstall.finishCleanup(booted, firmware), "firmware cleanup").start();
+        FirmwareRelease installedFirmware = booted.installedFirmware(c);
+        if (installedFirmware != null) {
+            File firmware = installedFirmware.directory(booted.home(c));
+            if (FirmwareInstall.cleanupPending(firmware))
+                new Thread(() -> FirmwareInstall.finishCleanup(installedFirmware, firmware, booted.deviceTree()),
+                        "firmware cleanup").start();
+        }
         if (Device.current(c) == Device.PHONE) GuestAirDrop.start(c);
         if (process != null && process.isAlive()) {
             if (Device.current(c).wifiBridge()) WifiLink.start(c);

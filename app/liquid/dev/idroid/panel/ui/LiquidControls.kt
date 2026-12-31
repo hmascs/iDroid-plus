@@ -2,6 +2,7 @@
 
 package dev.idroid.panel.ui
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -155,4 +156,15 @@ fun Slider(label: String, value: Float, enabled: Boolean, modifier: Modifier = M
                 enabled
             }.focusable(enabled),
     )
+}
+
+@Composable
+internal fun DeviceCardSurface(modifier: Modifier, selected: Boolean, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(26.dp)
+    val stroke = if (selected) LocalPalette.current.tint else LocalPalette.current.separator
+    GlassSurface(
+        modifier.border(1.dp, stroke, shape),
+        shape = shape,
+        frostRadius = (5 + LocalGlassStrength.current / 8).dp,
+    ) { content() }
 }

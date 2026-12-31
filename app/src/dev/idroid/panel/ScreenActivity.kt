@@ -14,11 +14,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
+import dev.idroid.panel.ui.AppLayout
+import dev.idroid.panel.ui.GlassPrefs
 import dev.idroid.panel.ui.GlassTier
 import dev.idroid.panel.ui.IdroidTheme
+import dev.idroid.panel.ui.LocalAppLayout
+import dev.idroid.panel.ui.LocalGlassStrength
 import dev.idroid.panel.ui.LocalGlassTier
 import dev.idroid.panel.ui.Palette
 import dev.idroid.panel.ui.ScreenNotices
@@ -28,6 +33,10 @@ abstract class ScreenActivity : ComponentActivity() {
     /** Counts what may have changed what is shown: it is made anew from what is stored. */
     internal var revision by mutableIntStateOf(0)
     internal var look by mutableIntStateOf(ThemePrefs.SYSTEM)
+    internal var glassStrength by mutableIntStateOf(GlassPrefs.DEFAULT_STRENGTH)
+        private set
+    internal var layout by mutableStateOf(AppLayout.GROUPED)
+        private set
 
     internal val notices = ScreenNotices()
 
@@ -39,11 +48,16 @@ abstract class ScreenActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        look = ThemePrefs.mode(this)
+        changed()
         setContent {
             val dark = dark(look)
             LaunchedEffect(dark) { bars(dark) }
-            CompositionLocalProvider(LocalGlassTier provides remember(revision) { GlassTier.of(this) }) {
+            val tier = remember(revision, glassStrength) { GlassTier.of(this, glassStrength) }
+            CompositionLocalProvider(
+                LocalGlassTier provides tier,
+                LocalGlassStrength provides glassStrength,
+                LocalAppLayout provides layout,
+            ) {
                 IdroidTheme(dark) {
                     Content()
                     notices.Host()
@@ -60,7 +74,15 @@ abstract class ScreenActivity : ComponentActivity() {
 
     internal fun changed() {
         look = ThemePrefs.mode(this)
+        layout = AppLayout.of(this)
+        glassStrength = GlassPrefs.strength(this)
         revision++
+    }
+
+    internal fun changeGlassStrength(value: Int) {
+        if (glassStrength == value) return
+        glassStrength = value
+        GlassPrefs.setStrength(this, value)
     }
 
     internal fun dark(mode: Int) = ThemePrefs.isDark(this, mode)

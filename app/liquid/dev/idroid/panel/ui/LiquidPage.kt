@@ -72,8 +72,10 @@ internal fun Screen(
                 modifier = Modifier.fillMaxSize(),
                 sampledContent = {
                     GlasmioBackdropProvider(background) {
-                        Box(Modifier.fillMaxSize().background(LocalPalette.current.background)
-                            .then(if (modal) Modifier.clearAndSetSemantics {} else Modifier), content = behind)
+                        Box(Modifier.fillMaxSize().then(if (modal) Modifier.clearAndSetSemantics {} else Modifier)) {
+                            ScreenBackground()
+                            behind()
+                        }
                     }
                 },
                 overlayContent = {
@@ -148,19 +150,17 @@ fun Page(
     }
 }
 
-internal const val hasTabs = true
-
 @Composable
 internal fun SettingsTabs(selected: Pages, select: (Pages) -> Unit) {
     val home = stringResource(R.string.settings_title)
     val device = stringResource(R.string.settings_device)
     val support = stringResource(R.string.tab_support)
-    val items = remember(home, device, support) {
-        listOf(
-            GlasmioTabItem(Pages.MAIN, home, SfSymbol.Gearshape),
-            GlasmioTabItem(Pages.DEVICE, device, SfSymbol.Layers),
-            GlasmioTabItem(Pages.SUPPORT, support, SfSymbol.InfoCircle),
-        )
+    val layout = LocalAppLayout.current
+    val items = remember(layout, home, device, support) {
+        val settings = GlasmioTabItem(Pages.MAIN, home, SfSymbol.Gearshape)
+        val systems = GlasmioTabItem(Pages.DEVICE, device, SfSymbol.Layers)
+        if (layout == AppLayout.CARDS) listOf(systems, settings)
+        else listOf(settings, systems, GlasmioTabItem(Pages.SUPPORT, support, SfSymbol.InfoCircle))
     }
     GlasmioNavigationBar(
         items = items, selectedKey = selected, onSelected = select, onExpand = {},

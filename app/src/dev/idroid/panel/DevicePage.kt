@@ -2,13 +2,17 @@
 
 package dev.idroid.panel
 
+import android.content.Intent
 import android.graphics.Typeface
 import android.text.InputFilter
 import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.LinearLayout
+import dev.idroid.panel.ui.AppLayout
 import dev.idroid.panel.ui.ChoiceItem
+import dev.idroid.panel.ui.CustomItem
+import dev.idroid.panel.ui.DeviceCards
 import dev.idroid.panel.ui.Mark
 import dev.idroid.panel.ui.Option
 import dev.idroid.panel.ui.RowItem
@@ -24,16 +28,26 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
         val now = device
         val all = Device.listed()
         val here = now.installed(a)
-        add(Section(all.map { d ->
+        val devices = all.map { d ->
             val installed = d.installed(a)
-            val version = if (installed) d.installedVersion(a) else d.version
+            val version = if (installed) d.installedVersion(a) else d.downloadFirmware(a).version
             RowItem(
                 d.name,
                 listOfNotNull(d.system, version).joinToString(" ") + " · " + if (installed) text(R.string.welcome_installed)
-                    else a.getString(R.string.welcome_download, Setup.bytes(d.downloadTotal())),
+                    else a.getString(R.string.welcome_download, Setup.bytes(d.downloadFirmware(a).downloadTotal())),
                 icon = d.tile(), selected = d == now, keywords = "switch 切换",
-            ) { if (d != now) a.switchTo(d) }
-        }))
+                enabled = d != now || (a.layout == AppLayout.CARDS && installed),
+            ) {
+                if (d != now) a.switchTo(d)
+                else if (!a.busy()) a.startActivity(Intent(a, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        add(Section(if (a.layout == AppLayout.CARDS) listOf(
+            CustomItem(text(R.string.settings_device), "devices switch 切换 设备", devices.map { it.title }) {
+                DeviceCards(devices)
+            },
+        ) else devices))
         if (now == Device.WATCH) add(Section(
             listOf(SwitchItem(
                 text(R.string.settings_watch_charger), BatteryLink.watchOnCharger(a), "nightstand 充电 床头",

@@ -16,6 +16,8 @@ import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.ui.GlasmioToastHost
 import io.github.neoruaa.glasmio.ui.GlasmioToastHostState
 
+internal const val hasLiquidGlass = true
+
 internal val LocalDialogWindow = staticCompositionLocalOf { false }
 
 @Composable
@@ -26,11 +28,12 @@ internal fun PlatformTheme(dark: Boolean, content: @Composable () -> Unit) {
         appearance = GlassAppearance(
             liquidGlassEnabled = tier == GlassTier.LENS,
             reduceTransparency = tier == GlassTier.SOLID,
+            glassDiffusion = 1f - LocalGlassStrength.current / 100f,
         ),
     ) {
         GlasmioBackdropHost(
             modifier = Modifier.fillMaxSize(),
-            sampledContent = { Box(Modifier.fillMaxSize().background(if (LocalDialogWindow.current) Color.Transparent else LocalPalette.current.background)) },
+            sampledContent = { if (!LocalDialogWindow.current) ScreenBackground() else Box(Modifier.fillMaxSize()) },
             overlayContent = { content() },
         )
     }

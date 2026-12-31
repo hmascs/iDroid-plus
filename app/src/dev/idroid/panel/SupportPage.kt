@@ -61,8 +61,8 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
         val report = a.reports.forDevice(device)
         fun reportRow(title: Int, keywords: String): RowItem {
             val mine = report?.title == title
-            val loading = mine && report?.reading == true
-            val failed = mine && report?.failed == true
+            val loading = mine && report.reading
+            val failed = mine && report.failed
             return RowItem(
                 text(title),
                 when {

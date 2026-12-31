@@ -6,4 +6,19 @@
     <string name="search_failed">Could not load settings.</string>
     <string name="search_loading">Searching settings…</string>
     <string name="report_retry">Could not read the log. Tap to try again.</string>
+    <string name="welcome_phone_firmware">iOS version</string>
+    <string name="welcome_phone_firmware_detail">Each version keeps its own download. You can return to a paused download by selecting its version again.</string>
+    <string name="firmware_service_failed">Could not start firmware preparation. Try again while iDroid is open.</string>
+    <string name="layout_title">App layout</string>
+    <string name="layout_grouped">Grouped Lists</string>
+    <string name="layout_grouped_detail">Browse grouped settings with three navigation tabs.</string>
+    <string name="layout_cards">Device Cards</string>
+    <string name="layout_cards_detail">Browse systems in a card grid and switch between Devices and Settings.</string>
+    <string name="liquid_glass">Liquid Glass</string>
+    <string name="liquid_glass_strength">Glass intensity</string>
+    <string name="liquid_glass_percent">%1$d%%</string>
+    <string name="liquid_glass_strength_detail">Drag toward 100% for clearer glass and stronger refraction. 0% uses solid surfaces.</string>
+    <string name="liquid_glass_unavailable">Liquid Glass requires Android 13 or later.</string>
+    <string name="liquid_glass_limited">Solid surfaces are in use while battery saver or system graphics limits are active.</string>
+    <string name="liquid_glass_off">Liquid Glass is off.</string>
 </resources>

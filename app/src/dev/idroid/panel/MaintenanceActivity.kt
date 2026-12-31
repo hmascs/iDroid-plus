@@ -13,7 +13,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import dev.idroid.panel.SystemMaintenance.Outcome
+import dev.idroid.panel.SystemMaintenance.Status
 import dev.idroid.panel.SystemMaintenance.Task
+import dev.idroid.panel.ui.Mark
 import dev.idroid.panel.ui.NoteItem
 import dev.idroid.panel.ui.Page
 import dev.idroid.panel.ui.RowItem
@@ -54,7 +57,7 @@ class MaintenanceActivity : ScreenActivity() {
 
     private fun leave() {
         if (SystemMaintenance.active != null) moveTaskToBack(true)
-        else if (launch || SystemMaintenance.result != null) openGuest() else finish()
+        else if (launch) openGuest() else finish()
     }
 
     private fun confirm(title: Int, message: Int, yes: () -> Unit) {
@@ -64,7 +67,7 @@ class MaintenanceActivity : ScreenActivity() {
     }
 
     private fun update(version: String) {
-        val remaining = (device.downloadTotal() - FirmwareDownload.have(this)).coerceAtLeast(0)
+        val remaining = (device.firmware.downloadTotal() - FirmwareDownload.have(this)).coerceAtLeast(0)
         val message = getString(R.string.maintenance_offer, version, device.version,
             Setup.bytes(remaining), Setup.bytes(home.usableSpace))
         val metered = remaining > 0 && FirmwareDownload.metered(this)
@@ -84,7 +87,7 @@ class MaintenanceActivity : ScreenActivity() {
         if (job.downloading) {
             val s = FirmwareDownload.status
             if (s.phase == FirmwareDownload.Phase.WAITING && s.metered) return Setup.waitingForWifi(this)
-            return getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(device.downloadTotal()))
+            return getString(R.string.firmware_progress, Setup.bytes(s.done), Setup.bytes(device.firmware.downloadTotal()))
         }
         return job.detail + if (job.bytes > 0) " · " + Setup.bytes(job.bytes) else ""
     }
@@ -93,7 +96,8 @@ class MaintenanceActivity : ScreenActivity() {
     override fun Content() {
         var offered by rememberSaveable { mutableStateOf(!launch || SystemMaintenance.active != null) }
         var release by remember { mutableStateOf("") }
-        var status by remember { mutableStateOf("") }
+        var progressText by remember { mutableStateOf("") }
+        var outcome by remember { mutableStateOf<Outcome?>(null) }
         var busy by remember { mutableStateOf(SystemMaintenance.active != null) }
         var failed by remember { mutableStateOf(false) }
         LaunchedEffect(revision) {
@@ -105,7 +109,8 @@ class MaintenanceActivity : ScreenActivity() {
                 val job = SystemMaintenance.active ?: break
                 offered = true
                 busy = true
-                status = progress(job)
+                outcome = null
+                progressText = progress(job)
                 delay(500)
             }
             busy = false
@@ -113,19 +118,19 @@ class MaintenanceActivity : ScreenActivity() {
                 runCatching { SystemMaintenance.version(this@MaintenanceActivity, device) }.getOrDefault("")
             }
             failed = release.isBlank()
-            status = SystemMaintenance.result ?: ""
+            outcome = SystemMaintenance.result?.takeIf { it.device == device }
             val v = release.substringBefore(' ')
             if (!offered) {
                 offered = true
                 if (SystemMaintenance.newer(v) && !File(home, "root.previous").exists()) update(v)
-                else if (!File(home, "root.previous").exists()) openGuest()
+                else if (failed || !File(home, "root.previous").exists()) openGuest()
             }
         }
         BackHandler { leave() }
         Page(getString(R.string.maintenance_title), getString(R.string.back), ::leave) {
             if (busy || (!failed && release.isBlank())) {
                 SectionCard(Section(listOfNotNull(
-                    NoteItem(status.ifBlank { getString(R.string.maintenance_check) }),
+                    NoteItem(progressText.ifBlank { getString(R.string.maintenance_check) }, mark = Mark.BUSY),
                     if (SystemMaintenance.active?.downloading == true)
                         RowItem(getString(R.string.firmware_pause), action = true) { DownloadService.pause(this@MaintenanceActivity) }
                     else null,
@@ -135,12 +140,22 @@ class MaintenanceActivity : ScreenActivity() {
             val v = release.substringBefore(' ')
             val system = File(home, "root.previous").isDirectory
             val data = File(home, "data.previous-" + release.substringAfter(' ')).isDirectory
-            val canUpdate = device == Device.PHONE && SystemMaintenance.newer(v)
+            val canUpdate = device == Device.PHONE && SystemMaintenance.newer(v) && !system
+            val last = outcome
+            val resumeUpdate = canUpdate && last?.task == Task.UPDATE && last.status != Status.SUCCESS
             SectionCard(Section(listOfNotNull(
                 NoteItem(if (failed) getString(R.string.maintenance_unavailable) else device.system + " " + release + " · " +
-                    getString(R.string.device_storage_ok, Setup.bytes(home.usableSpace))),
-                if (status.isNotEmpty()) NoteItem(status) else null,
-                if (canUpdate && !system) RowItem(getString(R.string.maintenance_update, device.version), action = true) { update(v) } else null,
+                    getString(R.string.device_storage_ok, Setup.bytes(home.usableSpace)), mark = if (failed) Mark.FAILED else null),
+                last?.let { NoteItem(it.message, mark = when (it.status) {
+                    Status.SUCCESS -> Mark.OK
+                    Status.FAILED -> Mark.FAILED
+                    Status.PAUSED, null -> null
+                }) },
+                if (canUpdate) RowItem(
+                    getString(if (resumeUpdate) R.string.ui_retry else R.string.maintenance_update, device.version),
+                    action = true,
+                ) { update(v) } else null,
+                if (failed) RowItem(getString(R.string.ui_retry), action = true) { changed() } else null,
                 RowItem(getString(R.string.maintenance_open, device.system), action = true) { openGuest() },
             )))
             if (!failed) SectionCard(Section(listOfNotNull(

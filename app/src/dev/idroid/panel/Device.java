@@ -18,18 +18,7 @@ import java.nio.file.Files;
  * phone.
  */
 enum Device {
-    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", "27.3.1", "24C101", null,
-            "https://updates.cdn-apple.com/2026FallFCS/991bb617-e029-4f55-b750-b7481b36af1e/"
-                    + "iPhone14,7_27.3.1_24C101_Restore.ipsw",
-            11565832408L,
-            new String[] {
-                    "Firmware/all_flash/DeviceTree.d27ap.im4p",
-                    "141-82350-115.dmg",
-                    "141-81792-113.dmg.aea",
-                    "141-80802-107.dmg.aea"
-            },
-            // The App cryptex (141-82350-115.dmg) inflates to 16777216 bytes.
-            new long[] {51588L, 9162870L, 2483027968L, 8455716864L},
+    PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", null, FirmwareRelease.IOS_273,
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L, 1170f / 2532f, 1170),
     /** Vision Pro (N301AP). The single guest display is a 2x landscape viewport. */
@@ -116,11 +105,9 @@ enum Device {
     /** The model, as fwprep's `-device` takes it, and what the guide calls the device and its system. */
     final String model, name, kind, system, version, build;
     private final String subdirectory;  // of files/, or null for files/ itself
-    final String ipswUrl;
-    final long ipswSize;
-    /** The IPSW's members the app downloads, the device tree first, with their sizes in the archive. */
-    final String[] members;
-    final long[] sizes;
+    /** The update target. First installation and the running system can differ. */
+    final FirmwareRelease firmware;
+    private static final String PHONE_RELEASE = "phone-firmware-build";
     /**
      * FirmwareInstall's weights in step order (system, cryptex, cache, registry, data).
      * The cryptex estimate uses the phone's bytes written, excluding dyld symbols and atlas.
@@ -136,28 +123,46 @@ enum Device {
 
     Device(String model, String name, String kind, String system, String version, String build, String subdirectory, String ipswUrl,
            long ipswSize, String[] members, long[] sizes, long[] installWeights, long storageNeeded, float aspect, int panelWidth) {
+        this(model, name, kind, system, subdirectory, new FirmwareRelease(version, build, ipswUrl,
+                ipswSize, members, sizes, null), installWeights, storageNeeded, aspect, panelWidth);
+    }
+
+    Device(String model, String name, String kind, String system, String subdirectory, FirmwareRelease firmware,
+           long[] installWeights, long storageNeeded, float aspect, int panelWidth) {
         this.model = model;
         this.name = name;
         this.kind = kind;
         this.system = system;
-        this.version = version;
-        this.build = build;
+        this.firmware = firmware;
+        this.version = firmware.version;
+        this.build = firmware.build;
         this.subdirectory = subdirectory;
-        this.ipswUrl = ipswUrl;
-        this.ipswSize = ipswSize;
-        this.members = members;
-        this.sizes = sizes;
         this.installWeights = installWeights;
         this.storageNeeded = storageNeeded;
         this.aspect = aspect;
         this.panelWidth = panelWidth;
     }
 
-    /** What is downloaded, in all. */
-    long downloadTotal() {
-        long n = 0;
-        for (long s : sizes) n += s;
-        return n;
+    /** A first-install choice is never a request to replace an installed system. */
+    FirmwareRelease downloadFirmware(Context c) {
+        if (this != PHONE || installed(c)) return firmware;
+        String saved = c.getSharedPreferences("setup", Context.MODE_PRIVATE).getString(PHONE_RELEASE, null);
+        return FirmwareRelease.forSetup(saved, saved == null && firmware.directory(home(c)).isDirectory());
+    }
+
+    boolean chooseFirmware(Context c, FirmwareRelease release) {
+        if (this != PHONE || current(c) != this || installed(c) || DownloadService.running()
+                || DownloadService.cleaning() || release == null || FirmwareRelease.phoneBuild(release.build) != release)
+            return false;
+        c.getSharedPreferences("setup", Context.MODE_PRIVATE).edit().putString(PHONE_RELEASE, release.build).apply();
+        FirmwareDownload.resetStatus();
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        FirmwareInstall.status.error = null;
+        return true;
+    }
+
+    FirmwareRelease installedFirmware(Context c) {
+        return this == PHONE ? FirmwareRelease.phoneBuild(installedBuild(c)) : firmware;
     }
 
     /**
@@ -196,13 +201,7 @@ enum Device {
     /** The device tree's file name (the download keeps the base name). */
     String deviceTree() {
         if (ota()) return "DeviceTree.j255ap.im4p";
-        return members[0].substring(members[0].lastIndexOf('/') + 1);
-    }
-
-    /** The App cryptex member name in the IPSW, or null when the firmware has none. */
-    String appCryptex() {
-        for (String m : members) if (m.endsWith(".dmg")) return m;
-        return null;
+        return firmware.members[0].substring(firmware.members[0].lastIndexOf('/') + 1);
     }
 
     /** Where this device's root, firmware and logs are. */
@@ -249,11 +248,18 @@ enum Device {
         File home = subdirectory == null ? c.getFilesDir() : new File(c.getFilesDir(), subdirectory);
         File plist = new File(home, "root/System/Library/CoreServices/SystemVersion.plist");
         try {
-            String xml = new String(java.nio.file.Files.readAllBytes(plist.toPath()), java.nio.charset.StandardCharsets.UTF_8);
-            java.util.regex.Matcher m = java.util.regex.Pattern
-                    .compile("<key>" + key + "</key>\\s*<string>([^<]+)</string>").matcher(xml);
-            if (m.find()) return m.group(1).trim();
+            if (plist.length() <= 64 * 1024) {
+                String xml = new String(Files.readAllBytes(plist.toPath()), StandardCharsets.UTF_8);
+                java.util.regex.Matcher m = java.util.regex.Pattern
+                        .compile("<key>" + key + "</key>\\s*<string>([^<]+)</string>").matcher(xml);
+                if (m.find()) return m.group(1).trim();
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            // Older roots may provide the build only through the generated identity.
+        }
+        try {
             File identity = new File(home, "root/System/Library/Caches/idroid/identity");
+            if (identity.length() > 64 * 1024) return null;
             for (String line : Files.readAllLines(identity.toPath(), StandardCharsets.UTF_8))
                 if (line.startsWith(field + "=")) return line.substring(field.length() + 1);
             return null;

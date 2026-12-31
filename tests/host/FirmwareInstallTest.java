@@ -77,7 +77,7 @@ public final class FirmwareInstallTest {
             // The app is another device by then, with a download of its own.
             Path pad = fresh(dir, "cut/ipad").files.toPath();
             Device.current = Device.PAD;
-            FirmwareInstall.finishCleanup(Device.PHONE, firmware(cut));
+            FirmwareInstall.finishCleanup(Device.PHONE.firmware, firmware(cut), Device.PHONE.deviceTree());
             Device.current = Device.PHONE;
             check(images(cut.files.toPath(), false) && !FirmwareInstall.cleanupPending(firmware(cut)), "the cleanup did not finish");
             check(images(pad, true), "the cleanup took another device's download");
@@ -85,7 +85,7 @@ public final class FirmwareInstallTest {
 
             // Images no install was done with are not the cleanup's.
             Context fresh = fresh(dir, "download");
-            FirmwareInstall.finishCleanup(Device.PHONE, firmware(fresh));
+            FirmwareInstall.finishCleanup(Device.PHONE.firmware, firmware(fresh), Device.PHONE.deviceTree());
             check(images(fresh.files.toPath(), true), "a download went without an install");
 
             // The finished root cannot take its place: the next attempt still has the download.

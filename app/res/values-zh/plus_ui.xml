@@ -6,4 +6,19 @@
     <string name="search_failed">无法载入设置。</string>
     <string name="search_loading">正在搜索设置…</string>
     <string name="report_retry">无法读取日志，点按重试。</string>
+    <string name="welcome_phone_firmware">iOS 版本</string>
+    <string name="welcome_phone_firmware_detail">各版本分别保存下载进度。重新选择版本可以继续上一次下载。</string>
+    <string name="firmware_service_failed">无法开始准备固件。请保持 iDroid 打开并重试。</string>
+    <string name="layout_title">界面布局</string>
+    <string name="layout_grouped">分组列表</string>
+    <string name="layout_grouped_detail">使用三个底部标签，按分类浏览设置。</string>
+    <string name="layout_cards">设备卡片</string>
+    <string name="layout_cards_detail">以卡片浏览系统，在设备与设置之间切换。</string>
+    <string name="liquid_glass">液态玻璃</string>
+    <string name="liquid_glass_strength">玻璃强度</string>
+    <string name="liquid_glass_percent">%1$d%%</string>
+    <string name="liquid_glass_strength_detail">越接近 100%，玻璃越通透，折射越明显。0% 使用纯色界面。</string>
+    <string name="liquid_glass_unavailable">液态玻璃需要 Android 13 或更新版本。</string>
+    <string name="liquid_glass_limited">省电模式或系统图形限制生效时，界面暂时使用纯色。</string>
+    <string name="liquid_glass_off">液态玻璃已关闭。</string>
 </resources>

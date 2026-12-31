@@ -33,6 +33,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.idroid.panel.ui.AlertButton
+import dev.idroid.panel.ui.AppLayout
+import dev.idroid.panel.ui.DeviceCards
 import dev.idroid.panel.ui.ChoiceItem
 import dev.idroid.panel.ui.Code
 import dev.idroid.panel.ui.CustomItem
@@ -156,6 +158,7 @@ class SetupActivity : ScreenActivity() {
     /** What the pages show that changes without them. */
     private data class Seen(
         val device: Device,
+        val firmware: FirmwareRelease,
         val installed: Set<Device>,
         val hasFirmware: Boolean,
         val running: Boolean,
@@ -199,6 +202,7 @@ class SetupActivity : ScreenActivity() {
         val installing = DownloadService.installing()
         return Seen(
             device = device,
+            firmware = device.downloadFirmware(c),
             installed = Device.listed().filterTo(mutableSetOf()) { it.installed(c) },
             hasFirmware = hasFirmware,
             running = running,
@@ -333,10 +337,13 @@ class SetupActivity : ScreenActivity() {
         val all = Device.listed().toList()
         val shown = if (allSystems || all.indexOf(chosen) >= FIRST) all else all.take(FIRST)
         val rows = shown.map { d ->
+            val installed = d in s.installed
+            val version = if (installed) d.installedVersion(this) else d.downloadFirmware(this).version
             RowItem(
-                "${d.system} ${d.version}",
-                "${d.name} · " + if (d in s.installed) getString(R.string.welcome_installed)
-                    else getString(R.string.welcome_download, Setup.bytes(d.downloadTotal())),
+                if (d == Device.PHONE && !installed) d.name else listOfNotNull(d.system, version).joinToString(" "),
+                if (d == Device.PHONE && !installed) getString(R.string.welcome_phone_firmware)
+                else "${d.name} · " + if (installed) getString(R.string.welcome_installed)
+                    else getString(R.string.welcome_download, Setup.bytes(d.downloadFirmware(this).downloadTotal())),
                 icon = d.tile(), selected = d == chosen,
             ) { if (d != chosen) choose(d) }
         }
@@ -347,17 +354,45 @@ class SetupActivity : ScreenActivity() {
         val note = getString(R.string.welcome_note)
         return page(
             words(R.string.welcome_title), words(R.string.welcome_choose),
-            listOf(
-                Section(
-                    if (shown.size < all.size) rows + more else rows,
+            buildList {
+                val devices = if (shown.size < all.size) rows + more else rows
+                add(Section(
+                    if (layout == AppLayout.CARDS) listOf(CustomItem(getString(R.string.settings_device)) {
+                        DeviceCards(devices)
+                    }) else devices,
                     footer = if (chosen == Device.VISION) getString(R.string.vision_intro) + "\n\n" + note else note,
-                ),
-            ),
+                ))
+                if (chosen == Device.PHONE && switching == null && !s.hasFirmware) add(phoneReleases(s))
+                add(Section(listOf(ChoiceItem(
+                    getString(R.string.layout_title), getString(layout.title),
+                    { AppLayout.entries.map { Option(getString(it.title), getString(it.detail)) } },
+                    layout.ordinal,
+                ) { AppLayout.entries[it].save(this@SetupActivity); changed() })))
+            },
             // Until the switch is made the app is still the device before: Start waits for it,
             // or the pages that follow would be that one's.
             GuideAction(getString(R.string.welcome_start), switching == null) { go(Step.CHECK) },
         ) { DevicePicture(chosen) }
     }
+
+    private fun phoneReleases(s: Seen) = Section(
+        items = listOf(FirmwareRelease.IOS_272, FirmwareRelease.IOS_273).map { release ->
+            RowItem(
+                "iOS ${release.version}",
+                "${release.build} · ${Setup.bytes(release.downloadTotal())}",
+                selected = release == s.firmware,
+                enabled = !s.running && !s.cleaning,
+            ) {
+                if (release != seen.firmware && Device.PHONE.chooseFirmware(this, release)) {
+                    // Update the selected row immediately. Re-read per-build disk state off the UI thread.
+                    lastSeen = seen.copy(firmware = release)
+                    look()
+                }
+            }
+        },
+        header = getString(R.string.welcome_phone_firmware),
+        footer = getString(R.string.welcome_phone_firmware_detail),
+    )
 
     /**
      * Makes the app the device chosen on the first page, as Settings does: the guide goes on for
@@ -851,8 +886,10 @@ class SetupActivity : ScreenActivity() {
                     ),
                 ),
                 GuideAction(getString(R.string.install_start)) {
-                    DownloadService.start(this, false)
-                    FirmwareInstall.status.phase = FirmwareInstall.Phase.RUNNING
+                    if (!DownloadService.start(this, false)) {
+                        FirmwareInstall.status.error = getString(R.string.firmware_service_failed)
+                        FirmwareInstall.status.phase = FirmwareInstall.Phase.FAILED
+                    }
                     lookSoon()
                 },
                 note = words(R.string.install_body).toString(),
@@ -871,7 +908,7 @@ class SetupActivity : ScreenActivity() {
     private fun download(failed: Item?): GuidePage {
         val s = seen
         val d = s.device
-        val size = Setup.bytes(FirmwareDownload.total(this))
+        val size = Setup.bytes(s.firmware.downloadTotal())
         val connections = FirmwareConnections.CHOICES
         val notes = listOfNotNull(
             failed,
@@ -880,7 +917,7 @@ class SetupActivity : ScreenActivity() {
         return page(
             words(R.string.firmware_title),
             if (s.hasDownload) getString(R.string.firmware_paused).takeIf { s.phase != FirmwareDownload.Phase.FAILED }
-                else getString(R.string.firmware_body, d.version, d.build, d.name, size, d.system),
+                else getString(R.string.firmware_body, s.firmware.version, s.firmware.build, d.name, size, d.system),
             listOfNotNull(
                 Section(notes).takeIf { notes.isNotEmpty() },
                 Section(
@@ -979,10 +1016,11 @@ class SetupActivity : ScreenActivity() {
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
         // Asked again here: the page can be older than the network. Without the line on it, or on
         // Wi-Fi by now, the download waits rather than use mobile data.
-        DownloadService.start(this, warned && FirmwareDownload.metered(this))
-        FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING
-        // The last install's failure is acted on now: do not show it beside the download.
-        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
+        if (DownloadService.start(this, warned && FirmwareDownload.metered(this))) {
+            FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING
+            // The last install's failure is acted on now.
+            FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
+        }
         lookSoon()
     }
 
@@ -993,7 +1031,10 @@ class SetupActivity : ScreenActivity() {
         if (result.resultCode == RESULT_OK && uri != null && !DownloadService.running() && !Kernel.hasFirmware(this) &&
             !FirmwareDownload.downloaded(this) && FirmwareDownload.have(this) == 0L && Setup.storageOkLocal(this)
         ) {
-            DownloadService.startLocal(this, uri)
+            if (!DownloadService.startLocal(this, uri)) {
+                FirmwareInstall.status.error = getString(R.string.firmware_service_failed)
+                FirmwareInstall.status.phase = FirmwareInstall.Phase.FAILED
+            }
             lookSoon()
         }
     }

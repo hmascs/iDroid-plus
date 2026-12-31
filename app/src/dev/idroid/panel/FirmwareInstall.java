@@ -56,21 +56,21 @@ final class FirmwareInstall {
     static final Status status = new Status();
 
     private final Context context;
+    private final Device device;
+    private final FirmwareRelease release;
     private final Uri local;
     private volatile Process process;
     private volatile boolean stopped;
 
     FirmwareInstall(Context c) {
-        this(c, null);
+        this(c, Device.current(c), Device.current(c).downloadFirmware(c), null);
     }
 
-    FirmwareInstall(Context c, Uri local) {
+    FirmwareInstall(Context c, Device device, FirmwareRelease release, Uri local) {
         context = c.getApplicationContext();
+        this.device = device;
+        this.release = release;
         this.local = local;
-    }
-
-    static File staging(Context c) {
-        return FirmwareStaging.dir(Kernel.home(c));
     }
 
     /** A step's name, as the guide and the notification have it. */
@@ -113,15 +113,14 @@ final class FirmwareInstall {
     boolean run() { return run(null); }
 
     boolean run(Upgrade upgrade) {
-        final Device device = Device.current(context);
         final long[] WEIGHTS = weights = device.installWeights;
         status.step = -1;
         status.done = 0;
         status.startedAt = System.nanoTime();
         status.error = null;
         status.phase = Phase.RUNNING;
-        File home = Kernel.home(context), root = new File(home, "root"), staging = staging(context);
-        File firmware = FirmwareDownload.dir(context);
+        File home = device.home(context), root = new File(home, "root"), staging = FirmwareStaging.dir(home);
+        File firmware = release.directory(home);
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
         File socketPath = local == null ? null : new File(home, "ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
@@ -137,6 +136,10 @@ final class FirmwareInstall {
             // fwprep would delete the images before the root is in place: an app ended there would
             // have neither, and download them again. They go below, once it is.
             b.command().add("-keep");
+            if (device.iphone()) {
+                b.command().add("-build");
+                b.command().add(release.build);
+            }
             if (upgrade != null) b.command().add("-upgrade");
             if (fd != null) {
                 try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }
@@ -188,14 +191,14 @@ final class FirmwareInstall {
                 if (local == null) cleanupMarker(firmware).createNewFile();
                 if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
             }
-            finishCleanup(device, firmware);
+            finishCleanup(release, firmware, device.deviceTree());
             status.done = total();
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");
             return true;
         } catch (IOException | InterruptedException | RuntimeException e) {
             Log.e(TAG, "firmware install failed (files/fwprep.log)", e);
-            String message = stopped ? null : integrityError(device, lastError);
+            String message = stopped ? null : integrityError(firmware, lastError);
             status.error = message != null ? message : context.getString(R.string.install_failed, e.getMessage());
             status.phase = stopped ? Phase.IDLE : Phase.FAILED;
             return false;
@@ -208,7 +211,7 @@ final class FirmwareInstall {
             process = null;
             if (socketPath != null) socketPath.delete();
             if (local != null)
-                new File(FirmwareDownload.dir(context), device.deviceTree() + ".local").delete();
+                new File(firmware, device.deviceTree() + ".local").delete();
             // fwprep starts again from an empty staging, so what it unpacked is of no use once it
             // fails: free it, or the guide's storage check counts it against the retry.
             if (status.phase != Phase.DONE) deleteTree(staging);
@@ -230,12 +233,12 @@ final class FirmwareInstall {
      * Kernel.boot runs it again if the app ended first. It asks for neither here: the app may
      * have become another device since, whose download is to stay.
      */
-    static void finishCleanup(Device device, File firmware) {
+    static void finishCleanup(FirmwareRelease release, File firmware, String tree) {
         if (!cleanupPending(firmware)) return;
         boolean gone = true;
-        for (String member : device.members) {
+        for (String member : release.members) {
             String name = member.substring(member.lastIndexOf('/') + 1);
-            if (name.equals(device.deviceTree())) continue;
+            if (name.equals(tree)) continue;
             for (File f : new File[] {new File(firmware, name), new File(firmware, name + ".key")}) {
                 if (f.delete() || !f.exists()) continue;
                 Log.w(TAG, "cannot delete " + f);
@@ -245,18 +248,18 @@ final class FirmwareInstall {
         if (gone) cleanupMarker(firmware).delete();
     }
 
-    private String integrityError(Device device, String error) {
+    private String integrityError(File directory, String error) {
         if (error == null) return null;
         String[] causes = error.split(": ");
         for (int i = 0; i + 1 < causes.length; i++) {
             String cause = causes[i + 1];
             if (!(cause.startsWith("invalid ") && (cause.endsWith(" HMAC") || cause.contains(" checksum")))
                     && !cause.startsWith("integrity check failed")) continue;
-            for (String member : device.members) {
-                if (!causes[i].equals(FirmwareDownload.file(context, member).getPath())) continue;
+            for (String member : release.members) {
+                if (!causes[i].equals(FirmwareDownload.file(directory, member).getPath())) continue;
                 // fwprep labels images from a local IPSW with the same path as downloaded images.
                 if (local != null) return context.getString(R.string.install_corrupt_local);
-                return FirmwareDownload.deleteMember(context, member)
+                return FirmwareDownload.deleteMember(directory, member)
                         ? context.getString(R.string.install_corrupt_download) : null;
             }
         }

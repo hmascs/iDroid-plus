@@ -11,6 +11,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.Orientation
@@ -251,3 +252,12 @@ internal fun QuietButton(label: String, modifier: Modifier, enabled: Boolean, on
         .then(modifier).padding(horizontal = 20.dp, vertical = 8.dp),
     Alignment.Center,
 ) { Text(label, style = Type.button, align = TextAlign.Center) }
+
+@Composable
+internal fun DeviceCardSurface(modifier: Modifier, selected: Boolean, content: @Composable () -> Unit) {
+    val shape = RoundedCornerShape(26.dp)
+    val palette = LocalPalette.current
+    Box(modifier.clip(shape)
+        .border(1.dp, if (selected) palette.tint else palette.separator, shape)
+        .glass(shape, thick = true)) { content() }
+}

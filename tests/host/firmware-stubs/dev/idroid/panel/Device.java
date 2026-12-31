@@ -5,7 +5,11 @@ enum Device {
     PHONE, PAD;
     static Device current = PHONE;
     final String model = "iPhone14,7";
-    final String[] members = {"Firmware/all_flash/tree.im4p", "app.dmg", "os.dmg.aea", "system.dmg.aea"};
+    final FirmwareRelease firmware = new FirmwareRelease("27.2.1", "24B156", "", 4,
+            new String[] {"Firmware/all_flash/tree.im4p", "app.dmg", "os.dmg.aea", "system.dmg.aea"},
+            new long[] {1, 1, 1, 1}, null);
+    boolean iphone() { return this == PHONE; }
+    FirmwareRelease downloadFirmware(android.content.Context c) { return firmware; }
     final long[] installWeights = {1, 1, 1, 1, 1};
 
     static Device current(android.content.Context c) { return current; }
