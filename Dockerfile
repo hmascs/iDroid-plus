@@ -49,7 +49,7 @@ RUN CGO_ENABLED=1 ./with-apfs.sh build -trimpath -ldflags="-s -w" -o /build/fwpr
       done; \
     } > /build/NOTICES.txt
 
-FROM rust:1-bookworm AS webpanel-builder
+FROM rust:1-bookworm@sha256:2c873f08f668851095c2df73442a1a3097ba696d5a3ad46b05b52b69cf6b2e19 AS webpanel-builder
 # The web viewer decodes, downscales and JPEG-encodes every panel frame;
 # libjpeg-turbo is linked statically so the runtime image needs no shared
 # library of its own for it.
@@ -77,7 +77,9 @@ ENV TURBOJPEG_SOURCE=explicit \
 RUN cargo test --release --locked && cargo build --release --locked && strip target/release/web-panel
 
 # trixie, as the image moved to on main: the Rust panel stage rides along.
-FROM debian:trixie-slim
+# Pinned by digest: a moving `trixie-slim` once changed the runtime under a build that
+# had already passed. Bump the digest in the same commit that re-runs the smoke job.
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 # python3-pil is what the previous (Python) panel needs: it ships alongside the Rust one
 # as the fallback IDROID_WEB_PANEL_IMPL=python selects, so the switch back never depends
 # on a rebuild.

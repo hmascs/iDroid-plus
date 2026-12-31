@@ -32,19 +32,50 @@ const MAX_CONTROL_BODY: usize = 1 << 20;
 /// While no stream or /frame.jpg consumer has been seen for this long the
 /// panel thread skips decode/encode work entirely and only tracks state.
 const CONSUMER_WINDOW: Duration = Duration::from_secs(2);
-const VIEWER_MAX_WIDTH: u32 = 720;
-/// Concurrent MJPEG streams allowed. Each one costs a thread and a copy of the
-/// newest JPEG per frame, so a stray tab that keeps reconnecting must not be
-/// able to grow the process without bound; past this the request is refused
-/// with a plain 503 instead of being queued behind a stalled viewer.
-const MAX_VIEWERS: usize = 8;
-/// A viewer that stops reading (a suspended tab, a wedged proxy) fills the
-/// socket buffer and blocks the thread in write_all forever. Its stream is
-/// dropped after this long without a completed write, which the frontend
-/// already handles as a reconnect.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(20);
 
 const HTML_PAGE: &str = include_str!("../viewer.html");
+
+// ---------------------------------------------------------------- config
+//
+// Every limit below is a default: the CLI flag of the same name, else the
+// environment variable, overrides it (`--max-viewers` / IDROID_WEB_PANEL_MAX_VIEWERS).
+// They are read once in main and frozen here, so a running viewer cannot change
+// its own limits mid-stream, and /api/metrics can report what is in force.
+
+struct Config {
+    panel_host: String,
+    panel_port: u16,
+    listen_host: String,
+    listen_port: u16,
+    /// Concurrent MJPEG streams allowed. Each costs a thread, so a tab that keeps
+    /// reconnecting must not grow the process without bound; past this the
+    /// request is refused with a plain 503 instead of being queued.
+    max_viewers: usize,
+    /// A viewer that stops reading fills the socket buffer and would block the
+    /// thread in write_all forever; its stream is dropped after this long without
+    /// a completed write, which the frontend already handles as a reconnect.
+    write_timeout: Duration,
+    /// Width every viewer frame is downscaled to; the height follows the source.
+    viewer_max_width: u32,
+    jpeg_quality: i32,
+}
+
+static CONF: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
+
+/// The limits in force. main() sets them before any thread starts; the fallback
+/// only exists so a unit test can call the pipeline without a command line.
+fn conf() -> &'static Config {
+    CONF.get_or_init(|| Config {
+        panel_host: "127.0.0.1".to_string(),
+        panel_port: 27042,
+        listen_host: "0.0.0.0".to_string(),
+        listen_port: 8080,
+        max_viewers: 8,
+        write_timeout: Duration::from_secs(20),
+        viewer_max_width: 720,
+        jpeg_quality: 82,
+    })
+}
 
 // ------------------------------------------------------------- counters
 //
@@ -59,6 +90,13 @@ static FRAMES_ENCODED: AtomicU64 = AtomicU64::new(0);
 static FRAMES_DROPPED: AtomicU64 = AtomicU64::new(0);
 static BYTES_OUT: AtomicU64 = AtomicU64::new(0);
 static REFUSED_VIEWERS: AtomicU64 = AtomicU64::new(0);
+/// Encode cost, so a report can say what one frame costs without a profiler.
+static ENCODE_NS: AtomicU64 = AtomicU64::new(0);
+static ENCODE_LAST_NS: AtomicU64 = AtomicU64::new(0);
+/// Viewers whose stream was closed by the write timeout (a suspended tab).
+static WRITE_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+/// Connections open right now, streams and one-shot requests alike.
+static CONNS: AtomicUsize = AtomicUsize::new(0);
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn uptime() -> Duration {
@@ -126,6 +164,10 @@ impl Encoder {
         }
     }
 
+    fn queued(&self) -> bool {
+        self.pending.lock().unwrap().is_some()
+    }
+
     fn recycle(&self, buf: Vec<u8>) {
         let mut pool = self.pool.lock().unwrap();
         if pool.len() < 4 {
@@ -155,6 +197,11 @@ struct Bridge {
     input_lock: Mutex<()>,
     last_consumer: Mutex<Instant>,
     enc: Encoder,
+    /// Single flight for the lazy catch-up encode. Without it, N viewers
+    /// attaching to a static screen encode the same stored frame N times: each
+    /// one checks "the newest JPEG predates the newest frame" under the state
+    /// lock, and all of them see it before any of them stores the result.
+    catchup: Mutex<()>,
 }
 
 impl Bridge {
@@ -180,6 +227,7 @@ impl Bridge {
                 cv: Condvar::new(),
                 pool: Mutex::new(Vec::new()),
             },
+            catchup: Mutex::new(()),
         }
     }
 
@@ -413,7 +461,8 @@ fn encode_frame(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>, tmp: &mut Vec<u8
     out.clear();
     COMPRESSOR.with(|cell| {
         let mut encoder = cell.borrow_mut();
-        if w <= VIEWER_MAX_WIDTH {
+        let maxw = conf().viewer_max_width;
+        if w <= maxw {
             let image = turbojpeg::Image {
                 pixels: rgba,
                 width: w as usize,
@@ -426,8 +475,8 @@ fn encode_frame(rgba: &[u8], w: u32, h: u32, out: &mut Vec<u8>, tmp: &mut Vec<u8
             }
             return;
         }
-        let dw = VIEWER_MAX_WIDTH as usize;
-        let dh = (h as f64 * VIEWER_MAX_WIDTH as f64 / w as f64) as usize;
+        let dw = conf().viewer_max_width as usize;
+        let dh = (h as f64 * conf().viewer_max_width as f64 / w as f64) as usize;
         if dw == 0 || dh == 0 {
             return;
         }
@@ -452,7 +501,7 @@ thread_local! {
 
 fn new_compressor() -> turbojpeg::Compressor {
     let mut c = turbojpeg::Compressor::new().expect("turbojpeg init");
-    c.set_quality(82);
+    c.set_quality(conf().jpeg_quality);
     c.set_subsamp(turbojpeg::Subsamp::Sub2x2);
     c
 }
@@ -581,7 +630,11 @@ fn encoder_loop(bridge: Arc<Bridge>) {
             continue;
         }
         let mut jpg = Vec::with_capacity(64 << 10);
+        let t0 = Instant::now();
         encode_frame(&rgba, w, h, &mut jpg, &mut tmp);
+        let ns = t0.elapsed().as_nanos() as u64;
+        ENCODE_NS.fetch_add(ns, Ordering::Relaxed);
+        ENCODE_LAST_NS.store(ns, Ordering::Relaxed);
         FRAMES_ENCODED.fetch_add(1, Ordering::Relaxed);
         let mut st = bridge.st.lock().unwrap();
         // A newer frame may have landed meanwhile; it will re-encode.
@@ -684,10 +737,35 @@ fn http_date() -> String {
     )
 }
 
+/// The explanation text http.server puts in `Error code explanation`: the Python
+/// panel served its errors through it, so the rewrite keeps the same page.
+fn explain(code: u16) -> &'static str {
+    match code {
+        400 => "Bad request syntax or unsupported method",
+        403 => "Request forbidden -- authorization will not help",
+        404 => "Nothing matches the given URI",
+        413 => "Request entity too large",
+        431 => "Request Header Fields Too Large",
+        501 => "Unsupported method",
+        503 => "The server cannot process the request due to a high load",
+        _ => "",
+    }
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 fn error_body(code: u16, message: &str) -> String {
+    // Byte for byte the page BaseHTTPRequestHandler.error_message_format produces:
+    // the frontend and any script that logs the body saw this text before.
     format!(
-        "<html><head><title>Error response</title></head><body><h1>HTTP Status {code} - {}</h1><p>{message}</p></body></html>",
-        phrase(code)
+        "<!DOCTYPE HTML>\n<html lang=\"en\">\n    <head>\n        <meta charset=\"utf-8\">\n        \
+         <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n\
+         \x20       <p>Error code: {code}</p>\n        <p>Message: {}.</p>\n        \
+         <p>Error code explanation: {code} - {}.</p>\n    </body>\n</html>\n",
+        html_escape(message),
+        explain(code)
     )
 }
 
@@ -712,7 +790,8 @@ fn write_error(out: &mut BufWriter<&TcpStream>, code: u16, message: &str) -> std
     write_response(
         out,
         code,
-        &[("Content-Type", "text/html; charset=utf-8".to_string())],
+        // Exactly what http.server advertised for its error pages.
+        &[("Content-Type", "text/html;charset=utf-8".to_string())],
         error_body(code, message).as_bytes(),
     )
 }
@@ -832,9 +911,17 @@ enum Outcome {
     Close,
 }
 
+/// One open connection, released however it ends (keep-alive, close, drop).
+struct ConnGuard;
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        CONNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// One streaming viewer's slot in MAX_VIEWERS, released however the stream ends.
 struct ViewerGuard;
-
 impl Drop for ViewerGuard {
     fn drop(&mut self) {
         VIEWERS.fetch_sub(1, Ordering::AcqRel);
@@ -844,7 +931,7 @@ impl Drop for ViewerGuard {
 fn enter_viewer() -> Option<ViewerGuard> {
     let mut current = VIEWERS.load(Ordering::Relaxed);
     loop {
-        if current >= MAX_VIEWERS {
+        if current >= conf().max_viewers {
             return None;
         }
         match VIEWERS.compare_exchange_weak(
@@ -864,28 +951,52 @@ fn metrics_json(bridge: &Arc<Bridge>) -> String {
         let st = bridge.st.lock().unwrap();
         (st.connected, st.width, st.height, st.frames)
     };
+    let encoded = FRAMES_ENCODED.load(Ordering::Relaxed);
+    let encode_ns = ENCODE_NS.load(Ordering::Relaxed);
+    let encode_avg_ms = if encoded == 0 {
+        0.0
+    } else {
+        encode_ns as f64 / encoded as f64 / 1e6
+    };
+    let encode_last_ms = ENCODE_LAST_NS.load(Ordering::Relaxed) as f64 / 1e6;
+    // "queued" is a frame waiting in the encoder slot: 1 means the encoder is
+    // behind what the kernel sends — exactly what the coalescing hides.
+    let queued = bridge.enc.queued();
     format!(
-        "{{\"uptime_s\": {}, \"connected\": {}, \"width\": {}, \"height\": {}, \"frames\": {}, \
-         \"frames_in\": {}, \"frames_encoded\": {}, \"frames_dropped\": {}, \"viewers\": {}, \
-         \"max_viewers\": {}, \"refused_viewers\": {}, \"bytes_out\": {}}}",
+        "{{\"impl\": \"rust\", \"uptime_s\": {}, \"connected\": {}, \"width\": {}, \"height\": {}, \
+         \"frames\": {}, \"frames_in\": {}, \"frames_encoded\": {}, \"frames_dropped\": {}, \
+         \"viewers\": {}, \"max_viewers\": {}, \"refused_viewers\": {}, \"bytes_out\": {}, \
+         \"conns\": {}, \"queued\": {}, \"encode_ms_last\": {:.3}, \"encode_ms_avg\": {:.3}, \
+         \"encode_count\": {}, \"write_timeouts\": {}, \"write_timeout_s\": {}, \
+         \"viewer_width\": {}, \"jpeg_quality\": {}}}",
         uptime().as_secs(),
         connected,
         width,
         height,
         frames,
         FRAMES_IN.load(Ordering::Relaxed),
-        FRAMES_ENCODED.load(Ordering::Relaxed),
+        encoded,
         FRAMES_DROPPED.load(Ordering::Relaxed),
         VIEWERS.load(Ordering::Relaxed),
-        MAX_VIEWERS,
+        conf().max_viewers,
         REFUSED_VIEWERS.load(Ordering::Relaxed),
         BYTES_OUT.load(Ordering::Relaxed),
+        CONNS.load(Ordering::Relaxed),
+        if queued { 1 } else { 0 },
+        encode_last_ms,
+        encode_avg_ms,
+        encoded,
+        WRITE_TIMEOUTS.load(Ordering::Relaxed),
+        conf().write_timeout.as_secs(),
+        conf().viewer_max_width,
+        conf().jpeg_quality,
     )
 }
 
 fn handle_conn(stream: TcpStream, bridge: Arc<Bridge>) {
+    let _conn = ConnGuard;
     let _ = stream.set_nodelay(true); // control latency: Nagle off
-    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT)); // never block a thread forever
+    let _ = stream.set_write_timeout(Some(conf().write_timeout)); // never block a thread forever
     let read_stream = match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
@@ -1157,6 +1268,15 @@ fn ensure_fresh_jpeg(bridge: &Arc<Bridge>) -> Option<Arc<Vec<u8>>> {
     if w == 0 || h == 0 || src.is_empty() {
         return None;
     }
+    // One encode per frame, however many viewers ask at once: the loser of this
+    // lock re-checks freshness below and takes the winner's JPEG.
+    let _flight = bridge.catchup.lock().unwrap();
+    {
+        let st = bridge.st.lock().unwrap();
+        if st.jpeg.is_some() && st.jpeg_seq == st.frames {
+            return st.jpeg.clone();
+        }
+    }
     let mut jpg = Vec::with_capacity(64 << 10);
     let mut tmp = Vec::new();
     encode_frame(&src, w, h, &mut jpg, &mut tmp);
@@ -1230,7 +1350,17 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
         part.extend_from_slice(&jpg);
         part.extend_from_slice(b"\r\n");
         if out.write_all(&part).is_err() || out.flush().is_err() {
-            break; // viewer went away, or stopped reading for WRITE_TIMEOUT
+            // Either the viewer went away, or it stopped reading for the whole
+            // write timeout (a suspended tab). Count the second kind: it is a
+            // resource the limit has to absorb, not a client error.
+            let n = WRITE_TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 3 || n % 100 == 0 {
+                eprintln!(
+                    "[web-panel] viewer dropped after no write completed in {:?} ({n} so far)",
+                    conf().write_timeout
+                );
+            }
+            break;
         }
         BYTES_OUT.fetch_add(part.len() as u64, Ordering::Relaxed);
     }
@@ -1268,21 +1398,83 @@ fn install_signal_handlers() {
 #[cfg(not(unix))]
 fn install_signal_handlers() {}
 
+/// A limit from the environment, so a container can be tuned without a rebuild.
+fn env_of<T: std::str::FromStr>(name: &str) -> Option<T> {
+    match std::env::var(name) {
+        Ok(v) if !v.trim().is_empty() => match v.trim().parse() {
+            Ok(parsed) => Some(parsed),
+            Err(_) => {
+                eprintln!("[web-panel] {name}={v} is not a number: ignored");
+                None
+            }
+        },
+        _ => None,
+    }
+}
+
+fn clamp<T: PartialOrd + Copy>(v: T, lo: T, hi: T) -> T {
+    if v < lo {
+        lo
+    } else if v > hi {
+        hi
+    } else {
+        v
+    }
+}
+
 fn main() {
-    let mut panel_host = "127.0.0.1".to_string();
-    let mut panel_port: u16 = 27042;
-    let mut listen_host = "0.0.0.0".to_string();
-    let mut listen_port: u16 = 8080;
+    let mut panel_host: Option<String> = None;
+    let mut panel_port: Option<u16> = None;
+    let mut listen_host: Option<String> = None;
+    let mut listen_port: Option<u16> = None;
+    let mut max_viewers: Option<usize> = None;
+    let mut write_timeout: Option<u64> = None;
+    let mut jpeg_quality: Option<i32> = None;
+    let mut viewer_width: Option<u32> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
+        // One arm per flag: a CLI value wins over the environment, and a bad value
+        // stops startup instead of silently falling back to a default.
+        macro_rules! take {
+            ($name:expr) => {
+                match args.next() {
+                    Some(v) => v,
+                    None => {
+                        eprintln!("[web-panel] {} needs a value", $name);
+                        std::process::exit(2);
+                    }
+                }
+            };
+        }
+        macro_rules! take_num {
+            ($name:expr) => {
+                match take!($name).parse() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        eprintln!("[web-panel] {} got a value that is not a number", $name);
+                        std::process::exit(2);
+                    }
+                }
+            };
+        }
         match a.as_str() {
-            "--panel-host" => panel_host = args.next().unwrap_or(panel_host),
-            "--panel-port" => {
-                panel_port = args.next().and_then(|v| v.parse().ok()).unwrap_or(panel_port)
-            }
-            "--listen-host" => listen_host = args.next().unwrap_or(listen_host),
-            "--listen-port" => {
-                listen_port = args.next().and_then(|v| v.parse().ok()).unwrap_or(listen_port)
+            "--panel-host" => panel_host = Some(take!("--panel-host")),
+            "--panel-port" => panel_port = Some(take_num!("--panel-port")),
+            "--listen-host" => listen_host = Some(take!("--listen-host")),
+            "--listen-port" => listen_port = Some(take_num!("--listen-port")),
+            "--max-viewers" => max_viewers = Some(take_num!("--max-viewers")),
+            "--write-timeout" => write_timeout = Some(take_num!("--write-timeout")),
+            "--jpeg-quality" => jpeg_quality = Some(take_num!("--jpeg-quality")),
+            "--viewer-width" => viewer_width = Some(take_num!("--viewer-width")),
+            "--help" | "-h" => {
+                println!(
+                    "web-panel [--panel-host H] [--panel-port N] [--listen-host H] [--listen-port N]\n\
+                     \x20         [--max-viewers N] [--write-timeout SECONDS] [--jpeg-quality 1-100]\n\
+                     \x20         [--viewer-width PX]\n\
+                     Environment: IDROID_WEB_PANEL_MAX_VIEWERS, _WRITE_TIMEOUT, _JPEG_QUALITY,\n\
+                     _VIEWER_WIDTH, and IDROID_WEB_PANEL_IMPL=rust|python|auto in the entrypoint."
+                );
+                return;
             }
             other => {
                 eprintln!("unknown argument: {other}");
@@ -1290,6 +1482,52 @@ fn main() {
             }
         }
     }
+
+    let cfg = Config {
+        panel_host: panel_host.unwrap_or_else(|| "127.0.0.1".to_string()),
+        panel_port: panel_port.or(env_of("IDROID_WEB_PANEL_PORT")).unwrap_or(27042),
+        listen_host: listen_host.unwrap_or_else(|| "0.0.0.0".to_string()),
+        listen_port: listen_port.unwrap_or(8080),
+        // Ranges, not free numbers: 0 viewers would make every stream a 503, and an
+        // unbounded count is what the limit exists to prevent.
+        max_viewers: clamp(
+            max_viewers
+                .or(env_of("IDROID_WEB_PANEL_MAX_VIEWERS"))
+                .unwrap_or(8),
+            1,
+            64,
+        ),
+        write_timeout: Duration::from_secs(clamp(
+            write_timeout
+                .or(env_of("IDROID_WEB_PANEL_WRITE_TIMEOUT"))
+                .unwrap_or(20),
+            1,
+            600,
+        )),
+        viewer_max_width: clamp(
+            viewer_width
+                .or(env_of("IDROID_WEB_PANEL_VIEWER_WIDTH"))
+                .unwrap_or(720),
+            160,
+            4096,
+        ),
+        jpeg_quality: clamp(
+            jpeg_quality
+                .or(env_of("IDROID_WEB_PANEL_JPEG_QUALITY"))
+                .unwrap_or(82),
+            1,
+            100,
+        ),
+    };
+    println!(
+        "[web-panel] limits: max_viewers={} write_timeout={:?} viewer_width={} jpeg_quality={}",
+        cfg.max_viewers, cfg.write_timeout, cfg.viewer_max_width, cfg.jpeg_quality
+    );
+    let panel_host = cfg.panel_host.clone();
+    let panel_port = cfg.panel_port;
+    let listen_host = cfg.listen_host.clone();
+    let listen_port = cfg.listen_port;
+    let _ = CONF.set(cfg);
 
     let bridge = Arc::new(Bridge::new());
     {
