@@ -9762,7 +9762,7 @@ void aks_notify_lock_state() {
   } body{};
   static_assert(sizeof(body) == 84);
   body.content_size = sizeof body.message + sizeof body.argument;
-  body.notification_type = kIOServiceMessageNotificationType;
+  body.notification_type = 160;  // kIOServiceMessageNotificationType (kernel/battery.cpp)
   body.message = 0xe3ffd00du;  // kMiniAKSLockStateEvent
   std::lock_guard<std::mutex> hold(g_iter_lock);
   std::erase_if(g_interest, [&](Interest& c) {
