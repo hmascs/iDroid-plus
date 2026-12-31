@@ -24,7 +24,7 @@
   上游也没有 127.0.0.1:6969 的 anisette 服务。所以「App Store 登录」只在 Plus 的
   这条移植路径上，根因就是 2499 默认把内联钩子关了。
 
-## 2. 本轮改动（f4d9ad4）
+## 2. 本轮改动（0e56af90 / b5b5fdb5）
 
 `guest/storehooks/inject_store26.m`：
 
@@ -62,31 +62,85 @@
   tests/host/storehookarm64test.cpp -o /tmp/storehookarm64test && /tmp/storehookarm64test`
   → `storehookarm64test: 7 groups ok`（`-Wall -Wextra` 无警告）。
 - `sh -n scripts/test-host.sh` 通过。
-- CI（PR #3，head f4d9ad41）：APK run 53010600651（macOS 侧 `scripts/build-storehooks.sh`
-  实际用 xcrun clang 编译 `idroid-storehooks.dylib`），Test run 53010601064，
-  PR hygiene 53010600796。结果见下方「CI 结果」。
+- CI（PR #4，head 03600e87）：APK run 53015313378 test/APK 均绿（见下方「CI 结果」）。
 
 ## 4. CI 结果
 
-- PR：https://github.com/hmascs/iDroid-plus/pull/4 （head 0e56af90，从 13004d19 切出）。
+- PR：https://github.com/hmascs/iDroid-plus/pull/4 （head 03600e87，从 13004d19 切出，
+  共 4 个提交：0e56af90 / b5b5fdb5 / e9c668b3 / 03600e87）。
   - 第一次的 PR #3（head f4d9ad4）被关闭重开：缺 `Signed-off-by` 且
     `arm64_hook_pc.h` 的 SPDX 写成 GPL-3.0-or-later（storehooks 区域要求 MPL-2.0）；
     已用 `commit --amend -s` 修正后重新推成 PR #4（没有强推：先关 PR、删旧分支再推）。
   - 本地跑 `scripts/check-pr-hygiene.py --base 13004d19 --head HEAD`：DCO ok、SPDX ok；
     只剩一条与 main 同样存在的既存失败
     `gpu/patches/panvk/Do-not-use-DRM-syncobj-payload-copies-on-kbase.patch: missing Upstream-Status`
-    （在干净 main worktree 上 `--patches-only` 同样报）。
-- APK run `53010881095`（`pull_request`，head 0e56af90）：`ios-kept` 命中缓存后 `ios` 需要
-  在 Mac runner 上重新编（`guest/` 变了），排队中 → 完成后再回填是否编出
-  `idroid-storehooks.dylib`。
-- Test run `53010881122`：`build-host` 在 link `locktest` 时失败
-  `undefined symbol: idroid::proc::swap_policy_active(long)`（`kernel/proc.cpp:3116`
-  有定义，`locktest.cpp:1050` 引用）——这是 **main 上就有的失败**（main 最近一次 Test
-  run 52994844805 的 build-host / checks / guest 也都失败），与本分支无关；本机用同一组
-  参数（`-std=gnu++20 -O2 -fno-exceptions -fno-rtti -static -Wl,--gc-sections`）编
-  `tests/host/storehookarm64test.cpp` 并跑 → `storehookarm64test: 7 groups ok`。
-- PR hygiene run（head 0e56af90）：除上面那条既存 `gpu/patches/` 失败外应无本分支的新问题
-  （DCO/SPDX 本地已过）。
+    （在干净 main worktree 上 `--patches-only` 同样报）。PR hygiene run
+    `53015313370`（head 03600e87）同样只剩这一条。
+
+### 4.1 两个顺带修掉的 main 既存红（e9c668b3、03600e87）
+
+- **e9c668b3 `kernel: give swap_policy_active external linkage again`**：
+  f7599429 把 `swap_policy_active()` 定义在 `proc.cpp` 的匿名命名空间里（3051 行开的
+  `namespace {` 到 3456 才关），内部链接 → `proc.o` 不导出该符号 → `tests/host/locktest.cpp:1050`
+  链接失败 `undefined symbol: idroid::proc::swap_policy_active(long)` → **main 的 build-host
+  一直是红的**（run 52994844805 等）。把该函数（连注释）移到 `namespace {` 之前，
+  与 `proc.h` 的声明同层。行为不变。
+  - 验证：Test run `53012404231`（head e9c668b3）build-host **success**（之前同 job 失败）。
+- **03600e87 `tests: follow the three-minute boot grace and the crowded-guest daemon policy`**：
+  build-host 通了之后 local 作业跑完全部 host 测试，在 `procsignaltest` 失败：
+  `tight swap at 60-90s: daemon=0 managed extension=0`。原因是 f7599429 改了两条策略而没改该测试：
+  1. 启动宽限 60s → `kSwapPolicyBootGraceNs = 180s`（`swap_policy_active`）；
+  2. >6.5 GiB 机 `fg_daemon_pressure` 由 `swap>=45 && (pct<22 || …)` 改为
+     `swap>=45 && pct<28 && live_procs>140`（「仅 AVAIL 低」不再触发 daemon 清理）。
+  locktest 在 f7599429 里已更新（`swap_policy_active(180s)`、`live=235` 等），`procsignaltest`
+  被漏了。修法（只改测试，不改策略）：
+  - 在 shed 段的 `run(0,60,5)` 前先做一次
+    `fake_now = start - (p::kSwapPolicyBootGraceNs / kSec - 60) * kSec; p::shed_under_pressure();`
+    让 `first_ns`（boot 时刻）提前两分钟 → 宽限正好在 60s 结束，下面 60/75/90s 窗口全部保持原义；
+  - high_swap 段之前把 guest 进程表填 150 个（`procs[100..250)`），使 live=151>140 满足新策略
+    （原测试该段 live=1；旧策略靠 `pct<22` 就进 fg 分支）。
+  - 依据：先用 Python 逐行复刻 `shed_under_pressure`（`shed_tier`/`swap_pressure_policy`/
+    `idle_exit_policy`/`is_reapable_*`/两个 history，`/tmp/sim_shed.py` 不在仓库）
+    在旧策略（d75f86af）下跑出全部 19 个断言与测试期望一致，再切到新策略验证上述两处改动后
+    19 个断言也全部一致，才动代码；没有盲猜。
+  - 验证：Test run `53015313443`（head 03600e87）**local success**（Host tests + locktest
+    全部通过，Probe ikernel 也过）、build-host success、build-ikernel success、plan success。
+  - 该 run 里仍红的两项均为 **main 上既存、与本分支无关**：
+    - `checks`（Host Python tests）：`Ran 268 tests … FAILED (failures=4, errors=3, skipped=18)`，
+      失败用例 `test_delete_resume.test_app_start_frees_what_a_deletion_left`、
+      `test_firmware_metered.test_wifi_lost_during_the_download`、
+      `test_update_check.test_empty_and_legacy_null_etags`、`test_android_folder.test_folder_lifecycle`、
+      `test_camera_link.test_listener_lifecycle`、`test_mac_apps_cleanup.test_cleanup_behavior`、
+      `test_screen_pin.test_refusal_does_not_end_the_app`（与 storehooks/proc 无关）。
+    - `guest`：`FAILED  persona`（其余全 ok）。main 在 f7599429 之前的 Test run `52939379127`
+      （head d75f86af）的 guest 作业同样 `FAILED  persona`。
+
+### 4.2 APK（macOS clang 真编）
+
+- APK run `53012404196`（`pull_request`，head e9c668b3）：`ios` 作业 **completed success**
+  （2026-12-31T18:06:06Z → 18:14:40Z），step 7「Guest hooks, unified daemon, …」success，
+  日志里有：
+  - `scripts/build-storehooks.sh` 执行，`guest/storehooks/inject_store26.m` 编译（只有
+    deprecated/unused-function 警告：`HTTPShouldUsePipelining`、`rw_dd_parse_guid6_hex`、
+    `rw_dd_build_serial_bytes`、`rw_dd_compute_disk_usage`、`rw_store_log_should_tee`、
+    `rw_dd_is_safe_req_body_key`、`rw_fp_select_volume_role`），
+  - `build/guest-storehooks/idroid-storehooks.dylib` 373008 字节、
+    `idroid-fphooks.dylib` 88208 字节生成，Pack + upload-artifact success。
+  - 该 run 在 18:14:42 起的 `build`（Linux 打包）作业被 18:15 的后续推送按 PR
+    `cancel-in-progress` 取消，所以 run 级结论是 `cancelled`；`ios` 作业级是 success。
+- APK run `53015313378`（head 03600e87）：**run 级 completed success**（`ios-kept` 命中缓存，
+  `ios` skipped，`build` 18:16:37→18:22:19 success，`release`/`beta` skipped）。
+
+### 4.3 构建命令与结果（本机可复现部分）
+
+- `g++ -std=gnu++20 -O2 -Wall -Wextra -fno-exceptions -fno-rtti tests/host/storehookarm64test.cpp`
+  → `storehookarm64test: 7 groups ok`（带 `-static -Wl,--gc-sections` 也过）。
+- `gcc -std=gnu11 -Werror -I. /tmp/hdrc.c`（含 `arm64_hook_pc.h`）→ 过。
+- `g++ -fsyntax-only tests/host/procsignaltest.cpp` → 无指向该文件的错误
+  （只有本机 x86 头 `trap.h`/`signals.h` 的 aarch64 断言错误，host 侧本来就编不了该文件）。
+- `sh -n scripts/test-host.sh`；`python3 -m unittest discover -s scripts -p 'test_*.py'`
+  → 192 OK（本地）；`python3 scripts/check-pr-hygiene.py --base 13004d19 --head HEAD`
+  → DCO/SPDX ok，只剩 `gpu/patches/…kbase.patch` 既存失败。
 
 ## 5. 未验证风险 / 回滚
 
