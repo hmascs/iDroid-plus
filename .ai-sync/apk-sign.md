@@ -80,3 +80,10 @@
 - 核验：`apksigner` V3 证书 `72d727d4…`；`zipalign -P 16` PASS；`aapt2` 显示 versionCode 2496、`USE_BIOMETRIC`、新资源 `settings_bootstrap_local_install/_invalid/_too_large/_unavailable`；APK 内 `assets/daemons/idroid-daemon` 与 CI 新产物哈希一致、`assets/daemons/idroid-status-bar.dylib` 与 `071621bc…` 一致。
 - 交付：`/workspace/iDroid-plus-0.14.1-2496-signed.apk`，sha256 `e0a4bf06b287949b1ea97a6cb510d0dd64113c6b0876013a55076ded57865381`；同名 `.sha256`。
 - 待真机确认：① 网络可用时重新安装引导环境，应看到重试提示；② 设置 → 引导环境 → “从文件安装…” 选本地 `wiki.qaq.irisin_5.3.2_iphoneos-arm64e.deb` 应能完成安装（对应 guest `bootstrap.install` 的 `package_path`）。
+
+## 里程碑 2026-12-31 20:45 GMT+8 — 修复 RootHide 引导环境安装 launchd 147
+
+- 真机反馈（用户安装本地 Irisin 5.3.2 arm64e 包）：`引导环境安装失败 / 无法安装引导环境`，`launchd rejected 1 path(s): ["/var/containers/Bundle/Application/.jbroot-000114514191980C/Library/LaunchDaemons/wiki.qaq.irisind.plist"]: { code = 147; message = "The specified service did not ship in the requestor's bundle"; }`。错误由 `GuestIrisinInstaller.performInstall` 末尾 `loadServices(..., load: true)`（IcliKit → launchd RoutineLoad，DomainCaller，legacy-load）抛出，随后回滚安装。
+- 根因：iOS 27.3 的 launchd 对 system 域 bootstrap 增加校验，调用者需持有 entitlement `com.apple.private.xpc.launchd.system-job-bootstrap`，否则返回 147；idroid-daemon 的签名 entitlements 缺该键（vphone-cli PR #1338 于 2026-12-25 记录了同一问题与同名修复，其测试机同为 iOS 27.3 24C69、同一 `.jbroot-000114514191980C` 路径）。
+- 修复：`guest/daemon/Configuration/VPhoneDaemon.entitlements` 加入该键（true），由 `scripts/build-daemon.sh` 重签 `idroid-daemon`/`idroid-daemon-tvos`。需 CI `ios` 重编（缓存 key 覆盖 `guest/` 会失效）后重新打包。
+- 尚未验证：改动未在真机测试；派生影响是引导环境装好之后，Irisin 包脚本里的 bootstrap `launchctl` 未带该 entitlement，可能在未来装包时再次遇到 147（vphone-cli 的 PR 亦提到 owngoal-bootstrap 的 postinst 因此失败）。先交付本修复，后续若复现再处理 bootstrap launchctl。

@@ -118,3 +118,9 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - 验证：`check-translations.py` 通过（values-zh 882/882）；Android 侧 `0.14.1 (2496)` 预构建 `BUILD SUCCESSFUL`；Swift 改动待 CI `ios` 重编（缓存 key 随 `guest/` 变化）。
 - [x] 0.14.1 (2496) 已交付：CI `ios`（run `52960254544`）重编 `idroid-daemon`（sha256 `0fe31a5a…`，含 `Download attempt `），重打 2496（122,566,078 字节，sha256 `e0a4bf06…`）；`apksigner` V3 `72d727d4…`、`zipalign -P 16` 通过，APK 内 daemon 与 status-bar 插件哈希均与 CI 产物一致。
 - [ ] 待真机验证：引导环境安装（重试提示与“从文件安装…”）与主屏间距。
+
+### 2026-12-31 引导环境安装失败于 launchd 147（iOS 27.3 system-job-bootstrap 权限）
+
+- 真机（RootHide 布局，本地 arm64e 包）安装弹窗：`launchd rejected 1 path(s): ["/var/containers/Bundle/Application/.jbroot-000114514191980C/Library/LaunchDaemons/wiki.qaq.irisind.plist"] { code = 147; message = "The specified service did not ship in the requestor's bundle"; }`。这是 `performInstall` 中 `loadServices([installedPlist.path], load: true, override: false)` 抛出的错误：`IcliKit` 以 `DomainCaller` 向 launchd 发送 legacy-load（RoutineLoad 800）。原因是 iOS 27.3 的 launchd 要求发起 system 域 bootstrap 的 root 调用者持有 `com.apple.private.xpc.launchd.system-job-bootstrap`，否则返回 147（见 vphone-cli PR #1338 的记录，其 `VPhoneDaemon.entitlements` 也加了同一键）。
+- 修复：`guest/daemon/Configuration/VPhoneDaemon.entitlements` 增加 `com.apple.private.xpc.launchd.system-job-bootstrap = true`。`scripts/build-daemon.sh` 用该文件给 iOS/tvOS 的 `idroid-daemon` 重签，随 APK 内置；改动 `guest/` 会使 CI 的 `ios` 缓存失效重编。
+- 注意：Irisin 安装完成后，其包脚本调用的 bootstrap `launchctl` 自身没有该 entitlement；若后续安装包时 `launchctl` 仍报 147，需要另行给 bootstrap 的 `launchctl` 加签（属 Irisin/引导环境包内文件，不在本仓库构建范围）。本次先修复引导环境安装本身。
