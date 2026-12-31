@@ -193,9 +193,6 @@ def print_report(rows, pending, overlaps, markdown, base, dry):
                 if r["conflicts"]:
                     notes.append("合并冲突 %s" % "、".join(
                         "`%s`" % f for f in r["conflicts"]))
-                advice = merge_advice(r)
-                if advice:
-                    notes.append(advice)
                 state = "；".join(notes) if notes else "可干净合并"
                 print("| `%s` | %d | 落后 %d | %s | %s |"
                       % (r["branch"], len(r["ahead"]), r["behind"],
@@ -203,6 +200,12 @@ def print_report(rows, pending, overlaps, markdown, base, dry):
             else:
                 print("| `%s` | 0（已合入） | 落后 %d | 无待合并改动 | %s |"
                       % (r["branch"], r["behind"], r["updated"]))
+        advice = [(r["task"], merge_advice(r)) for r in pending]
+        advice = [(task, note) for task, note in advice if note]
+        if advice:
+            print()
+            for task, note in advice:
+                print("`%s`：%s。" % (task, note))
         if overlaps:
             print("\n| 分支 A | 分支 B | 共同修改的代码文件 |")
             print("|---|---|---|")
