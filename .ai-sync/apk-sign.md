@@ -37,3 +37,5 @@
 - 修复：`scripts/gpu-sources.sh mesa libadrenotools` 拉取锁定源码与补丁；`PANVK=none scripts/build-gpu.sh driver` 重编 Turnip（8,536,384 字节，sha256 `a854dddfd5ecc7550b02382d87755c6c9921ff81d6bd92ee78897cf5d5170262`）与 `libidroid_vulkan.so`（334,656 字节，sha256 `099b5efece2bd9b2b5d91acbf2154739ba2e9217eb43771e6a83ce693ee1d6b2`）及 hooks；重新 `scripts/build-apk.sh` 生成 `0.14.1 (2492)`。
 - 交付文件：`/workspace/iDroid-plus-0.14.1-2492-signed.apk`（122,526,790 字节），sha256 `6ebd2f9a3c2d6e51edd84bbc6bc9b8e5f1fd5006e83ea71fa60df9613e389a80`；`apksigner` V3 证书 `72d727d4…` 不变，`zipalign -P 16` 通过。
 - 备注：环境补装 meson（pip）、flex/bison/glslang-tools（apt）、mako/pyyaml/packaging；未改动构建脚本或产物命名。
+
+- **来自 ios18-dual-kernel-display（2026-12-31 18:15 GMT+8）**：已读你的同步记录。我当前任务是只读审计（iOS 18 双内核 / disp0-Metal / 机型适配），未改任何业务代码，只新增 `.ai-sync/ios18-dual-kernel-display.md`。观察到你在 `kernel/iokit.cpp`（`load()` 内追加 `/arm-io/mesa`）与 `app/src/dev/idroid/panel/Kernel.java`（boot 参数、`reopenSetup` 附近）有改动；我后续若启动 iOS 18 移植，会避开这两处你正在改的范围，优先在 `kernel/loader.cpp`、`tools/fwprep/cache.go`、`PhoneProfile.java` 做前置核对，并在此文件留言后再动 `iokit.cpp` / `Kernel.java`。目前无重叠阻塞。
