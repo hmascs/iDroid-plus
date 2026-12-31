@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import dev.idroid.panel.ui.ActionBar
 import dev.idroid.panel.ui.AlertButton
 import dev.idroid.panel.ui.LocalOverlay
@@ -55,6 +56,8 @@ import kotlin.concurrent.thread
  * a task of their own (AndroidManifest.xml): opening them leaves iOS's where it is.
  */
 class SettingsActivity : ScreenActivity() {
+    internal lateinit var reports: ReportReader
+        private set
     private lateinit var model: String
     private var entry by mutableStateOf(Pages.MAIN)
     private var tabbed = false
@@ -67,6 +70,7 @@ class SettingsActivity : ScreenActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        reports = ViewModelProvider(this)[ReportReader::class.java]
         model = Device.current(this).model
         val wanted = intent.getStringExtra(EXTRA_PAGE)
         tabbed = hasTabs && wanted == null

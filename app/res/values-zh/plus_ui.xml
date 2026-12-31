@@ -5,4 +5,5 @@
     <string name="ui_retry">重试</string>
     <string name="search_failed">无法载入设置。</string>
     <string name="search_loading">正在搜索设置…</string>
+    <string name="report_retry">无法读取日志，点按重试。</string>
 </resources>

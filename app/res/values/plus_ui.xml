@@ -5,4 +5,5 @@
     <string name="ui_retry">Try again</string>
     <string name="search_failed">Could not load settings.</string>
     <string name="search_loading">Searching settings…</string>
+    <string name="report_retry">Could not read the log. Tap to try again.</string>
 </resources>

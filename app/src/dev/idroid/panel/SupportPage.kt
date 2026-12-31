@@ -17,7 +17,12 @@ import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SwitchItem
 import java.io.File
-import java.io.IOException
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.concurrent.thread
 
 /** What there is for a system that does not do as it should: to tell of it, to look into it, to mend it. */
@@ -25,7 +30,6 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
     override val title = R.string.settings_cat_support
 
     private val diagnostics = BootDiagnostics()
-    private var reading = false
 
     override fun shown() {
         LocalLogs.ensure(a)
@@ -38,6 +42,11 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
     override fun left() = diagnostics.pause()
 
     override fun settle() {
+        if (a.isDestroyed || a.isFinishing) return
+        a.reports.take(device)?.let { result ->
+            if (result.preview != null) preview(result.preview) else crashes(result.entries.orEmpty())
+            return
+        }
         val zip = Logs.take(device) ?: return
         LogShare.share(a, zip)
     }
@@ -49,6 +58,22 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
         val access = LocalLogs.hasAccess(a)
         val busy = Logs.busy(device)
         val failure = Logs.failure(device)
+        val report = a.reports.forDevice(device)
+        fun reportRow(title: Int, keywords: String): RowItem {
+            val mine = report?.title == title
+            val loading = mine && report?.reading == true
+            val failed = mine && report?.failed == true
+            return RowItem(
+                text(title),
+                when {
+                    loading -> text(if (title == R.string.logs_text) R.string.logs_collecting else R.string.crashes_reading)
+                    failed -> text(R.string.report_retry)
+                    else -> null
+                },
+                mark = if (loading) Mark.BUSY else if (failed) Mark.FAILED else Mark.NEXT,
+                enabled = report?.reading != true, keywords = keywords,
+            ) { a.reports.read(a.applicationContext, device, title) }
+        }
         add(Section(
             listOf(
                 link(R.string.settings_feedback, keywords = "feedback github issue bug 反馈 报告", onClick = ::report),
@@ -56,9 +81,9 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
                     text(R.string.settings_logs),
                     if (busy) text(R.string.logs_collecting) else failure?.let { a.getString(R.string.logs_failed, it) },
                     mark = if (busy) Mark.BUSY else if (failure != null) Mark.FAILED else Mark.NEXT,
-                    keywords = "zip diagnostic kernel export 诊断 导出",
+                    enabled = !busy, keywords = "zip diagnostic kernel export 诊断 导出",
                 ) { Logs.collect(a, device) },
-                link(R.string.logs_text, keywords = "preview 预览", onClick = ::preview),
+                reportRow(R.string.logs_text, "preview 预览"),
             ),
             footer = text(R.string.settings_logs_privacy),
         ))
@@ -88,7 +113,7 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
                 link(R.string.net_check, keywords = "connectivity dns 联网") { NetworkCheck.show(a, device) }.takeIf { ios },
                 link(R.string.diag_title, keywords = "fps stats 帧率 统计") { diagnostics.show(a) },
                 link(R.string.exit_title, keywords = "exit report crash 退出 崩溃") { ExitReport.preview(a) },
-                link(R.string.crashes_title, keywords = "launchd jetsam 闪退", onClick = ::crashes).takeIf { ios },
+                reportRow(R.string.crashes_title, "launchd jetsam 闪退").takeIf { ios },
             ),
             header = text(R.string.settings_developer_diagnostics),
         ))
@@ -125,55 +150,63 @@ internal class SupportPage(a: SettingsActivity) : SettingsPage(a) {
     }
 
     /** What of the logs fits in a report, to be read and changed before it is shared. */
-    private fun preview() {
-        if (reading) return
-        reading = true
-        val app = a.applicationContext
-        thread(name = "log-preview") {
-            val text = LogShare.excerpt(app)
-            a.runOnUiThread {
-                reading = false
-                if (a.isFinishing || a.isDestroyed) return@runOnUiThread
-                val editor = Dialogs.field(a).apply {
-                    maxLines = 10
-                    textSize = 13f
-                    isSaveEnabled = false
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-                        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                    filters = arrayOf(InputFilter.LengthFilter(40000))
-                    setText(text)
-                }
-                Dialogs.builder(a).setTitle(R.string.logs_text).setMessage(R.string.logs_text_detail).setView(editor)
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.exit_share) { _, _ -> LogShare.shareSummary(a, editor.text.toString()) }
-                    .show()
-            }
+    private fun preview(text: String) {
+        val editor = Dialogs.field(a).apply {
+            maxLines = 10
+            textSize = 13f
+            isSaveEnabled = false
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            filters = arrayOf(InputFilter.LengthFilter(40000))
+            setText(text)
         }
+        Dialogs.builder(a).setTitle(R.string.logs_text).setMessage(R.string.logs_text_detail).setView(editor)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.exit_share) { _, _ -> LogShare.shareSummary(a, editor.text.toString()) }
+            .show()
     }
 
-    /** Read only when opened. No archive, saved history or share intent. */
-    private fun crashes() {
-        val log = File(device.home(a), "ikernel.log")
-        val dialog = Dialogs.builder(a).setTitle(R.string.crashes_title).setMessage(R.string.crashes_reading)
+    private fun crashes(found: List<AppCrashes.Entry>) {
+        val report = buildList {
+            add(a.getString(R.string.crashes_scope, AppCrashes.GROUPS, AppCrashes.LIMIT / 1024))
+            if (found.isEmpty()) add(a.getString(R.string.crashes_empty))
+            for (e in found) add(a.getString(
+                if (e.extension) R.string.crashes_extension else R.string.crashes_app, e.process, e.signal, e.count,
+            ))
+        }.joinToString("\n\n")
+        Dialogs.builder(a).setTitle(R.string.crashes_title).setMessage(report)
             .setPositiveButton(android.R.string.ok, null).show()
-        thread(name = "app-crashes") {
-            val found = try {
-                AppCrashes.read(log)
-            } catch (_: IOException) {
-                null
-            } catch (_: RuntimeException) {
-                null
+    }
+}
+
+/** Survives rotation without holding an Activity or saving a log excerpt in the instance state. */
+internal class ReportReader : ViewModel() {
+    class Report(
+        val device: Device, val title: Int, val reading: Boolean = false, val failed: Boolean = false,
+        val preview: String? = null, val entries: List<AppCrashes.Entry>? = null,
+    )
+
+    private var current by mutableStateOf<Report?>(null)
+    fun forDevice(device: Device) = current?.takeIf { it.device == device }
+
+    fun take(device: Device) = forDevice(device)?.takeIf { !it.reading && !it.failed }?.also { current = null }
+
+    fun read(app: Context, device: Device, title: Int) {
+        if (forDevice(device)?.reading == true) return
+        val request = Report(device, title, reading = true)
+        current = request
+        viewModelScope.launch {
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    if (title == R.string.logs_text) Report(device, title, preview = LogShare.excerpt(app))
+                    else Report(device, title, entries = AppCrashes.read(File(device.home(app), "ikernel.log")))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Report(device, title, failed = true)
             }
-            a.runOnUiThread {
-                if (a.isDestroyed || !dialog.isShowing) return@runOnUiThread
-                dialog.setMessage(if (found == null) a.getString(R.string.crashes_failed) else buildList {
-                    add(a.getString(R.string.crashes_scope, AppCrashes.GROUPS, AppCrashes.LIMIT / 1024))
-                    if (found.isEmpty()) add(a.getString(R.string.crashes_empty))
-                    for (e in found) add(a.getString(
-                        if (e.extension) R.string.crashes_extension else R.string.crashes_app, e.process, e.signal, e.count,
-                    ))
-                }.joinToString("\n\n"))
-            }
+            if (current === request) current = result.takeIf { device == Device.current(app) }
         }
     }
 }
