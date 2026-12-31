@@ -79,6 +79,9 @@ func TestWriteIdentityDevices(t *testing.T) {
 			"hostname=Mac",
 			"panel_width=2560", "panel_height=1600", "panel_ppi=227",
 		}},
+		{"iPhone14,8", "D28AP", "D28", []string{
+			"panel_width=1284", "panel_height=2778", "panel_ppi=458",
+		}},
 		{"iPad14,1", "iPad14,1", "iPad14,1", []string{
 			"hostname=iPad",
 			"panel_width=1488", "panel_height=2266", "panel_ppi=326",

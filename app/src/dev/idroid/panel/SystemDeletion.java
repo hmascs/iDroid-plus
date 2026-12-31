@@ -12,8 +12,8 @@ import android.widget.Toast;
  * background, some gigabytes of them, also where the app was ended in it.
  */
 final class SystemDeletion {
-    /** Whether a system is being deleted, on the main thread. */
-    static boolean running;
+    /** Written on the main thread, also read by a phone switch on a worker. */
+    static volatile boolean running;
 
     private SystemDeletion() { }
 

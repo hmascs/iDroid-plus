@@ -62,14 +62,16 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 	}
 	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
 	for _, tc := range []struct {
-		build, uuid string
-		layout      cameraLayout
-		other       cameraLayout
-		static      int
+		model, build, uuid string
+		layout             cameraLayout
+		other              cameraLayout
+		static             int
 	}{
-		{phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
-		{phoneBuild, phone273CacheUUID, camera273, camera272, 50},
-		{phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
+		{phoneDevice, phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
+		{phoneDevice, phoneBuild, phone273CacheUUID, camera273, camera272, 50},
+		{phonePlusDevice, phone272Build, phonePlus272CacheUUID, camera272, camera273, len(codePatches)},
+		{phonePlusDevice, phoneBuild, phonePlus273CacheUUID, camera273, camera272, 50},
+		{phoneDevice, phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
 	} {
 		id, err := hex.DecodeString(tc.uuid)
 		if err != nil || len(id) != 16 {
@@ -78,9 +80,11 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		if err := os.WriteFile(main, append(make([]byte, 0x58), id...), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, build := range []string{phone272Build, phoneBuild, "unknown"} {
-			if err := checkPhoneCache(dir, build); (err == nil) != (build == tc.build) {
-				t.Fatalf("cache %s checked as %s: %v", tc.build, build, err)
+		for _, model := range []string{phoneDevice, phonePlusDevice, "unknown"} {
+			for _, build := range []string{phone272Build, phoneBuild, "unknown"} {
+				if err := checkPhoneCache(dir, model, build); (err == nil) != (model == tc.model && build == tc.build) {
+					t.Fatalf("cache %s %s checked as %s %s: %v", tc.model, tc.build, model, build, err)
+				}
 			}
 		}
 		selectCodePatches(dir)
@@ -136,7 +140,65 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 	if err := os.Truncate(main, 0x60); err != nil {
 		t.Fatal(err)
 	}
-	if checkPhoneCache(dir, phone272Build) == nil {
+	if checkPhoneCache(dir, phoneDevice, phone272Build) == nil {
 		t.Fatal("accepted short cache header")
+	}
+}
+
+func TestPhonePlusInstallTargets(t *testing.T) {
+	for _, tc := range []struct {
+		build, system, cryptex, app string
+		size                        int64
+		treeSize                    uint64
+	}{
+		{"24B156", "141-10147-223.dmg.aea", "141-10943-234.dmg.aea", "141-08824-252.dmg", 11434857900, 49433},
+		{"24C101", "141-82286-107.dmg.aea", "141-81573-114.dmg.aea", "141-82350-115.dmg", 11564923858, 49434},
+	} {
+		fw, err := installFirmware(phonePlusDevice, tc.build, false)
+		if err != nil || fw.systemImage != tc.system || fw.cryptexImage != tc.cryptex || fw.appCryptexImage != tc.app ||
+			fw.ipswSize != tc.size || fw.deviceTree != "DeviceTree.d28ap.im4p" || fw.deviceTreeSize != tc.treeSize {
+			t.Fatalf("%s: firmware = %+v, err = %v", tc.build, fw, err)
+		}
+		if _, err = installFirmware(phonePlusDevice, tc.build, true); (err == nil) != (tc.build == phoneBuild) {
+			t.Errorf("upgrade to %s: %v", tc.build, err)
+		}
+	}
+	for _, model := range []string{"iPhone14,3", "iPhone14,6", "iPhone15,2", "iPhone15,3", "iPhone14,8/.."} {
+		if _, err := installFirmware(model, phoneBuild, false); err == nil {
+			t.Fatalf("accepted unverified device %s", model)
+		}
+	}
+	if _, err := installFirmware(phonePlusDevice, "24C100", false); err == nil {
+		t.Fatal("accepted unverified build")
+	}
+}
+
+func TestPlusOverlayIdentity(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	old, newer := codePatches, patchesByCache[phone273CacheUUID]
+	defer func() { codePatches, patchesByCache[phone273CacheUUID] = old, newer }()
+	b := patchCacheFile(0x48)
+	le.PutUint32(b[0x40+28:], 5)
+	sum := sha256.Sum256(b[0x1040:0x1044])
+	p := codePatch{cpuSubcache: ".01", addr: 0x10040, sum: hex.EncodeToString(sum[:]), words: []uint32{1}}
+	if err := os.WriteFile(main+".01", b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	codePatches = []codePatch{p}
+	p.words = []uint32{2}
+	patchesByCache[phone273CacheUUID] = []codePatch{p}
+	for id, word := range map[string]string{phonePlus272CacheUUID: "00000001", phonePlus273CacheUUID: "00000002"} {
+		raw, _ := hex.DecodeString(id)
+		if err := os.WriteFile(main, append(make([]byte, 0x58), raw...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := saveCPUOverlay(dir); err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, cpuFile))
+		if err != nil || string(got) != "uuid "+id+"\n10040 "+word+"\nend\n" {
+			t.Fatalf("wrong overlay or aliased uuid: %q %v", got, err)
+		}
 	}
 }

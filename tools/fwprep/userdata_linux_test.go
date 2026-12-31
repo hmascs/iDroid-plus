@@ -121,7 +121,7 @@ func TestDataUpgrade(t *testing.T) {
 	if err := os.WriteFile(p, []byte("original"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateData("root", "root.new"); err != nil {
+	if err := migrateData("root", "root.new", phoneDevice); err != nil {
 		t.Fatal(err)
 	}
 	check := func(path, want string) {
@@ -230,4 +230,77 @@ func TestDataImport(t *testing.T) {
 	check(filepath.Join(dir, photo), "current")
 	check("root/sbin/launchd", "SYSTEM ONLY")
 	check("root/private/preboot/firmware.dmg", "NEVER EXPORT")
+}
+
+func TestDataPhoneIsolation(t *testing.T) {
+	t.Chdir(t.TempDir())
+	active := volumeFixture(t, "root", phone272Version, phone272Build)
+	next := volumeFixture(t, "root.new", phoneVersion, phoneBuild)
+	id := func(root, machine string) {
+		t.Helper()
+		dir := filepath.Join(root, registryDir)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeIdentity(dir, identityTree(map[string]string{"model": machine})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An older 14 can lack a machine sidecar. No Plus can.
+	if checkInstalledModel("root", phonePlusDevice) == nil || checkInstalledModel("root", phoneDevice) != nil {
+		t.Fatal("incorrect legacy fallback")
+	}
+	id("root", phonePlusDevice)
+	if err := os.WriteFile(filepath.Join(active, "mobile/Documents/photo"), []byte("plus"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"version", "export", "size", "verify", "import", "undo", "publish", "rollback"} {
+		if userData([]string{op, phoneDevice}) == nil {
+			t.Errorf("%s allowed a different machine", op)
+		}
+	}
+	if migrateData("root", "root.new", phoneDevice) == nil {
+		t.Fatal("cross-device migration accepted")
+	}
+	if err := install([]string{"-root", "root.new", "-firmware", ".", "-ikernel", "unused", "-upgrade", "-device", phoneDevice}); err == nil {
+		t.Fatal("cross-device upgrade accepted")
+	}
+	if _, err := dataVolume("root.new"); err != nil {
+		t.Fatalf("rejected upgrade damaged staging: %v", err)
+	}
+	var archive bytes.Buffer
+	if err := exportData(active, phonePlusDevice, phone272Build, &archive); err != nil {
+		t.Fatal(err)
+	}
+	if readData(bytes.NewReader(archive.Bytes()), "", phoneDevice, phone272Build, 1<<20) == nil {
+		t.Fatal("accepted a different machine's backup")
+	}
+	if err := readData(bytes.NewReader(archive.Bytes()), "", phonePlusDevice, phone272Build, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateData("root", "root.new", phonePlusDevice); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(next, "mobile/Documents/photo")); err != nil || string(b) != "plus" {
+		t.Fatalf("lost photo: %q %v", b, err)
+	}
+	id("root.new", phoneDevice)
+	if userData([]string{"publish", phonePlusDevice}) == nil {
+		t.Fatal("published a different machine's system")
+	}
+	id("root.new", phonePlusDevice)
+	if err := userData([]string{"publish", phonePlusDevice}); err != nil {
+		t.Fatal(err)
+	}
+	id("root.previous", phoneDevice)
+	if userData([]string{"rollback", phonePlusDevice}) == nil {
+		t.Fatal("restored a different machine's system")
+	}
+	id("root.previous", phonePlusDevice)
+	if err := userData([]string{"rollback", phonePlusDevice}); err != nil {
+		t.Fatal(err)
+	}
+	if v, b, err := systemRelease("root"); err != nil || v != phone272Version || b != phone272Build {
+		t.Fatalf("wrong restored version: %s %s %v", v, b, err)
+	}
 }

@@ -48,8 +48,18 @@ final class AndroidFolder {
         return c.getSharedPreferences("shared-folders", Context.MODE_PRIVATE);
     }
 
+    private static String key(Context c, Device device) {
+        return device == Device.PHONE ? PhoneProfiles.current(c).key(device.name()) : device.name();
+    }
+
+    // A document picker can return after a different guest has been selected.
+    private static int picker(Context c, Device device) {
+        return device == Device.PHONE ? PICK + 1 + PhoneProfiles.current(c).ordinal() : PICK;
+    }
+
     static void choose(Activity a, Device device) {
-        String saved = prefs(a).getString(device.name(), null);
+        int request = picker(a, device);
+        String saved = prefs(a).getString(key(a, device), null);
         Dialogs.Builder dialog = Dialogs.builder(a)
                 .setTitle(R.string.folder_title)
                 .setMessage(saved == null ? R.string.folder_detail : R.string.folder_title)
@@ -57,7 +67,7 @@ final class AndroidFolder {
                     Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                             .addFlags(READ | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
                     try {
-                        a.startActivityForResult(pick, PICK);
+                        a.startActivityForResult(pick, request);
                     } catch (android.content.ActivityNotFoundException e) {
                         Toast.makeText(a, R.string.ipa_no_picker, Toast.LENGTH_LONG).show();
                     }
@@ -81,12 +91,14 @@ final class AndroidFolder {
     }
 
     static void picked(Activity a, int request, int result, Intent data) {
-        if (request != PICK || result != Activity.RESULT_OK || data == null || data.getData() == null) return;
+        Device device = Device.current(a);
+        if (!device.ios() || request != picker(a, device)
+                || result != Activity.RESULT_OK || data == null || data.getData() == null) return;
         Uri tree = data.getData();
         if (!DocumentsContract.isTreeUri(tree)) return;
         try {
             a.getContentResolver().takePersistableUriPermission(tree, READ);
-            set(a, Device.current(a), tree.toString());
+            set(a, device, tree.toString());
             Toast.makeText(a, R.string.folder_ready, Toast.LENGTH_LONG).show();
         } catch (SecurityException e) {
             Toast.makeText(a, R.string.folder_failed, Toast.LENGTH_LONG).show();
@@ -95,8 +107,9 @@ final class AndroidFolder {
 
     private static void set(Context c, Device device, String tree) {
         SharedPreferences p = prefs(c);
-        String old = p.getString(device.name(), null);
-        p.edit().putString(device.name(), tree).apply();
+        String key = key(c, device);
+        String old = p.getString(key, null);
+        p.edit().putString(key, tree).apply();
         if (tree == null) stop(device);
         else new Thread(() -> start(c, device), "Start shared folder").start();
         if (old != null && !p.getAll().containsValue(old)) {
@@ -119,7 +132,8 @@ final class AndroidFolder {
     static synchronized void start(Context context, Device device) {
         if (!device.ios()) return;
         Context app = context.getApplicationContext();
-        String saved = prefs(app).getString(device.name(), null);
+        String key = key(app, device);
+        String saved = prefs(app).getString(key, null);
         if (saved == null || !app.getContentResolver().getPersistedUriPermissions().stream()
                 .anyMatch(p -> p.isReadPermission() && saved.equals(p.getUri().toString()))) {
             stop(device);
@@ -148,7 +162,7 @@ final class AndroidFolder {
                 for (;;) {
                     LocalSocket client = server.accept();
                     try {
-                        readers.execute(() -> serve(app, device, client));
+                        readers.execute(() -> serve(app, key, client));
                     } catch (RejectedExecutionException busy) {
                         try { client.close(); } catch (IOException e) { Log.w("iDroid", "Closing excess client", e); }
                     }
@@ -169,7 +183,7 @@ final class AndroidFolder {
         out.write(bytes);
     }
 
-    private static void serve(Context app, Device device, LocalSocket peer) {
+    private static void serve(Context app, String key, LocalSocket peer) {
         try (LocalSocket socket = peer) {
             if (socket.getPeerCredentials().getUid() != android.os.Process.myUid()) return;
             socket.setSoTimeout(5000);
@@ -179,13 +193,13 @@ final class AndroidFolder {
             if (length < 1 || length > 65536) return;
             byte[] bytes = new byte[length];
             in.readFully(bytes);
-            String saved = prefs(app).getString(device.name(), null);
+            String saved = prefs(app).getString(key, null);
             if (saved == null) {
                 frame(out, "{\"error\":\"offline\"}".getBytes(StandardCharsets.UTF_8));
             } else {
                 JSONObject request = new JSONObject(new String(bytes, StandardCharsets.UTF_8));
                 try {
-                    respond(app, device, saved, request, out);
+                    respond(app, key, saved, request, out);
                 } catch (FileNotFoundException e) {
                     frame(out, "{\"error\":\"missing\"}".getBytes(StandardCharsets.UTF_8));
                 }
@@ -198,7 +212,7 @@ final class AndroidFolder {
 
     // Resolve every component by enumerating the selected tree. A fabricated document ID
     // cannot select an unrelated document, even if Android has another grant for it.
-    private static void respond(Context app, Device device, String saved, JSONObject request,
+    private static void respond(Context app, String key, String saved, JSONObject request,
                                 DataOutputStream out) throws IOException, JSONException {
         Uri tree = Uri.parse(saved);
         ContentResolver resolver = app.getContentResolver();
@@ -231,7 +245,7 @@ final class AndroidFolder {
         try (InputStream source = resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id))) {
             if (source == null) throw new FileNotFoundException();
             frame(out, result.toString().getBytes(StandardCharsets.UTF_8));
-            FolderStream.write(source, out, () -> saved.equals(prefs(app).getString(device.name(), null)));
+            FolderStream.write(source, out, () -> saved.equals(prefs(app).getString(key, null)));
         }
     }
 

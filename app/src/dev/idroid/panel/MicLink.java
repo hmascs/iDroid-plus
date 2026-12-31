@@ -32,7 +32,7 @@ final class MicLink {
     private FileDescriptor wakeWriter;  // guarded by gate
 
     static boolean optedIn(Context c) {
-        return c.getSharedPreferences("panel", 0).getBoolean(KEY, false);
+        return c.getSharedPreferences("panel", 0).getBoolean(PhoneProfiles.current(c).key(KEY), false);
     }
 
     static boolean enabled(Context c) {
@@ -45,9 +45,9 @@ final class MicLink {
             a.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST);
             return;
         }
-        a.getSharedPreferences("panel", 0).edit().putBoolean(KEY, on).apply();
+        a.getSharedPreferences("panel", 0).edit().putBoolean(PhoneProfiles.current(a).key(KEY), on).apply();
         if (Device.current(a) == Device.PHONE) {
-            prepare(a, a.getFilesDir());
+            prepare(a, Device.PHONE.home(a));
         }
     }
 
@@ -74,7 +74,7 @@ final class MicLink {
     }
 
     private static synchronized void removePipesIfDisabled(Context c) {
-        if (!enabled(c)) removePipes(c.getFilesDir());
+        if (!enabled(c)) removePipes(Device.PHONE.home(c));
     }
 
     private static synchronized void removePipes(File home) {
@@ -105,14 +105,13 @@ final class MicLink {
 
     static synchronized boolean available(Context c) {
         if (Device.current(c) != Device.PHONE) return false;
+        File home = Device.PHONE.home(c);
         if (!enabled(c)) {
-            removePipes(c.getFilesDir());
+            removePipes(home);
             return false;
         }
-        if (!prepared(c.getFilesDir())) {
-            prepare(c, c.getFilesDir());
-        }
-        return prepared(c.getFilesDir());
+        if (!prepared(home)) prepare(c, home);
+        return prepared(home);
     }
 
     void focus(boolean focused) {
@@ -137,7 +136,7 @@ final class MicLink {
 
     private FileDescriptor pipe(String name) throws Exception {
         // 宿主侧不进入客体文件系统。保持读写端以便在音频服务重启时继续等待。
-        File file = new File(panel.getFilesDir(), name);
+        File file = new File(Device.PHONE.home(panel), name);
         FileDescriptor fd = Os.open(file.getPath(), OsConstants.O_RDWR | OsConstants.O_CLOEXEC |
                 OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
         try {

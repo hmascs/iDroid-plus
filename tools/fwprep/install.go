@@ -109,8 +109,8 @@ var phoneReleases = map[string]phoneRelease{
 }
 
 func installFirmware(device, build string, upgrade bool) (firmwareSet, error) {
-	if device == phoneDevice {
-		if r, ok := phoneReleases[build]; ok && (!upgrade || build == phoneBuild) {
+	if releases, phone := phoneProfiles[device]; phone {
+		if r, ok := releases[build]; ok && (!upgrade || build == phoneBuild) {
 			return r.firmware, nil
 		}
 	} else if fw, ok := firmwares[device]; ok && build == "" && !upgrade {
@@ -240,18 +240,25 @@ func install(args []string) error {
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	build := fl.String("build", "", "target iPhone build (24B156 or 24C101, defaults to 24C101)")
 	fl.Parse(args)
-	if *device == phoneDevice && *build == "" {
+	releases, phone := phoneProfiles[*device]
+	if phone && *build == "" {
 		*build = phoneBuild
 	}
 	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
 		usage()
 	}
-	if *upgrade && (*device != phoneDevice || filepath.Base(*root) != "root.new") {
+	if *upgrade && (!phone || filepath.Base(*root) != "root.new") {
 		return fmt.Errorf("invalid upgrade destination")
 	}
 	fw, err := installFirmware(*device, *build, *upgrade)
 	if err != nil {
 		return err
+	}
+	previousRoot := filepath.Join(filepath.Dir(*root), "root")
+	if *upgrade {
+		if err := checkInstalledModel(previousRoot, *device); err != nil {
+			return err
+		}
 	}
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
@@ -398,19 +405,19 @@ func install(args []string) error {
 			return err
 		}
 	}
-	if *device == phoneDevice {
+	if phone {
 		v, b, e := systemRelease(*root)
 		if e != nil {
 			return fmt.Errorf("iOS version: %w", e)
 		}
-		if v != phoneReleases[*build].version || b != *build {
-			return fmt.Errorf("unexpected iOS version %s (%s), expected %s (%s)", v, b, phoneReleases[*build].version, *build)
+		if v != releases[*build].version || b != *build {
+			return fmt.Errorf("unexpected iOS version %s (%s), expected %s (%s)", v, b, releases[*build].version, *build)
 		}
-		if err := checkPhoneCache(cacheDir, b); err != nil {
+		if err := checkPhoneCache(cacheDir, *device, b); err != nil {
 			return fmt.Errorf("shared cache: %w", err)
 		}
 	}
-	if *device == visionDevice || *device == phoneDevice {
+	if *device == visionDevice || phone {
 		dt, _, err := readDeviceTree(treePath)
 		if err != nil {
 			return fmt.Errorf("device tree: %w", err)
@@ -425,7 +432,7 @@ func install(args []string) error {
 
 	step("registry")
 	if *upgrade {
-		if err := migrateData(filepath.Join(filepath.Dir(*root), "root"), *root); err != nil {
+		if err := migrateData(previousRoot, *root, *device); err != nil {
 			return fmt.Errorf("migrate user data: %w", err)
 		}
 	}

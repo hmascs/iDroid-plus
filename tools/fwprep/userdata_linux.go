@@ -335,7 +335,13 @@ func readData(in io.Reader, dir, model, build string, limit int64) error {
 }
 
 // Stream directly between independent trees. No third copy of large libraries.
-func migrateData(oldRoot, newRoot string) error {
+func migrateData(oldRoot, newRoot, model string) error {
+	if _, ok := phoneProfiles[model]; !ok {
+		return errors.New("phone upgrade only")
+	}
+	if err := checkInstalledModel(oldRoot, model); err != nil {
+		return err
+	}
 	src, err := dataVolume(oldRoot)
 	if err != nil {
 		return err
@@ -357,11 +363,11 @@ func migrateData(oldRoot, newRoot string) error {
 	r, w := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		err := exportData(src, phoneDevice, "migration", w)
+		err := exportData(src, model, "migration", w)
 		w.CloseWithError(err)
 		done <- err
 	}()
-	err = readData(r, dst, phoneDevice, "migration", 1<<50)
+	err = readData(r, dst, model, "migration", 1<<50)
 	r.CloseWithError(err)
 	if sendErr := <-done; err != nil {
 		return err
@@ -439,10 +445,14 @@ func userData(args []string) error {
 		return errors.New("expected operation and device")
 	}
 	action, model := args[0], args[1]
-	if _, ok := firmwares[model]; !ok {
+	releases, phone := phoneProfiles[model]
+	if _, ok := firmwares[model]; !ok && !phone {
 		return errors.New("unknown device")
 	}
 	const root = "root"
+	if err := checkInstalledModel(root, model); err != nil {
+		return err
+	}
 	dir, err := dataVolume(root)
 	if err != nil {
 		return err
@@ -478,14 +488,17 @@ func userData(args []string) error {
 	case "verify":
 		return readData(bufio.NewReaderSize(os.Stdin, 256<<10), "", model, build, 1<<50)
 	case "publish", "rollback":
-		if model != phoneDevice {
+		if !phone {
 			return errors.New("phone upgrade only")
 		}
 		const prior = "root.previous"
 		if action == "publish" {
 			v, b, e := systemRelease("root.new")
-			if e != nil || v != phoneVersion || b != phoneBuild {
+			if e != nil || v != releases[phoneBuild].version || b != phoneBuild {
 				return errors.New("unexpected upgrade version")
+			}
+			if e = checkInstalledModel("root.new", model); e != nil {
+				return e
 			}
 			if _, e = dataVolume("root.new"); e != nil {
 				return e
@@ -496,6 +509,9 @@ func userData(args []string) error {
 			if e = unix.Renameat2(unix.AT_FDCWD, "root.new", unix.AT_FDCWD, prior, unix.RENAME_NOREPLACE); e != nil {
 				return e
 			}
+		}
+		if err = checkInstalledModel(prior, model); err != nil {
+			return err
 		}
 		if _, err = dataVolume(prior); err != nil {
 			return err

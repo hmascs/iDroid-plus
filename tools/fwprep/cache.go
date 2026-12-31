@@ -1713,7 +1713,7 @@ var restoreForGPUByCache = map[string]bool{
 // camera patch state is valid for that cache alone.
 var activeCacheUUID string
 
-func checkPhoneCache(dir, build string) error {
+func checkPhoneCache(dir, device, build string) error {
 	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
 	if err != nil {
 		return err
@@ -1723,8 +1723,8 @@ func checkPhoneCache(dir, build string) error {
 	if _, err = f.ReadAt(uuid[:], 0x58); err != nil {
 		return err
 	}
-	if r, ok := phoneReleases[build]; !ok || hex.EncodeToString(uuid[:]) != r.uuid {
-		return fmt.Errorf("unexpected shared cache %x for %s %s", uuid, phoneDevice, build)
+	if r, ok := phoneProfiles[device][build]; !ok || hex.EncodeToString(uuid[:]) != r.uuid {
+		return fmt.Errorf("unexpected shared cache %x for %s %s", uuid, device, build)
 	}
 	return nil
 }
@@ -1752,8 +1752,8 @@ func selectCodePatches(dir string) {
 	if _, err := f.ReadAt(uuid, 0x58); err != nil {
 		return
 	}
-	id := fmt.Sprintf("%x", uuid)
-	activeCacheUUID = id
+	activeCacheUUID = fmt.Sprintf("%x", uuid)
+	id := cacheLayout(activeCacheUUID)
 	if id == phoneCacheUUID {
 		activePatches = codePatches
 	} else if id == padCacheUUID {
@@ -1784,7 +1784,7 @@ func selectCodePatches(dir string) {
 		}
 		if restoreForGPUByCache[id] {
 			replaced.Lock()
-			replaced.uuid = id
+			replaced.uuid = activeCacheUUID
 			replaced.words = map[uint64]uint32{}
 			replaced.Unlock()
 		}
@@ -1949,10 +1949,11 @@ func saveCPUOverlay(dir string) error {
 	_, err = f.ReadAt(uuid[:], 0x58)
 	f.Close()
 	id := hex.EncodeToString(uuid[:])
-	if err != nil || (id != phoneCacheUUID && id != phone273CacheUUID && id != padCacheUUID) {
+	layout := cacheLayout(id)
+	if err != nil || (layout != phoneCacheUUID && layout != phone273CacheUUID && layout != padCacheUUID) {
 		return nil
 	}
-	if id == phoneCacheUUID || id == phone273CacheUUID {
+	if layout == phoneCacheUUID || layout == phone273CacheUUID {
 		return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, cpuAppsFile),
 			saveCPUFile(main, dir, id, alwaysFile))
 	}
@@ -1975,8 +1976,8 @@ func saveCPUFile(main, dir, id, name string) error {
 	var out strings.Builder
 	fmt.Fprintf(&out, "uuid %s\n", id)
 	patches := codePatches
-	if id == phone273CacheUUID {
-		patches = patchesByCache[id]
+	if layout := cacheLayout(id); layout == phone273CacheUUID {
+		patches = patchesByCache[layout]
 	}
 	for _, p := range patches {
 		if p.cpuSubcache == "" || (id == padCacheUUID && !p.padCPU) || overlayFile(p) != name {

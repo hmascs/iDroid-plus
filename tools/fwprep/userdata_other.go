@@ -6,5 +6,7 @@ package main
 
 import "errors"
 
-func userData([]string) error          { return errors.New("user data operations require Linux or Android") }
-func migrateData(string, string) error { return errors.New("system upgrade requires Linux or Android") }
+func userData([]string) error { return errors.New("user data operations require Linux or Android") }
+func migrateData(string, string, string) error {
+	return errors.New("system upgrade requires Linux or Android")
+}

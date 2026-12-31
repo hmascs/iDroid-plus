@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	phonePlusDevice       = "iPhone14,8"
+	phonePlus272CacheUUID = "50317d8edd1b3226985df060333cf2b0"
+	phonePlus273CacheUUID = "bf6eaaa4390638738546ac1172baa088"
+)
+
+// Allow only the inspected customer restore combinations. The tree and the
+// System images of a D28AP differ from the D27AP even for the same iOS build.
+// The Android peer (PhoneProfile.java) has the compressed member sizes.
+var phoneProfiles = map[string]map[string]phoneRelease{
+	phoneDevice: phoneReleases,
+	phonePlusDevice: {
+		phone272Build: {phone272Version, phonePlus272CacheUUID, firmwareSet{
+			ipswSize: 11434857900, systemImage: "141-10147-223.dmg.aea", systemSize: 8388608000,
+			cryptexImage: "141-10943-234.dmg.aea", cryptexSize: 2415919104,
+			appCryptexImage: "141-08824-252.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d28ap.im4p", deviceTreeSize: 49433,
+		}},
+		phoneBuild: {phoneVersion, phonePlus273CacheUUID, firmwareSet{
+			ipswSize: 11564923858, systemImage: "141-82286-107.dmg.aea", systemSize: 8455716864,
+			cryptexImage: "141-81573-114.dmg.aea", cryptexSize: 2483027968,
+			appCryptexImage: "141-82350-115.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d28ap.im4p", deviceTreeSize: 49434,
+		}},
+	},
+}
+
+// Each Plus cache has the same image addresses and subcache layout as the
+// corresponding 14. All target sites are in subcaches with matching UUIDs.
+// Use this only to select code locations. Overlay headers and the camera
+// state must always contain the UUID actually read from the cache.
+func cacheLayout(id string) string {
+	switch id {
+	case phonePlus272CacheUUID:
+		return phoneCacheUUID
+	case phonePlus273CacheUUID:
+		return phone273CacheUUID
+	}
+	return id
+}
+
+// Compare the installed machine with the requested one before touching a
+// data volume. Only the original iPhone predates the identity sidecar.
+func checkInstalledModel(root, model string) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	raw, err := r.ReadFile(filepath.Join(registryDir, identityFile))
+	if err != nil {
+		if os.IsNotExist(err) && model == phoneDevice {
+			return nil
+		}
+		return fmt.Errorf("read %s device identity: %w", root, err)
+	}
+	found := false
+	for _, line := range strings.Split(string(raw), "\n") {
+		if machine, ok := strings.CutPrefix(line, "machine="); ok {
+			if found || machine != model {
+				return fmt.Errorf("%s: unexpected device identity for %s", root, model)
+			}
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("%s: missing machine for %s", root, model)
+	}
+	return nil
+}

@@ -278,6 +278,12 @@ STUBS = {
     "dev.idroid.panel.GuestFiles": """
         static int copy(android.content.Context c, String src, java.io.File dst) { return 1; }
     """,
+    "dev.idroid.panel.PhoneProfiles": """
+        static int profile;
+        static PhoneProfiles current(android.content.Context c) { return new PhoneProfiles(); }
+        int ordinal() { return profile; }
+        String key(String base) { return profile == 0 ? base : base + ".iPhone14,8"; }
+    """,
     "dev.idroid.panel.Device": """
         public enum Device {
             PHONE;
@@ -364,6 +370,10 @@ public class AndroidFolderLifecycleTest {
         check(bound.closedLatch.await(2, TimeUnit.SECONDS), "LocalSocket closed on stop()");
         check(srv.closeCount == 1 && bound.closeCount == 1,
                 "both server and socket closed once: srv=" + srv.closeCount + " sock=" + bound.closeCount);
+        // A newly chosen phone must not inherit the original phone's read permission.
+        PhoneProfiles.profile = 1;
+        AndroidFolder.start(ctx, Device.PHONE);
+        check(LocalServerSocket.lastCreated == srv, "other phone inherited folder access");
         System.exit(0);
     }
 }
