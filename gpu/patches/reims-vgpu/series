@@ -76,3 +76,4 @@ Declare-escaped-non-coherent-Shared-pool-blocks-to-r.patch
 Order-reads-of-private-IOSurface-copies-after-write-.patch
 Keep-bounded-draws-when-no-draw-uses-a-scissor-array.patch
 Android-report-device-loss-on-the-next-surface-prese.patch
+graphics-probe-hardware-sRGB-views-before-taking-dis.patch
