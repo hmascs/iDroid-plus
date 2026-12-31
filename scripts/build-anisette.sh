@@ -14,12 +14,16 @@ if [ ! -s "$DEPS/arm64e/libapple_auth_adi_arm64e.a" ] ||
    [ ! -f "$DEPS/arm64e/aa_inc/apple_auth/export.h" ]; then
   scripts/build-anisette-deps.sh
 fi
+AA_SRC="$DEPS/apple-auth"
+[ -d "$AA_SRC" ] || AA_SRC="$DEPS/src/apple-auth"
+MB_SRC="$DEPS/mbedtls"
+[ -d "$MB_SRC" ] || MB_SRC="$DEPS/src/mbedtls"
 SDK="${IOS_SDK:-$(xcrun --sdk iphoneos --show-sdk-path)}"
 O=build/guest-anisette
 mkdir -p "$O"
 xcrun -sdk iphoneos clang++ -arch arm64e -isysroot "$SDK" -miphoneos-version-min="${IOS_DEPLOYMENT_TARGET:-27.0}" \
   -std=c++20 -Os -fobjc-arc -Wall -Wextra \
-  -I"$DEPS/apple-auth/include" -I"$DEPS/arm64e/aa_inc" -I"$DEPS/mbedtls/include" \
+  -I"$AA_SRC/include" -I"$DEPS/arm64e/aa_inc" -I"$MB_SRC/include" \
   guest/anisette/redwood_anisetted.mm \
   "$DEPS/arm64e/libapple_auth_adi_arm64e.a" \
   "$DEPS/arm64e/libmbedtls_arm64e.a" \
