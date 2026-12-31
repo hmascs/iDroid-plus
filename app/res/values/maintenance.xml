@@ -8,6 +8,7 @@
     <string name="maintenance_unavailable">Check the installed version and recovery copies before continuing.</string>
     <string name="maintenance_offer">iOS %1$s → %2$s. Download %3$s from Apple. Free space is %4$s. iDroid+ will stop iOS, check space, prepare the new system locally and copy your data. Your previous system and data remain available for recovery. Back up important files first.</string>
     <string name="maintenance_update">Update to iOS %1$s</string>
+    <string name="maintenance_pick_version">Update version</string>
     <string name="maintenance_apply">Update on an unmetered network</string>
     <string name="maintenance_any">Allow mobile data and update</string>
     <string name="maintenance_open">Start %1$s</string>

@@ -197,7 +197,11 @@ final class SystemMaintenance {
         if (cancelled) throw new IOException("Cancelled");
         switch (task) {
             case UPDATE:
-                if (device != Device.PHONE || !newer(info[0]) || system.exists())
+                // The gate is the release the update prepares, not always the latest: version
+                // selection can pin an older build (a data import needs its exact build).
+                if (device != Device.PHONE || system.exists()
+                        || info[0] == null || !info[0].matches("[0-9]+(\\.[0-9]+){1,3}")
+                        || UpdateVersion.compare(download.release.version, info[0]) <= 0)
                     throw new IOException(service.getString(R.string.maintenance_unavailable));
                 long dataBytes = Long.parseLong(command(service, "size"));
                 long required = Math.addExact(device.storageNeeded - download.have(), dataBytes);

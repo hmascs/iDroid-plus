@@ -134,7 +134,10 @@ public final class DownloadService extends Service {
         if (cleanup) cleanupRequestedUntil = 0;
         if (running != null) return START_NOT_STICKY;
         final Device device = job == null ? Device.current(this) : job.device;
-        final FirmwareRelease release = job == null ? device.downloadFirmware(this) : device.latestFirmware(this);
+        // The update task downloads what version selection chose (Device.downloadFirmware);
+        // the other maintenance tasks never download, and a first install keeps its own choice.
+        final FirmwareRelease release = job == null || job.task == SystemMaintenance.Task.UPDATE
+                ? device.downloadFirmware(this) : device.latestFirmware(this);
         if (START.equals(action)) {
             requestedUntil = 0;
             if (device.installed(this) || !device.model(this).equals(intent.getStringExtra("model"))

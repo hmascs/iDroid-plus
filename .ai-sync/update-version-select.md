@@ -25,7 +25,7 @@
 
 ## 状态
 
-进行中（代码编辑中）。
+**已完成（待编译复核）**。代码提交于本分支 `ai-sync/update-version-select`。
 
 ## 已改文件（计划）
 
@@ -44,7 +44,15 @@
 
 ## 验证结果
 
-（完成后填写：本环境无 Android SDK/NDK，与 apk-sign 记录的约束相同；以逐 API 对照源码的静态核对为准，Gradle 编译验证待 CI 或 apk-sign 环境复核。）
+- **javac 语法解析检查**：三个 Java 文件（Device/DownloadService/SystemMaintenance）无任何解析级错误（仅有缺 android.jar 的符号错误，属预期；本环境无 Android SDK/NDK，与 apk-sign 任务记录的约束相同）。
+- **逐 API 静态对照**：`PhoneProfiles.current→PhoneProfile.release/latest/key`、`FirmwareDownload.resetStatus`、`DownloadService.running()/cleaning()`、`FirmwareInstall.status.phase/error`（与既有 `chooseFirmware` 同款用法）；Kotlin `Dialogs.Builder.setChoices(labels, now, listener)`（Dialogs.kt:142-145）+ 选中自动关闭（PlatformDialog.kt:146-151，故无需手动 dismiss）+ SAM lambda（同文件 confirm() 同款）；`UpdateVersion.compare` 包内可见；`RowItem` 参数形态与既有行一致。
+- **行为推演**（等价单测断言）：
+  1. 已装 24B156、未选择 → target=24C101，`choosable` 仅 1 项 → 选择器隐藏（与旧行为一致）；
+  2. 已装更旧版本（如导入的 26.x root）→ 两项可选，pin 24B156 → 更新行显示"更新至 iOS 27.2.1"，下载/安装/门控全走 24B156（README：数据导入要求构建版本完全一致的场景）；
+  3. 更新到所选版本成功后 installedBuild 追平 → 选择自动失效回落最新（自愈）；
+  4. 下载/维护进行中调用 `chooseUpdateFirmware` → 被 `DownloadService.running()`（含 SystemMaintenance.active）守卫拒绝；
+  5. 非手机/未安装 → 选择器与选择逻辑不可达（守卫齐备）。
+- **Gradle 编译与真机回归**：待 CI 或 apk-sign 环境复核。
 
 ## 风险 / 边界
 
