@@ -5517,6 +5517,77 @@ hook_asd_start_purchase(id self, SEL _cmd, id purchase, id handler)
 	}
 }
 
+static void
+rw_apply_session_cfg_auth_http3_optout(id cfg)
+{
+	if (cfg == nil || !(g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0)) {
+		return;
+	}
+	SEL setAllowsH3 = sel_registerName("set_allowsHTTP3:");
+	if ([cfg respondsToSelector:setAllowsH3]) {
+		((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setAllowsH3, NO);
+	}
+	SEL setAllowsQUIC = sel_registerName("set_allowsQUIC:");
+	if ([cfg respondsToSelector:setAllowsQUIC]) {
+		((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setAllowsQUIC, NO);
+	}
+	SEL setPipe = sel_registerName("setHTTPShouldUsePipelining:");
+	if ([cfg respondsToSelector:setPipe]) {
+		((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setPipe, NO);
+	}
+}
+
+static id (*orig_auth_urlcfg_default)(id, SEL);
+static id
+hook_auth_urlcfg_default(id self, SEL _cmd)
+{
+	id cfg = orig_auth_urlcfg_default != NULL ? orig_auth_urlcfg_default(self, _cmd) : nil;
+	rw_apply_session_cfg_auth_http3_optout(cfg);
+	return cfg;
+}
+
+static id (*orig_auth_urlcfg_ephemeral)(id, SEL);
+static id
+hook_auth_urlcfg_ephemeral(id self, SEL _cmd)
+{
+	id cfg = orig_auth_urlcfg_ephemeral != NULL ? orig_auth_urlcfg_ephemeral(self, _cmd) : nil;
+	rw_apply_session_cfg_auth_http3_optout(cfg);
+	return cfg;
+}
+
+static id (*orig_auth_urlcfg_background)(id, SEL, id);
+static id
+hook_auth_urlcfg_background(id self, SEL _cmd, id identifier)
+{
+	id cfg = orig_auth_urlcfg_background != NULL ? orig_auth_urlcfg_background(self, _cmd, identifier) : nil;
+	rw_apply_session_cfg_auth_http3_optout(cfg);
+	return cfg;
+}
+
+static void
+rw_install_auth_http3_optout_hooks(void)
+{
+	if (!(g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0)) {
+		return;
+	}
+	static bool cfg_done = false;
+	if (!cfg_done && objc_getClass("NSURLSessionConfiguration") != Nil) {
+		int c = 0;
+		c += rw_hook_method("NSURLSessionConfiguration", "defaultSessionConfiguration", true,
+		    (IMP)hook_auth_urlcfg_default, (IMP *)&orig_auth_urlcfg_default) ? 1 : 0;
+		c += rw_hook_method("NSURLSessionConfiguration", "ephemeralSessionConfiguration", true,
+		    (IMP)hook_auth_urlcfg_ephemeral, (IMP *)&orig_auth_urlcfg_ephemeral) ? 1 : 0;
+		c += rw_hook_method("NSURLSessionConfiguration",
+		    "backgroundSessionConfigurationWithIdentifier:", true,
+		    (IMP)hook_auth_urlcfg_background, (IMP *)&orig_auth_urlcfg_background) ? 1 : 0;
+		if (c > 0) {
+			cfg_done = true;
+			rw_log("redwood_store[%s]: Auth UI HTTP/3 opt-out hooks installed (%d)\n",
+			    g_proc, c);
+		}
+	}
+}
+
 static NSString *rw_anisette_configured_url(void);
 static void rw_dd_capture_purchase_bag(id bag);
 
@@ -5633,7 +5704,25 @@ rw_apply_request_flags(id req, NSURL *url)
 		((void (*)(id, SEL, BOOL))objc_msgSend)(req, ssoSel, YES);
 	}
 	NSString *host = url.host;
-	if (host != nil && ([host containsString:@"amp-api"] || [host containsString:@"mzstatic.com"])) {
+	bool auth_ui = g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0;
+	if (auth_ui) {
+		SEL h3Sel = sel_registerName("setAssumesHTTP3Capable:");
+		if ([req respondsToSelector:h3Sel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, h3Sel, NO);
+		}
+		SEL allH3Sel = sel_registerName("set_allowsHTTP3:");
+		if ([req respondsToSelector:allH3Sel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, allH3Sel, NO);
+		}
+		SEL quicSel = sel_registerName("set_allowsQUIC:");
+		if ([req respondsToSelector:quicSel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, quicSel, NO);
+		}
+		SEL pipeSel = sel_registerName("setHTTPShouldUsePipelining:");
+		if ([req respondsToSelector:pipeSel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, pipeSel, NO);
+		}
+	} else if (host != nil && ([host containsString:@"amp-api"] || [host containsString:@"mzstatic.com"])) {
 		SEL h3Sel = sel_registerName("setAssumesHTTP3Capable:");
 		if ([req respondsToSelector:h3Sel]) {
 			((void (*)(id, SEL, BOOL))objc_msgSend)(req, h3Sel, NO);
@@ -16337,6 +16426,7 @@ redwood_store26_init(void)
 	    strcmp(g_proc, "storekitd") == 0;
 
 	rw_install_all_objc_hooks();
+	rw_install_auth_http3_optout_hooks();
 	if (g_wants_vfx) {
 		try_hook_metal_vfx();
 	}
