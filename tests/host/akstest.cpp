@@ -1035,6 +1035,60 @@ int main() {
           "registry: recreating a revoked key id is refused");
   }
 
+  // 6.4 Exact selector-43 requests captured from akd/ctkd during Apple Account sign-in
+  //     (tians/iDroid#5670 and #2377): 33-byte osko UIK bump and 132-byte oc kt=4 with ACL.
+  {
+    static const uint8_t captured_osko[] = {
+        0x31, 0x1f, 0x30, 0x09, 0x0c, 0x01, 0x6f, 0x0c, 0x04, 0x6f, 0x73, 0x6b, 0x6f, 0x30, 0x08,
+        0x0c, 0x03, 0x73, 0x6b, 0x6f, 0x02, 0x01, 0x01, 0x30, 0x08, 0x0c, 0x03, 0x73, 0x6b, 0x74,
+        0x02, 0x01, 0x02,
+    };
+    std::vector<uint8_t> osko_out;
+    check(ref_key_method(test_root(), 0, captured_osko, sizeof captured_osko, osko_out) ==
+              kReturnSuccess && osko_out.empty(),
+          "capture: 33-byte osko UIK bump succeeds with empty reply");
+
+    static const uint8_t captured_oc_kt4[] = {
+        0x31, 0x81, 0x81,
+        0x30, 0x18, 0x0c, 0x04, 'a', 'c', 'm', 'h', 0x04, 0x10,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+        0x30, 0x06, 0x0c, 0x02, 'a', 'g', 0x30, 0x00,
+        0x30, 0x07, 0x0c, 0x02, 'b', 'c', 0x02, 0x01, 0x0a,
+        0x30, 0x42, 0x0c, 0x02, 'e', 'd', 0x31, 0x3c, 0x30, 0x3a, 0x0c, 0x03, 'a', 'c', 'l',
+        0x31, 0x33,
+        0x30, 0x08, 0x0c, 0x03, 'o', 'c', 'k', 0x01, 0x01, 0x01,
+        0x30, 0x09, 0x0c, 0x04, 'o', 'd', 'e', 'l', 0x01, 0x01, 0x01,
+        0x30, 0x09, 0x0c, 0x04, 'o', 's', 'g', 'n', 0x01, 0x01, 0x01,
+        0x30, 0x07, 0x0c, 0x02, 'o', 'a', 0x01, 0x01, 0x01,
+        0x30, 0x08, 0x0c, 0x03, 'o', 'k', 'd', 0x01, 0x01, 0x01,
+        0x30, 0x07, 0x0c, 0x02, 'k', 't', 0x02, 0x01, 0x04,
+        0x30, 0x07, 0x0c, 0x01, 'o', 0x0c, 0x02, 'o', 'c',
+    };
+    std::vector<uint8_t> ec_blob;
+    check(ref_key_method(test_root(), 0, captured_oc_kt4, sizeof captured_oc_kt4, ec_blob,
+                         fixed_rng) == kReturnSuccess,
+          "capture: 132-byte oc kt=4 with acmh/ag/ACL succeeds");
+    ParsedRefKey captured_rk;
+    check(parse_ref_key_blob({ec_blob.data(), ec_blob.size()}, captured_rk) == kReturnSuccess &&
+              captured_rk.key_type == kKeyTypeEcP256 && captured_rk.key_class == 10 &&
+              captured_rk.pub.len == 32,
+          "capture: created kt=4 blob has class 10, compact pub and kid");
+    DerView inner_rk, kid_der, kid_bytes;
+    check(dict_find({ec_blob.data(), ec_blob.size()}, "rk", inner_rk) &&
+              dict_find(inner_rk, "kid", kid_der) &&
+              read_exact_tlv(kid_der, kTagOctet, kid_bytes) && kid_bytes.len == 16,
+          "capture: blob carries the 16-byte kid field AppleKeyStore.framework reads");
+    std::vector<uint8_t> digest32(32, 0x5a);
+    const auto sign_req = make_dict({{"o", der_str("osgn")},
+                                     {"rk", ec_blob},
+                                     {"d", der_data(digest32)}});
+    std::vector<uint8_t> signed_out;
+    check(ref_key_method(test_root(), 0, sign_req.data(), sign_req.size(), signed_out, fixed_rng) ==
+              kReturnSuccess,
+          "capture: osgn on captured-ACL kt=4 key succeeds");
+  }
+
   // 6.5 Software EC (P-256) ref-keys used by ctkd/akd: oc, osgn, ock, ovk, oskc, osko.
   {
     const auto ec_acl = make_dict({

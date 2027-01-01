@@ -586,6 +586,9 @@ inline bool is_supported_acl_op(DerView k) {
   return str_eq(k, "dacl") || str_eq(k, "oe") || str_eq(k, "od") || str_eq(k, "odel") ||
          str_eq(k, "oc") || str_eq(k, "oa") || str_eq(k, "osgn") || str_eq(k, "ock") ||
          str_eq(k, "okd") || str_eq(k, "oke") || str_eq(k, "ovk") || str_eq(k, "oskc") ||
+         str_eq(k, "oskc2") || str_eq(k, "oska") || str_eq(k, "osks") || str_eq(k, "osko") ||
+         str_eq(k, "osk") || str_eq(k, "osa") || str_eq(k, "osc") || str_eq(k, "oga") ||
+         str_eq(k, "oect") || str_eq(k, "oecd") || str_eq(k, "oece") || str_eq(k, "orwk") ||
          str_eq(k, "ow") || str_eq(k, "ouw");
 }
 
