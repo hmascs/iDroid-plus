@@ -507,10 +507,10 @@ final class GuestFiles {
     }
 
     /**
-     * Enables the bundled App Store login/download path only when every piece it needs is in
-     * this APK and installed: the local Anisette daemon, both injected libraries, the FairPlay
-     * CLI and its signing helper. The URL file is also the kernel's and store hooks' opt-in
-     * marker, so a build without those pieces turns the path off.
+     * Enables the bundled App Store login/download path only when the user has opted in and
+     * every piece it needs is installed: the local Anisette daemon, both injected libraries,
+     * the FairPlay CLI and its signing helper. The URL file is also the kernel's and store
+     * hooks' marker, so without the opt-in file, or without those pieces, the path stays off.
      */
     private static void appStoreLogin(Context c, File root) {
         File libexec = new File(root, "usr/libexec");
@@ -521,6 +521,16 @@ final class GuestFiles {
         File dir = new File(root, "private/var/idroid/sapd");
         File url = new File(dir, "anisette_url.txt");
         File manual = new File(dir, "nac_manual.txt");
+        // The hook path is opt-in. By default the guest keeps the firmware's own
+        // Apple Account / AuthKit path, which upstream signs in with; an existing
+        // install that enabled the experiment keeps it enabled with this file in
+        // the app's external files directory.
+        File external = c.getExternalFilesDir(null);
+        if (external == null || !new File(external, "enable_store_hooks.txt").isFile()) {
+            if (url.exists()) url.delete();
+            if (manual.exists()) manual.delete();
+            return;
+        }
         try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
             for (String name : needed) {
                 if (apk.getEntry("assets/daemons/" + name) == null || !new File(libexec, name).isFile()) {

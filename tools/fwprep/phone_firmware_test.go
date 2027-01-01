@@ -69,9 +69,9 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		static             int
 	}{
 		{phoneDevice, phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
-		{phoneDevice, phoneBuild, phone273CacheUUID, camera273, camera272, 50},
+		{phoneDevice, phoneBuild, phone273CacheUUID, camera273, camera272, 51},
 		{phonePlusDevice, phone272Build, phonePlus272CacheUUID, camera272, camera273, len(codePatches)},
-		{phonePlusDevice, phoneBuild, phonePlus273CacheUUID, camera273, camera272, 50},
+		{phonePlusDevice, phoneBuild, phonePlus273CacheUUID, camera273, camera272, 51},
 		{phoneDevice, phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
 	} {
 		id, err := hex.DecodeString(tc.uuid)

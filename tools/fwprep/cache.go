@@ -530,6 +530,13 @@ func phone273CodePatches() []codePatch {
 		// Vision foreground masks on the CPU.
 		{addr: 0x1A633E240, sum: "c88d15ecb8a625f5ccea3962513deed1d2392fbfe09e69c03a2d215659d2a902",
 			words: []uint32{branch(0x1A633E240, 0x1A62D0EC4) | 0x80000000}},
+		// FileProviderDaemon (24C101): with an Apple Account signed in, iCloud Drive's domain cannot
+		// start (ENODEV from the volume's missing write generation counts), and fileproviderd reloads
+		// it several times a second. -[FPDDomain shouldDisconnectWithStartupError] has its cbz for a
+		// domain that is not being migrated jump past the mov w0, #1 before the epilogue. Send it to
+		// that mov w0, #1 instead, as on 24B156.
+		{addr: 0x1DA759954, sum: "374e02cecb3dbb63f0d12ee1f8dcdee3cb950884bd9b75a5f0db587f2cbc8ecf",
+			words: []uint32{cbz64(0x1DA759954, 0, 0x1DA75992C)}},
 	}
 }
 

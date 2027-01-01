@@ -27,14 +27,23 @@ commit `2399474` 移植的源码（MPL-2.0，部分文件沿用 MIT/Apache-2.0 �
 
 ## 权限与开关
 
-功能包不附带任何 Apple ID、密码、FairPlay 凭据或密钥。它靠一个标记文件
-启用：
+功能包不附带任何 Apple ID、密码、FairPlay 凭据或密钥。该路径默认关闭，让系统设置和
+App Store 使用固件原生的 Apple 账户 / AuthKit 流程（与上游一致）。需要实验时，先在
+Android 端应用外部文件目录放置一个文件：
+
+```text
+/sdcard/Android/data/com.antutu.ABenchMark/files/enable_store_hooks.txt
+```
+
+应用随后会在客体写入以下标记文件：
 
 ```text
 /private/var/idroid/sapd/anisette_url.txt
 ```
 
-应用每次启动时仅当 `/usr/libexec/` 下同时存在
+未放置 `enable_store_hooks.txt` 时，应用会在每次启动时删除旧标记，内核不会注入任何
+商店或账户钩子，`dev.idroid.anisetted` 作业也不会注册。放入开关文件后，应用每次启动
+还要确认 `/usr/libexec/` 下同时存在
 `idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、
 `idroid-fpdec`、`idroid-ldid` 五个文件时写入
 `http://127.0.0.1:6969\n`；否则删除旧标记。内核只在这个标记存在时注入
@@ -42,13 +51,17 @@ commit `2399474` 移植的源码（MPL-2.0，部分文件沿用 MIT/Apache-2.0 �
 其中任意一个文件，或使用未带这五个文件的构建（应用会检查 APK 清单并删除旧标记），
 即可关闭该路径；旧版本留下的文件本身可以保留。
 
-默认注入名单是 `kernel/proc.cpp` 里的 `store_procs` / `fp_procs`，覆盖 App Store、
-账户与 FairPlay 进程，以及参考项目使用的 iCloud、照片、PCS 和 APNs 进程，包含
-`AppStore`、`appstored`、`amsaccountsd`、`amsengagementd`、`storekitd`、
-`itunesstored`、`jetpackassetd`、`accountsd`、`appleaccountd`、`akd`、
-`Preferences`、`cdpd`、`passd`、`itunescloudd`、`cloudd`、`bird`、`cloudphotod`、
-`dataaccessd`、`calaccessd`、`com.apple.sbd`、`ProtectedCloudKeySyncing`、
-`apsd`、`ind`、`familycircled`、`installd` 和安装协调进程。注入仍受
+默认注入名单是 `kernel/proc.cpp` 里的 `store_procs` / `fp_procs`，只覆盖 App Store
+与 FairPlay 安装进程：`AppStore`、`appstored`、`amsaccountsd`、`amsengagementd`、
+`storekitd`、`itunesstored`、`jetpackassetd`、`mobileactivationd`、`passd`、
+`itunescloudd`、`amsondevicestoraged`、`adprivacyd`、`promotedcontentd`、`absd`、
+`installd` 和安装协调进程。系统“设置”里的 Apple 账户 / iCloud 登录不再默认注入
+实验性钩子，保持与上游相同的原生 `akd` / `appleaccountd` / `appleidsetupd` 流程。
+参考项目使用的账户、iCloud、照片、PCS 和 APNs 兼容钩子（`accountsd`、
+`appleaccountd`、`akd`、`Preferences`、`cdpd`、`cloudd`、`bird`、`cloudphotod`、
+`dataaccessd`、`calaccessd`、`com.apple.sbd`、`ProtectedCloudKeySyncing`、`apsd`、
+`ind`、`familycircled`）只有在用户显式创建
+`/private/var/idroid/sapd/apple_account_hooks.txt` 后才会加入注入名单。注入仍受
 `anisette_url.txt` 标记保护，目标进程内部按进程名启用对应功能。
 
 ## 凭据仍然需要自己取得

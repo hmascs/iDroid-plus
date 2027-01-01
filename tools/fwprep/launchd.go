@@ -20,7 +20,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v51\n"
+const launchdPruneVersion = "p1-2-v52\n"
 
 const callServicesLabel = "com.apple.telephonyutilities.callservicesd"
 
@@ -185,7 +185,6 @@ var launchdDisabledLabels = []string{
 	// iCloud / Push / Apple ID / Store / TV / GameCenter / Wallet / Finance.
 	// iCloud 备份、媒体云、iCloud 邮件与 DeviceCheck 放在 accountServiceLabels 中按需启动。
 	"com.apple.ndoagent",
-	"com.apple.appleidsetupd",
 	"com.apple.watchlistd",
 	"com.apple.sportsd",
 	"com.apple.atc",
@@ -262,6 +261,7 @@ var accountServiceLabels = []string{
 	"com.apple.ckdiscretionaryd",
 	"com.apple.apsd",
 	"com.apple.appleaccountd",
+	"com.apple.appleidsetupd",
 	"com.apple.akd",
 	"com.apple.cdpd",
 	"com.apple.followupd",

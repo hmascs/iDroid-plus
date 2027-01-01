@@ -406,7 +406,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.amsaccountsd", "com.apple.appstored", "com.apple.itunesstored",
 		"com.apple.jetpackassetd", "com.apple.duetexpertd", "com.apple.mobileassetd",
 		"com.apple.cloudd", "com.apple.apsd", "com.apple.appleaccountd",
-		"com.apple.akd", "com.apple.cdpd",
+		"com.apple.appleidsetupd", "com.apple.akd", "com.apple.cdpd",
 		"com.apple.followupd", "com.apple.adid", "com.apple.ctkd",
 		"com.apple.identityservicesd", "com.apple.imagent", "com.apple.syncdefaultsd",
 		"com.apple.findmy.findmylocated", "com.apple.icloud.findmydeviced",
@@ -471,10 +471,6 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 			"Label": label, "MachServices": map[string]any{label + ".example": true},
 			"RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{}}
 	}
-	// These are deliberately disabled for the Apple Account experiment; old
-	// roots must also get them removed from disabled.plist on re-prune.
-	const setupd = "com.apple.appleidsetupd"
-	overrides[setupd] = true
 	const fairplay = "com.apple.fairplayd.A2"
 	original[jobKey(fairplay)] = map[string]any{
 		"Label": fairplay, "MachServices": map[string]any{"com.apple.fairplayd.versioned": true}}
@@ -633,17 +629,11 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 			t.Errorf("%s still in disabled.plist", label)
 		}
 	}
-	if jobs[jobKey(setupd)] != nil {
-		t.Error("appleidsetupd still holds its Mach services")
-	}
 	if _, ok := disabled["com.apple.gamepolicyd"]; ok {
 		t.Error("gamepolicyd still in disabled.plist")
 	}
 	if disabled[fairplay] != true {
 		t.Error("fairplayd.A2 not in disabled.plist")
-	}
-	if disabled[setupd] != true {
-		t.Error("appleidsetupd not in disabled.plist")
 	}
 	if disabled[lskdd] != true {
 		t.Error("lskdd not in disabled.plist")
