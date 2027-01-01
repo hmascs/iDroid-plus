@@ -100,3 +100,23 @@
 
 - CI 结果（head `dc11e213`，APK run `53088745951`，https://github.com/hmascs/iDroid-plus/actions/runs/53088745951）：`ios-kept` ✅、`build` ✅；日志 `build-apk.sh: version 0.15.1-204-g46f8a109 (2583)`，签名证书 `72:D7:27:…:30:A7`；artifact `iDroid-plus-46f8a109`（122,759,448 字节）已下载，APK 127,773,958 字节，sha256 `a256c5f9494715398193ecae925f4e063a22f5110c76be6433cb5cb32ad6de16`（与 `.sha256` 一致），`keytool -printcert -jarfile` 证书指纹一致；`assets/touchid/libBKDM1.dylib`（169,648 字节）存在。APK 已复制到对话目录 `iDroid-plus-46f8a109.apk` + `.sha256`。
 - 本轮应用改动（启动不提示 27.3 升级、设置内可选并警告、默认 27.2.1、新装默认 27.2.1）已包含在该 APK 中；Test run `53088745941` 的 `checks` 仍为 main 既有红（`R.string.*`/`Notices` 桩类缺失），`plan`/`build-ikernel`/`fwprep` 通过，`build-host`/`guest` 结果以该 run 页面为准。
+
+## 2027-01-01 续：真机字体消失/应用空白（GPU/RenderBox 方向）+ 下游 GPU 修复遍历
+
+- 上游同步：合并 `tiann/iDroid` 最新 `6f3c0a6f`（`gpu/mesa: order rasterization-order reads in GMEM on a6xx (#6308)`，v0.15.1 之后唯一新提交）。
+- 下游遍历：拉取 `tiann/iDroid` 全部可见 fork 元数据 2,620 个（GitHub forks API 27 页），对 2026-12-25 之后仍活跃的约 985 个 fork 做 `compare/main` 逐页对比；另检查全部 177 个 open PR 的标题/文件。旧分叉（如 tqmane、qmingo、fatxlist、FollowVocal/F18droid、Maitreya25 等）的多数 Adreno/XR10、堆纹理、RenderBox 改动已被 0.15.1 上游吸收，剩余高价值改动集中在仍在更新、直接基于当前上游的 open PR。
+- 移植的 GPU/显示修复（均为上游未合并 PR，保留原作者与 Signed-off-by）：
+  - #6343 `GPU: order private IOSurface reads after write-back`（私有 IOSurface 回写后的读取顺序/租约，避免并发下应用贴图空白）；
+  - #6340 `GPU: preserve bounded rendering when scissor arrays are unused`（未使用 scissor 数组时保留 bounded rendering）；
+  - #6284 `gpu: recover the display on the first present after Vulkan device loss`（首次 present 遇设备丢失时退出 host 由 Kernel.watchDisplay 恢复；已适配 fork 的 `presents_` 向量结构，并补 RGFX_STATUS_LOST 分支）；
+  - #6023 `gpu: end a deadlock between a signalled event and its last reference` 与其 follow-up（event 端口监听者生命周期）；
+  - #6296 `gpu: do not write back attachments a pass need not keep on tile-based GPUs`（tile GPU 不写回无需保留的附件，Adreno 830 上 Maps 实测周期下降，省带宽/降低发热）；
+  - #5878 `gpu: retry a refused Shared slab...` + `recover from vkCreateBuffer memory pressure in the host pool`（Shared slab/缓冲池内存压力重试，减少贴图/应用空白）；
+  - #6253 `gpu: fix washed-out colours with True Tone and Night Shift`（硬件 sRGB 视图探测，修正 True Tone/夜览发灰）；
+  - #6285 `gpu: retain the busy app in a full guest ADPF session`（guest ADPF 满载时保留正在绘制的应用）。
+  - 补丁序列已用 `scripts/test-gpu-patches.sh series` 验证：`reims-vgpu: matches` 与 `metal2vulkan: matches`（79 + 131 个补丁，可干净应用到 `gpu/sources.lock` 固定源码）。
+- 针对本机 vivo V2463A（SM8750 / Adreno 830）字体全消失 + 应用空白的应用侧修复：
+  - 上游 0.15.1 在全量系统驱动上默认开启 SwiftUI RenderBox GPU 渲染（`RB_DISABLE_GPU=0`）；高通 Adreno 8xx 在部分 Android 16/17 驱动上出现 `iconservicesagent` abort / RenderBox 索引缓冲失败 / SwiftUI 内容空白（上游 #4620、#4503 未关闭）。`Gpu.defaultsRenderBoxGpuOff()` 对 SM8xx / `sun` 硬件默认关闭 RenderBox GPU，保留设置内“显示 → SwiftUI GPU 渲染（RenderBox）”开关可手动重新启用；修改后需重启系统。
+  - `Gpu` 增加 `renderbox_gpu` 偏好与带 Context 的 `addRenderingEnvironment` 重载；`DisplayPage.kt` 增加中文/英文开关与说明。
+  - Mali 驱动选项缺失：`Gpu.hasDriver` 原先只检查 `nativeLibraryDir`；部分 Android 16/17 安装方式不把 `libvulkan_panfrost.so` / `libidroid_vulkan.so` 暴露在该目录，导致 PanVK 选项被静默隐藏。现增加 APK zip 内 `lib/<abi>/` 回退检测，选项标签改为“Mali GPU（PanVK）”；APK 内仍包含 Turnip/PanVK 两个驱动库。
+  - 仍需真机确认：若设备仍在 iOS 27.3.1，请先在“系统更新与用户数据 → 切换系统及对应的数据”切回 27.2.1；当前无真机 logcat / `gpu-host.log` / `ikernel.log`，本轮未做真机验证。
