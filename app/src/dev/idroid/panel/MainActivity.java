@@ -546,7 +546,11 @@ public class MainActivity extends androidx.activity.ComponentActivity {
             @Override
             public void onEnd(boolean restart) {
                 if (!restart) {
-                    runOnUiThread(MainActivity.this::finishAndRemoveTask);
+                    runOnUiThread(() -> {
+                        // Do not remove a task that also holds the deletion progress screen.
+                        if (SystemDeletion.screen || SystemDeletion.running) finish();
+                        else finishAndRemoveTask();
+                    });
                     return;
                 }
                 if (mac) ExternalDisplay.setLaunchDisplayId(ExternalDisplay.activityDisplayId(MainActivity.this));
