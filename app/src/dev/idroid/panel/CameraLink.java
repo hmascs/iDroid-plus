@@ -1364,9 +1364,9 @@ final class CameraLink implements Closeable {
     }
 
     /**
-     * The lenses iOS should see: the user's selected set, or every detected lens except the
-     * telephoto when no choice has been made yet. Recover one rear lens when an old
-     * selection no longer exists on this device.
+     * The lenses iOS should see: the user's selected set, or every detected lens when no
+     * choice has been made yet. Recover one rear lens when an old selection no longer
+     * exists on this device.
      */
     static java.util.Set<String> enabledLenses(Context context, java.util.Set<String> detected) {
         android.content.SharedPreferences prefs =
@@ -1375,8 +1375,7 @@ final class CameraLink implements Closeable {
         java.util.Set<String> active = new java.util.LinkedHashSet<>();
         for (String name : LENS_ORDER) {
             if (!detected.contains(name)) continue;
-            if (selected == null ? !name.equals(TELEPHOTO) : selected.contains(name))
-                active.add(name);
+            if (selected == null || selected.contains(name)) active.add(name);
         }
         if (!active.contains(BACK) && !active.contains(ULTRA_WIDE) && !active.contains(TELEPHOTO)) {
             for (String rear : new String[]{BACK, ULTRA_WIDE, TELEPHOTO}) {
