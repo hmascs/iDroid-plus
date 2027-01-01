@@ -374,11 +374,7 @@ enum GuestIrisinInstaller {
             let release = try releaseAsset(architecture: architecture)
             setProgress(["phase": "downloading", "layout": layout, "tag": release.tag,
                          "downloaded_bytes": 0])
-            let packageData = try fetch(release.url, reportDownload: true)
-            let digest = SHA256.hash(data: packageData).map { String(format: "%02x", $0) }.joined()
-            guard digest == release.digest else {
-                throw GuestAPIError.operationFailed("The download is damaged. Try again.")
-            }
+            let packageData = try fetchVerifiedPackage(release.url, digest: release.digest, reportDownload: true)
             try packageData.write(to: package, options: .atomic)
             tag = release.tag
             expectedVersion = release.version
