@@ -203,6 +203,18 @@
 
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
     <string name="settings_title">设置</string>
+    <string name="settings_systems">系统</string>
+    <string name="settings_systems_footer">同一机型可并存多套系统。点按另一套即可切换，切换时当前系统会重启进入所选系统。</string>
+    <string name="settings_system_active">当前</string>
+    <string name="settings_system_version">iOS %1$s</string>
+    <string name="settings_system_switch_detail">切换前会先关闭当前系统，再以 %1$s 重新启动；每套系统的应用和数据互不影响。</string>
+    <string name="settings_system_switch_failed">切换系统失败</string>
+    <string name="settings_system_pending">正在安装 iOS %1$s</string>
+    <string name="settings_system_pending_waiting">正在准备安装，点按可取消。</string>
+    <string name="settings_system_install_started">已开始安装 iOS %1$s，安装完成后可在主界面选择并切换。</string>
+    <string name="settings_system_install_unavailable">当前无法安装此系统。</string>
+    <string name="settings_system_install_18">安装 iOS 18.6.2（实验）</string>
+    <string name="settings_system_install_18_detail">选择本地的 iPhone 14（iPhone14,7）18.6.2（22G100）IPSW 文件。这是上游实验性支持，可能不稳定。</string>
 <string name="settings_search_hint">搜索设置项</string>
 <string name="settings_search_empty">没有匹配的设置项</string>
     <string name="settings_version">版本 %1$s</string>

@@ -160,6 +160,45 @@ func TestWriteIdentitySystemVersion(t *testing.T) {
 	}
 }
 
+// A phone's identity names the kernel version only for a system older than the one
+// ikernel reports by itself.
+func TestWriteIdentityOlderPhone(t *testing.T) {
+	for build, version := range map[string]string{"22G100": "18.6.2", "24B156": "27.2.1"} {
+		root := t.TempDir()
+		dir := filepath.Join(root, registryDir)
+		coreServices := filepath.Join(root, "System/Library/CoreServices")
+		for _, d := range []string{dir, coreServices} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>ProductVersion</key><string>` + version + `</string><key>ProductBuildVersion</key><string>` + build + `</string></dict></plist>`
+		if err := os.WriteFile(filepath.Join(coreServices, "SystemVersion.plist"), []byte(plist), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dt := identityTree(map[string]string{"model": phoneModel, "compatible": phoneModel, "target-type": phoneModel})
+		if err := writeIdentity(dir, dt); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, identityFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"os_version=" + version, "os_build=" + build}
+		if kernel := kernelVersions[build]; kernel != "" {
+			want = append(want, "kern_version="+kernel)
+		} else if strings.Contains(string(b), "kern_version=") {
+			t.Errorf("%s: identity %q names a kernel version for a system ikernel knows", build, b)
+		}
+		for _, line := range want {
+			if !strings.Contains(string(b), line+"\n") {
+				t.Errorf("%s: identity %q lacks %q", build, b, line)
+			}
+		}
+	}
+}
+
 func TestWriteIdentityPropertyStrings(t *testing.T) {
 	// compatible is a list of NUL-separated strings; the board is the first.
 	// Bytes after a property's first NUL are not part of its value.

@@ -1612,6 +1612,15 @@ var watchCodePatches = []codePatch{
 	{addr: 0x1C3C03CFC, expect: []uint32{0xD503237F}, words: []uint32{0xD65F03C0}},
 }
 
+// iOS 18.6.2 (22G100, iPhone14,7): the window server's two, for a boot without a GPU, as the
+// watch's above. None of codePatches' others has been looked for in this cache.
+const phone18CacheUUID = "e8c275c2b8ac307592b611fa15d0b5c3"
+
+var phone18CodePatches = []codePatch{
+	{addr: 0x18476B7C4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18476B7C4, 0x1849CF1A0)}},
+	{addr: 0x18488CFE4, words: []uint32{0xD2800000, 0xD65F03C0}},
+}
+
 // macOS 27.2.1 (26B131, MacBookAir10,1).
 const macCacheUUID = "c208f2eb29b03d9eba5645fd90e37b16"
 const macNativeGlyphAddr = 0x18F2F57EC
@@ -1712,12 +1721,14 @@ var patchesByCache = map[string][]codePatch{
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	macCacheUUID:                       macCodePatches,
+	phone18CacheUUID:                   phone18CodePatches,
 }
 
 // Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
 // present (via idroid-restore / idroid-restore-apps).
 var restoreForGPUByCache = map[string]bool{
 	"5d2c3c24243038ad87c8de1e45cab89c": true,
+	phone18CacheUUID:                   true,
 }
 
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
@@ -2736,7 +2747,7 @@ var syncCache = func(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
+	watchCachePatchVersion = "2\n"              // 1: the empty face gallery; 2: appsRestoreFile
 	phoneCachePatchVersion = "phone-16-plus1\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: a FileProvider domain that cannot start stays off; plus1: camera zoom and video formats
 )
 
@@ -3199,17 +3210,25 @@ func cloneCache(src, dir string) error {
 	return nil
 }
 
-func cacheCmd(args []string) error {
-	fl := flag.NewFlagSet("cache", flag.ExitOnError)
-	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
-	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
-	fl.StringVar(&cameraInventoryOverride, "camera-inventory", "", "the camera inventory for a standalone cache directory")
+// optionFlags are the device features the cache's code is rewritten for, as flags whose
+// defaults are this machine's (HostOptions): to prepare a cache for another device, such as
+// the CPU an emulator gives the guest.
+func optionFlags(fl *flag.FlagSet) *Options {
 	o := HostOptions()
 	fl.BoolVar(&o.Ldar, "ldar", o.Ldar, "rewrite LDAPR to LDAR, for a device without RCpc (the default on such a device)")
 	fl.BoolVar(&o.SoftPacga, "softpacga", o.SoftPacga, "have ikernel compute PACGA, for a device whose cores do not agree on it (the default on such a device)")
 	fl.BoolVar(&o.NoPauth, "nopauth", o.NoPauth, "rewrite XPACI and the stubs' BRAA, for a device without PAuth (the default on such a device)")
 	fl.BoolVar(&o.NoLse2, "nolse2", o.NoLse2, "make objc_msgSend check for a method cache's entry read in halves, for a device without LSE2 (the default on such a device)")
 	fl.BoolVar(&o.NoLse, "nolse", o.NoLse, "give the atomics LL/SC loops, for a device without LSE (the default on such a device); also with -patch-only")
+	return &o
+}
+
+func cacheCmd(args []string) error {
+	fl := flag.NewFlagSet("cache", flag.ExitOnError)
+	from := fl.String("from", "", "the firmware's cache directory, copied into DIR first (DIR is otherwise prepared in place)")
+	patchOnly := fl.Bool("patch-only", false, "only the code patches, in a prepared DIR")
+	fl.StringVar(&cameraInventoryOverride, "camera-inventory", "", "the camera inventory for a standalone cache directory")
+	o := optionFlags(fl)
 	fl.Parse(args)
 	if fl.NArg() != 1 || (*from != "" && *patchOnly) {
 		usage()
@@ -3226,7 +3245,7 @@ func cacheCmd(args []string) error {
 			return err
 		}
 	}
-	if err := prepareCache(dir, o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
+	if err := prepareCache(dir, *o, func(done, total int) { fmt.Printf("progress %d %d\n", done, total) }); err != nil {
 		return err
 	}
 	return patchCache(dir)

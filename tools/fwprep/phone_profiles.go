@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	phone18Version        = "18.6.2"
+	phone18Build          = "22G100"
 	phonePlusDevice       = "iPhone14,8"
 	phonePlus272CacheUUID = "50317d8edd1b3226985df060333cf2b0"
 	phonePlus273CacheUUID = "bf6eaaa4390638738546ac1172baa088"

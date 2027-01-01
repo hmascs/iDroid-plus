@@ -8,7 +8,7 @@ package dev.idroid.panel;
  */
 enum PhoneProfile {
     IPHONE_14("iPhone14,7", "iPhone 14", "A15", 1170, 2532, 460,
-            FirmwareRelease.IOS_272, FirmwareRelease.IOS_273),
+            FirmwareRelease.IOS_18, FirmwareRelease.IOS_272, FirmwareRelease.IOS_273),
     IPHONE_14_PLUS("iPhone14,8", "iPhone 14 Plus", "A15", 1284, 2778, 458,
             plus("27.2.1", "24B156", "0ec03e65-d2f4-4a62-9710-32e28e126e60",
                     11434857900L, "141-08824-252.dmg", "141-10943-234.dmg.aea", "141-10147-223.dmg.aea",

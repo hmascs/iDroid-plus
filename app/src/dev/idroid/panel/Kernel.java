@@ -676,6 +676,21 @@ final class Kernel {
         });
     }
 
+    /** Boots another installed system of this iPhone model (PhoneSystems) after stopping the running one. */
+    static synchronized void switchPhoneSystem(Context c, String key) throws IOException {
+        if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
+                || SystemDeletion.running || SystemMaintenance.active != null)
+            throw new IOException(c.getString(R.string.settings_device_busy));
+        if (!PhoneSystems.installedAtKey(c, key)) throw new IOException("No such system");
+        if (Device.current(c) == Device.PHONE && key.equals(PhoneSystems.activeKey(c))) return;
+        switchTo(c, Device.PHONE);
+        PhoneSystems.select(c, key);
+        FirmwareDownload.resetStatus();
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        FirmwareInstall.status.error = null;
+        SystemMaintenance.result = null;
+    }
+
     static synchronized void switchPhone(Context c, PhoneProfile profile) throws IOException {
         if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
                 || SystemDeletion.running || SystemMaintenance.active != null)
@@ -845,6 +860,7 @@ final class Kernel {
             } else if ((d == Device.PHONE || d == Device.WATCH) && name.equals("root")) {
                 c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
                         .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
+                if (d == Device.PHONE) PhoneSystems.systemDeleted(c, home);
             } else if (d == Device.MAC && name.equals("root")) {
                 IosFiles.rootsChanged(c);
             }

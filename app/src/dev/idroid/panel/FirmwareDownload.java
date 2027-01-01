@@ -105,7 +105,7 @@ final class FirmwareDownload {
         context = c.getApplicationContext();
         this.device = device;
         this.release = release;
-        directory = release.directory(device.home(context));
+        directory = release.directory(device.downloadHome(context));
         rangeConnections = FirmwareConnectionChooser.get(context);
         connectTimeoutMs = 20000;
         readTimeoutMs = 30000;
@@ -209,7 +209,7 @@ final class FirmwareDownload {
     static boolean hasDownload(Context c) {
         Device device = Device.current(c);
         FirmwareRelease release = device.downloadFirmware(c);
-        File directory = release.directory(device.home(c));
+        File directory = release.directory(device.downloadHome(c));
         for (String m : release.members)
             if (file(directory, m).exists() || part(directory, m).exists() || chunks(directory, m).exists()) return true;
         return false;
@@ -218,7 +218,7 @@ final class FirmwareDownload {
     static boolean downloaded(Context c) {
         Device device = Device.current(c);
         FirmwareRelease release = device.downloadFirmware(c);
-        return downloaded(release, release.directory(device.home(c)));
+        return downloaded(release, release.directory(device.downloadHome(c)));
     }
 
     boolean downloaded() {
@@ -234,7 +234,7 @@ final class FirmwareDownload {
     static long have(Context c) {
         Device device = Device.current(c);
         FirmwareRelease release = device.downloadFirmware(c);
-        return have(release, release.directory(device.home(c)));
+        return have(release, release.directory(device.downloadHome(c)));
     }
 
     long have() {
@@ -258,7 +258,7 @@ final class FirmwareDownload {
     static void delete(Context c) {
         Device device = Device.current(c);
         FirmwareRelease release = device.downloadFirmware(c);
-        File directory = release.directory(device.home(c));
+        File directory = release.directory(device.downloadHome(c));
         for (String m : release.members) deleteMember(directory, m);
         resetStatus();
     }
@@ -626,7 +626,7 @@ final class FirmwareDownload {
             list.delete();
         }
         long free = Setup.freeStorage(context);
-        if (!new File(device.home(context), "setup-ignore-space").exists() && free < size - have + (256L << 20))
+        if (!new File(device.downloadHome(context), "setup-ignore-space").exists() && free < size - have + (256L << 20))
             throw new Failed("not enough free storage", true);
         if (have < size) {
             List<Integer> todo = new ArrayList<>();

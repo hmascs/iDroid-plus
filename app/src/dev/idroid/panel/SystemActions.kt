@@ -93,6 +93,29 @@ internal fun SettingsActivity.switchPhone(profile: PhoneProfile) {
         }.show()
 }
 
+/** Switches between installed systems of the same iPhone model (PhoneSystems), on the main page. */
+internal fun SettingsActivity.switchSystem(system: PhoneSystems.Entry) {
+    if (system.active || busy() || systemBusy) return
+    if (DownloadService.running() || DownloadService.cleaning()) return say(R.string.settings_device_busy)
+    val label = system.label(this)
+    val title = getString(R.string.settings_device_switch, label)
+    Dialogs.builder(this).setTitle(title)
+        .setMessage(getString(R.string.settings_system_switch_detail, Device.current(this).name(this)))
+        .setNegativeButton(android.R.string.cancel, null)
+        .setPositiveButton(android.R.string.ok) { _, _ ->
+            val app = applicationContext
+            work("switch system", Dialogs.builder(this).setTitle(title),
+                { Kernel.switchPhoneSystem(app, system.key) },
+            ) { result ->
+                result.onSuccess { reopen(Intent(app, MainActivity::class.java)) }
+                    .onFailure {
+                        Dialogs.builder(this).setTitle(R.string.settings_system_switch_failed)
+                            .setMessage(it.localizedMessage).setPositiveButton(android.R.string.ok, null).show()
+                    }
+            }
+        }.show()
+}
+
 internal enum class Maintenance(val title: Int, val question: Int, val button: Int, val failure: Int) {
     RESTART(R.string.settings_restart_system, R.string.settings_restart_system_confirm,
         R.string.settings_restart_system_action, R.string.settings_restart_system_failed),
