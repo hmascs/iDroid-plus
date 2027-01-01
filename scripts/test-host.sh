@@ -62,6 +62,7 @@ PREBUILT_TESTS="
   sysvsemtest
   sysvshmtest
   stattest
+  storetest
   surfaceexittest
   threadinfotest
   torchtest
@@ -342,6 +343,7 @@ if [ -x "$CXX" ]; then
   link_test stattest       tests/host/stattest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
   link_test xattrtest      tests/host/xattrtest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
   link_test storehookarm64test tests/host/storehookarm64test.cpp
+  link_test storetest      tests/host/storetest.cpp
   link_test pkgspawntest  tests/host/pkgspawntest.cpp
   link_test bundletest     tests/host/bundletest.cpp "$OBJ/darwin.o" "$OBJ/path.o" "$OBJ/log.o"
   link_test fileporttest   -Wl,-z,separate-code -Wl,--wrap=open,--wrap=getpid tests/host/fileporttest.cpp "$OBJ/fileport.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
