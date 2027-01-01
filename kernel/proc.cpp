@@ -2567,7 +2567,12 @@ bool is_protected_daemon(const char* path) {
       // the App Store reports "Cannot Connect" until launchd restarts them.
       "akd",                  "accountsd",           "appleaccountd",    "appleidsetupd",
       "appstored",            "itunesstored",        "amsaccountsd",     "amsengagementd",
-      "storekitd",            "itunescloudd",
+      "storekitd",            "itunescloudd",        "ctkd",             "devicecheckd",
+      "identityservicesd",    "apsd",                "appstoreagent",
+      // Sign-in and purchase UI helpers are short-lived .appex services; shedding one mid-flow
+      // dismisses the account sheet and can leave AuthKit waiting on a dead scene.
+      "AuthKitUIService",     "AMSUIAuthenticationViewService",
+      "AMSEngagementViewService", "StoreKitUIService", "StoreKitUISceneService",
       // tvOS core shell, home screen, and system UI daemons.
       "PineBoard",            "HeadBoard",           "BreadBoard",       "TVSystemUIService",
       // macOS core session, input, display, directory, and sandbox daemons.
