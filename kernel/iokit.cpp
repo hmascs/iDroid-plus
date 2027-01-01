@@ -2886,7 +2886,11 @@ std::vector<Interest> g_interest;
 std::mutex g_keybag_watch_lock;
 bool g_keybag_watching = false;
 void ensure_keybag_watcher(uint32_t baseline);
-void aks_publish_lock_state();
+void aks_publish_lock_state() {
+  if (!g_sep) return;
+  g_sep->lock_generation.fetch_add(1, std::memory_order_release);
+  shm::futex_wake_all(&g_sep->lock_generation);
+}
 
 // The panel thread publishes to its process's IOHID event system. Evaluate
 // termination filters before clearing the departing device's properties.
@@ -9817,12 +9821,6 @@ void ensure_keybag_watcher(uint32_t baseline) {
   void* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(baseline));
   if (create_host_thread(&thread, nullptr, keybag_watch_main, arg) == 0)
     g_keybag_watching = true;
-}
-
-void aks_publish_lock_state() {
-  if (!g_sep) return;
-  g_sep->lock_generation.fetch_add(1, std::memory_order_release);
-  shm::futex_wake_all(&g_sep->lock_generation);
 }
 
 bool aks_arm_bio_unlock(uint32_t ttl_seconds) {
