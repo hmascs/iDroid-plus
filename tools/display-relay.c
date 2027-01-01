@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -117,6 +118,11 @@ int main(int argc, char** argv) {
           return 1;
         }
       }
+      // Keep a stalled app from wedging the relay in sendmsg: after this the send fails
+      // and the relay exits, so the host can reconnect instead of freezing its display path.
+      struct timeval send_timeout = {0, 250000};
+      setsockopt(app, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof send_timeout);
+      setsockopt(host, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof send_timeout);
       struct pollfd p[2] = {{host, POLLIN, 0}, {app, POLLIN, 0}};
       int up = 1;
       while (up) {

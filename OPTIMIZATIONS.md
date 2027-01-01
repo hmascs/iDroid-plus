@@ -192,6 +192,12 @@
 
 - `gpu/perf/capture.py` 支持为基线与候选采集设置匹配的手势时间窗口，排除手势之间的空闲间隔对长帧统计的影响，并修正呈现帧率的分母计算。
 
+### 显示链路防卡死与帧路径优化（2027-01-02）
+
+- 避免应用或显示 relay 停止读取时把整条显示链路拖入永久卡死：`DisplayOut` 对 socketpair/应用连接写入统一使用 `MSG_DONTWAIT` 并设置 `SO_SNDTIMEO=250ms`，发送失败时关闭链路交由显示线程重连；`tools/display-relay.c` 对应用与宿主两个方向的发送同样设置 250ms 超时，发送超时后退出让宿主重新建立转发；`link_loop` 回收 relay 改为带 1 秒截止时间的 `waitpid(WNOHANG)`，超时则 `SIGKILL` 并重连，不再无限期等待。
+- 降低直接 AHB 显示路径与旧平台回退路径的每帧开销：`DisplayOut` 的未释放直接 AHB 帧表（原 `std::map<uint32_t, HeldAhb>`）与无 `AHardwareBuffer_getId` 时的 buffer ID 回退表（原 `std::map<pair<...>, uint64_t>`）均改为小容量 `std::vector` 查找并复用容量，避免每帧红黑树节点分配；`DisplayPace` 的释放回调改为指针 + 数量接口，worker 单帧释放不再构造临时 `vector`。
+- 回归测试：`tests/host/displayrelaytest.c` 新增“应用停止读取时 relay 在发送超时后退出而非永久阻塞”的端到端测试（共 55 项检查全部通过）；`displaygatetest`、`displayrefreshtest`、`test_gpu_present_path.py`、`test_display_refresh_intervals.py` 全部通过；修改后的 `tools/display-relay.c` 通过 NDK aarch64 编译，`gpu-host.cpp` 通过 NDK `-Werror` 语法检查。
+
 ## 构建与验证
 
 使用 `scripts/build-apk.sh` 构建（需要 Android SDK Platform 37 / build-tools，以及用于原生代码的 NDK）。在没有 git 标签时，脚本默认版本为 `0.10`。

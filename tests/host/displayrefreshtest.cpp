@@ -3,6 +3,7 @@
 // Host test of live display refresh rate selection, wire encoding, validation, clamping,
 // and DisplayPace release pacing.
 //   scripts/test-host.sh
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>

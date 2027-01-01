@@ -10,10 +10,13 @@
 // - main(): CLI validation (missing arg, non-numeric, trailing garbage, negative, overflow)
 // - main(): end-to-end companion abstract Unix socket relay using a PID-specific private
 //   socket name, forwarding both directions, exiting 0 on host EOF and 3 on app EOF.
+// - main(): a stalled app that stops reading cannot block the relay in sendmsg for ever;
+//   the send timeout ends it so the host can reconnect instead of freezing.
 //
 //   scripts/test-host.sh
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stddef.h>
@@ -22,6 +25,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 static char g_test_companion_name[64];
@@ -410,6 +414,65 @@ static void test_end_to_end_companion_relay(void) {
   close(listen_fd);
 }
 
+static void test_relay_send_timeout_when_app_stalls(void) {
+  int listen_fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  check(listen_fd >= 0, "create listen socket for stalled-app relay test");
+  if (listen_fd < 0) return;
+  int small = 4096;
+  (void)setsockopt(listen_fd, SOL_SOCKET, SO_RCVBUF, &small, sizeof small);
+  struct sockaddr_un sa = {0};
+  sa.sun_family = AF_UNIX;
+  char sock_name[108];
+  const size_t n = idroid_display_socket_name(sock_name, sizeof sock_name, 1);
+  memcpy(sa.sun_path + 1, sock_name, n);
+  const socklen_t len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + n);
+  if (bind(listen_fd, (struct sockaddr*)&sa, len) != 0 || listen(listen_fd, 2) != 0) {
+    check(0, "bind/listen private abstract socket for stalled-app relay test");
+    close(listen_fd);
+    return;
+  }
+  setenv(IDROID_COMPANION_DISPLAY_ENV, "1", 1);
+  int host_pair[2];
+  if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, host_pair) != 0) {
+    check(0, "create host socketpair for stalled-app relay test");
+    unsetenv(IDROID_COMPANION_DISPLAY_ENV);
+    close(listen_fd);
+    return;
+  }
+  struct RelayThreadArg arg = {host_pair[1], -1};
+  pthread_t th;
+  check(pthread_create(&th, NULL, run_relay_thread, &arg) == 0,
+        "start relay thread for stalled-app test");
+  int app_fd = wait_readable(listen_fd, 1000) ? accept(listen_fd, NULL, NULL) : -1;
+  check(app_fd >= 0, "relay connected to stalled app socket");
+  if (app_fd >= 0) {
+    // Stop reading from app_fd and feed the relay until the app's queue is full and
+    // the relay's bounded send times out.
+    (void)fcntl(host_pair[0], F_SETFL, O_NONBLOCK);
+    char payload[8192];
+    memset(payload, 'X', sizeof payload);
+    for (int i = 0; i < 100; ++i) {
+      while (send(host_pair[0], payload, sizeof payload, MSG_NOSIGNAL | MSG_DONTWAIT) > 0) {
+      }
+      struct timespec pause = {0, 5 * 1000 * 1000};
+      nanosleep(&pause, NULL);
+    }
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 2;
+    int joined = pthread_timedjoin_np(th, NULL, &deadline);
+    check(joined == 0, "relay exits instead of blocking on a stalled app send");
+    if (joined == 0) check(arg.rc == 0, "stalled-app relay exits cleanly for host reconnect");
+    else close(host_pair[0]);
+    close(app_fd);
+  } else {
+    close(host_pair[0]);
+    pthread_join(th, NULL);
+  }
+  unsetenv(IDROID_COMPANION_DISPLAY_ENV);
+  close(listen_fd);
+}
+
 int main(void) {
   alarm(10);
   snprintf(g_test_companion_name, sizeof g_test_companion_name, "idroid-display-relaytest-%ld",
@@ -419,6 +482,7 @@ int main(void) {
   test_retry_release_paths();
   test_cli_validation();
   test_end_to_end_companion_relay();
+  test_relay_send_timeout_when_app_stalls();
   if (failures) {
     fprintf(stderr, "%d failure(s) out of %d checks\n", failures, checks);
     return 1;

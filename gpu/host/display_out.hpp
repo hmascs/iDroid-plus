@@ -28,9 +28,11 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -39,7 +41,6 @@
 #include <condition_variable>
 #include <deque>
 #include <algorithm>
-#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -60,6 +61,9 @@ class DisplayOut {
 
   bool start(uint32_t width, uint32_t height, const std::string& relay) {
     width_ = width, height_ = height, relay_ = relay;
+    sent_.reserve(16);
+    fallback_ids_.reserve(8);
+    held_ahb_.reserve(16);
     const char* drv = getenv("IDROID_VULKAN_DRIVER_NAME");
     panvk_ = drv && strcmp(drv, "libvulkan_panfrost.so") == 0;
     reader_ = make_reader(&window_);
@@ -210,7 +214,7 @@ class DisplayOut {
       sync_gate_locked();
       if (link_ >= 0 && showing_) {
         DisplayPacket p = {kDisplayFrame, 0, 0, 0, 0};
-        if (send(link_, &p, sizeof p, MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof p)) shutdown(link_, SHUT_RDWR);
+        if (send(link_, &p, sizeof p, MSG_NOSIGNAL | MSG_DONTWAIT) != static_cast<ssize_t>(sizeof p)) shutdown(link_, SHUT_RDWR);
       }
     }
     release_pending_ahbs(drop_pending);
@@ -336,12 +340,18 @@ class DisplayOut {
     for (AHardwareBuffer* b : buffers) AHardwareBuffer_release(b);
   }
 
+  struct FallbackId {
+    const void* owner;
+    AHardwareBuffer* buffer;
+    uint64_t id;
+  };
+
   std::vector<AHardwareBuffer*> take_fallback_buffers_locked(const void* owner) {
     std::vector<AHardwareBuffer*> drop;
     for (auto it = fallback_ids_.begin(); it != fallback_ids_.end();) {
-      if (!owner || it->first.first == owner) {
-        forget_sent_locked(it->second);
-        drop.push_back(it->first.second);
+      if (!owner || it->owner == owner) {
+        forget_sent_locked(it->id);
+        drop.push_back(it->buffer);
         it = fallback_ids_.erase(it);
       } else {
         ++it;
@@ -354,11 +364,13 @@ class DisplayOut {
     AHardwareBuffer* release = nullptr;
     {
       std::lock_guard<std::mutex> hold(lock_);
-      auto it = fallback_ids_.find({source, buffer});
-      if (it != fallback_ids_.end()) {
-        forget_sent_locked(it->second);
-        release = it->first.second;
-        fallback_ids_.erase(it);
+      for (auto it = fallback_ids_.begin(); it != fallback_ids_.end(); ++it) {
+        if (it->owner == source && it->buffer == buffer) {
+          forget_sent_locked(it->id);
+          release = it->buffer;
+          fallback_ids_.erase(it);
+          break;
+        }
       }
     }
     if (release) AHardwareBuffer_release(release);
@@ -366,17 +378,18 @@ class DisplayOut {
 
   // Without platform IDs, retain each live buffer until its owner removes it (reader callback
   // or direct AHB ring teardown) or the link ends. A recycled address must never reuse an ID
-  // the app may have cached.
+  // the app may have cached. A short vector avoids a tree node allocation for each of the
+  // few live buffers on Android releases that lack AHardwareBuffer_getId.
   uint64_t buffer_id_locked(const void* owner, AHardwareBuffer* buffer) {
     uint64_t id = 0;
     if (get_id_) return get_id_(buffer, &id) == 0 ? id : 0;
-    const auto key = std::make_pair(owner, buffer);
-    auto it = fallback_ids_.find(key);
-    if (it != fallback_ids_.end()) return it->second;
+    for (const FallbackId& f : fallback_ids_) {
+      if (f.owner == owner && f.buffer == buffer) return f.id;
+    }
     AHardwareBuffer_acquire(buffer);
     id = next_fallback_id_++;
     if (next_fallback_id_ == 0) next_fallback_id_ = 1;
-    fallback_ids_.emplace(key, id);
+    fallback_ids_.push_back({owner, buffer, id});
     return id;
   }
 
@@ -384,6 +397,11 @@ class DisplayOut {
     AHardwareBuffer* buffer = nullptr;
     RvgAndroidAhbReleaseFn release_cb = nullptr;
     void* release_ctx = nullptr;
+  };
+
+  struct HeldAhbFrame {
+    uint32_t seq;
+    HeldAhb entry;
   };
 
   struct PendingAhb {
@@ -489,7 +507,7 @@ class DisplayOut {
       AHardwareBuffer_describe(buffer, &d);
       DisplayPacket p = {kDisplayBuffer, static_cast<uint32_t>(id), static_cast<uint32_t>(id >> 32), d.width,
                          d.height};
-      ok = send(link_, &p, sizeof p, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p) &&
+      ok = send(link_, &p, sizeof p, MSG_NOSIGNAL | MSG_DONTWAIT) == static_cast<ssize_t>(sizeof p) &&
            AHardwareBuffer_sendHandleToUnixSocket(buffer, link_) == 0;
       if (ok) sent_.push_back(id);
     }
@@ -503,7 +521,7 @@ class DisplayOut {
     if (ok && not_before_ns && paces_frames_) {
       DisplayPacket p = {kDisplayFrameTime, seq, static_cast<uint32_t>(not_before_ns),
                          static_cast<uint32_t>(not_before_ns >> 32), 0};
-      ok = send(link_, &p, sizeof p, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
+      ok = send(link_, &p, sizeof p, MSG_NOSIGNAL | MSG_DONTWAIT) == static_cast<ssize_t>(sizeof p);
     }
     if (ok) {
       const bool color_applied = defers_color_.load(std::memory_order_acquire) && frame_color.applied;
@@ -512,7 +530,7 @@ class DisplayOut {
           DisplayColorPacket cp = {};
           cp.magic = kDisplayFrameColor;
           memcpy(cp.m, frame_color.matrix, sizeof cp.m);
-          ok = send(link_, &cp, sizeof cp, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof cp);
+          ok = send(link_, &cp, sizeof cp, MSG_NOSIGNAL | MSG_DONTWAIT) == static_cast<ssize_t>(sizeof cp);
           if (ok) {
             memcpy(sent_color_, frame_color.matrix, sizeof sent_color_);
             sent_color_valid_ = true;
@@ -543,7 +561,7 @@ class DisplayOut {
           memcpy(CMSG_DATA(cm), &fence, sizeof(int));
         }
         if (awaited && sure && (feedback_ & idroid::gpulink::kTransit)) sent_ns = mono_ns();
-        ok = sendmsg(link_, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof p);
+        ok = sendmsg(link_, &msg, MSG_NOSIGNAL | MSG_DONTWAIT) == static_cast<ssize_t>(sizeof p);
       }
     }
     if (!ok) {
@@ -615,7 +633,7 @@ class DisplayOut {
       return;
     }
     if (!acquired) AHardwareBuffer_acquire(buffer);
-    held_ahb_[seq] = {buffer, release_cb, release_ctx};
+    held_ahb_.push_back({seq, {buffer, release_cb, release_ctx}});
     record_sent_frame_locked(seq, swap, awaited, sure, sent_ns, Route::kAhb);
   }
 
@@ -791,17 +809,44 @@ class DisplayOut {
     return pid;
   }
 
+  // Bound sends from the display lock: a stalled app or relay must not wedge the GPU
+  // host's present path. The descriptor stays blocking for link_loop's recvmsg.
+  static void set_send_timeout(int fd) {
+    timeval tv{};
+    tv.tv_sec = 0;
+    tv.tv_usec = 250000;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+  }
+
   bool wait_relay(pid_t pid) {
     int status = 0;
     pid_t ended;
-    do ended = waitpid(pid, &status, 0);
-    while (ended < 0 && errno == EINTR);
+    // Normally the relay exits at once when this end closes. A relay blocked sending to a
+    // wedged app must not hold the display link thread (or the display lock) for ever:
+    // reap with a deadline, then kill it and let link_loop start a fresh relay.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+    for (;;) {
+      ended = waitpid(pid, &status, WNOHANG);
+      if (ended == pid) break;
+      if (ended < 0 && errno != EINTR) {
+        say_("the display: waiting for the relay failed (%s)", strerror(errno));
+        return false;
+      }
+      if (std::chrono::steady_clock::now() >= deadline) {
+        say_("the display: the relay did not exit; killing it and reconnecting");
+        kill(pid, SIGKILL);
+        do ended = waitpid(pid, &status, 0);
+        while (ended < 0 && errno == EINTR);
+        if (ended < 0) {
+          say_("the display: killing the relay failed (%s)", strerror(errno));
+          return false;
+        }
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
     // The relay ends with 0 (this end closed) or 3 (the app went); anything else is a relay
     // that cannot run, or run-as refusing the package.
-    if (ended < 0) {
-      say_("the display: waiting for the relay failed (%s)", strerror(errno));
-      return false;
-    }
     if (!WIFEXITED(status) || (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 3)) {
       say_("the display: the relay cannot run (%s: status %#x); frames go the panel link's way", relay_.c_str(),
           status);
@@ -829,6 +874,7 @@ class DisplayOut {
       } else {
         say_("the display: direct app link");
       }
+      set_send_timeout(socket_fd);
       {
         std::lock_guard<std::mutex> hold(lock_);
         link_ = socket_fd;
@@ -885,13 +931,15 @@ class DisplayOut {
               image_released_.notify_one();
               ++released_;
             } else {
-              auto ahb_it = held_ahb_.find(p.a);
-              if (ahb_it != held_ahb_.end()) {
-                released_ahb = ahb_it->second;
+              for (size_t i = 0; i < held_ahb_.size(); ++i) {
+                if (held_ahb_[i].seq != p.a) continue;
+                released_ahb = held_ahb_[i].entry;
                 released_ahb_fence = fence;
                 fence = -1;
-                held_ahb_.erase(ahb_it);
+                held_ahb_[i] = held_ahb_.back();
+                held_ahb_.pop_back();
                 ++released_;
+                break;
               }
             }
           } else if (p.magic == kDisplaySlack) {
@@ -990,7 +1038,7 @@ class DisplayOut {
         panvk_ahb_queue_.clear();
         dropped_ += static_cast<uint32_t>(dropped_pending.size());
         dropped_ahb.reserve(held_ahb_.size());
-        for (auto& kv : held_ahb_) dropped_ahb.push_back(kv.second);
+        for (const HeldAhbFrame& frame : held_ahb_) dropped_ahb.push_back(frame.entry);
         held_ahb_.clear();
         // Keep unresolved images acquired while this producer still owns the queue, and retire
         // any direct AHB ring whose buffers may still be scanning out on SurfaceFlinger.
@@ -1046,12 +1094,12 @@ class DisplayOut {
   bool retired_ = false;
   bool hidden_ = false;  // the app's layer is hidden (hide), until the next present
   std::vector<uint64_t> sent_;          // the buffers this link's app knows
-  std::map<std::pair<const void*, AHardwareBuffer*>, uint64_t> fallback_ids_;
+  std::vector<FallbackId> fallback_ids_;
   uint64_t next_fallback_id_ = 1;
   // The reader holds a handful of frames. Keep the slots after release so the
   // next frame can reuse them, even when the reader is replaced.
   std::vector<std::pair<uint32_t, AImage*>> held_;
-  std::map<uint32_t, HeldAhb> held_ahb_;  // the frames the app has, by sequence (direct AHB path)
+  std::vector<HeldAhbFrame> held_ahb_;  // the frames the app has (direct AHB path)
   uint32_t seq_ = 0;
   // The presents whose frames have yet to come, the frames the app has yet to tell of, and the
   // swaps shown that no one has been told of.
