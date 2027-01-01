@@ -91,3 +91,9 @@
 - `Device.downloadFirmware`：新装默认固定为 iOS 27.2.1，即使存在遗留 27.3 下载目录也不再默认选 27.3.1；设置中仍可显式选择/升级。
 - 文案：`values`/`values-zh` 的 `maintenance.xml` 新增 `maintenance_ios273_warning`，`plus_ui.xml` 更新 `welcome_phone_firmware_detail`；README、ENGINEERING 更新。`python3 tests/android/test_translations.py` 与 `scripts/check-translations.py` 通过；`tests/host/test_phone_profiles.py` 因本机无 `javac` 无法运行。
 - 未验证/风险：截图无法单独证明真机是 27.2.1 还是 27.3.1；若真机仍在 27.2.1 并复现空白，需要 logcat 与客体日志再定位。若已升级到 27.3.1，按提示在“系统更新与用户数据 → 切换系统及对应的数据”切回保留的 27.2.1 系统及数据（升级后的新增数据保留在新副本中）。
+
+## 版本号说明：0.11.0-main 来自远端缺少标签，并非代码回退
+
+- 代码已于此前合并上游 `tiann/iDroid` `v0.15.1`（`666fa2a1`，见 `git merge-base --is-ancestor v0.15.1 HEAD`），源码包含 0.15.1。
+- APK 的 `versionName` 由 `scripts/build-apk.sh` 的 `git describe --tags --match 'v[0-9]*' --match 'upstream-v[0-9]*'` 生成。`origin` 远端此前只有到 `v0.11.1` 的旧标签（上游 `v0.12.0`–`v0.15.1` 标签未推送到 `hmascs/iDroid-plus`），CI 的 `fetch-depth: 0` 只能看到 `v0.11.0-main-225b97c`，于是把基于 0.15.1 的提交显示成 `0.11.0-main-225b97c-…`。这不是代码退回 0.11。
+- 已补推 `v0.12.0`、`v0.13.0`、`v0.14.0`、`v0.14.1`、`v0.15.0`、`v0.15.1` 标签到 `origin`；后续 APK 构建版本名将显示为 `0.15.1-<提交数>-g<sha>`，versionCode 继续按提交数递增。
