@@ -3364,6 +3364,21 @@ static void test_keystore() {
     memcpy(packed.data(), &one, 4);  // count=1, slot0 length 0
     expect("AppleKeyStore selector 42 empty verify on no-passcode device",
            call_method(conn, 42, {}, packed.data(), packed.size(), 0).ret, 0);
+    // Reference/upstream zero-fill accepts selector 42 on a passcode-less device even
+    // without libaks's packed buffer or with an unknown ACM handle.
+    expect("AppleKeyStore selector 42 empty inband on no-passcode device",
+           call_method(conn, 42, {}, nullptr, 0, 0).ret, 0);
+    std::vector<uint8_t> raw = {1, 2, 3, 4};
+    expect("AppleKeyStore selector 42 raw verify on no-passcode device",
+           call_method(conn, 42, {}, raw.data(), raw.size(), 0).ret, 0);
+    std::vector<uint8_t> handle_req(8 + 4 + 16, 0);
+    const uint32_t count2 = 2, handle_len = 16;
+    memcpy(handle_req.data(), &count2, 4);
+    memcpy(handle_req.data() + 4, &handle_len, 4);  // slot0 len 0; slot1 starts at 8
+    memcpy(handle_req.data() + 8, &handle_len, 4);
+    for (size_t i = 0; i < 16; ++i) handle_req[12 + i] = static_cast<uint8_t>(i + 1);
+    expect("AppleKeyStore selector 42 unknown ACM handle on no-passcode device",
+           call_method(conn, 42, {}, handle_req.data(), handle_req.size(), 0).ret, 0);
   }
 }
 
