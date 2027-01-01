@@ -156,6 +156,16 @@ jobs:
           docker logs panel | tail -5
           test "$code" = 0
 
+      - name: "Soak in the container: 1, 4 and 8 viewers, stalled tabs, reconnects"
+        if: github.event_name != 'push'
+        run: |
+          set -euxo pipefail
+          # The sweep runs inside the image: --network host lets the synthetic
+          # source, the panel and the viewers share 127.0.0.1, and the assertions
+          # live in ci_soak.py (fps, refused, RSS, skipped vs write timeouts, leaks).
+          docker run --rm --name soak --network host --entrypoint python3 idroid:ci \
+            /opt/idroid/docker/web-panel/ci_soak.py --rust /usr/local/bin/web-panel --seconds 10
+
       - name: The entrypoint switches implementation and refuses a bad value
         if: github.event_name != 'push'
         run: |

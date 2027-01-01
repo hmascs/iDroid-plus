@@ -1,1 +1,0 @@
-/home/user/Doubao/chats/38454856093280258/iDroid-plus/docker/web-panel/target-static/release/web-panel: /home/user/Doubao/chats/38454856093280258/iDroid-plus/docker/web-panel/src/main.rs /home/user/Doubao/chats/38454856093280258/iDroid-plus/docker/web-panel/viewer.html

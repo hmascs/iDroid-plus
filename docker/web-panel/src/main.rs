@@ -33,7 +33,9 @@ const MAX_CONTROL_BODY: usize = 1 << 20;
 /// panel thread skips decode/encode work entirely and only tracks state.
 const CONSUMER_WINDOW: Duration = Duration::from_secs(2);
 
-const HTML_PAGE: &str = include_str!("../viewer.html");
+/// The viewer page, taken out of `docker/web-panel.py` at build time (see
+/// build.rs): the fallback panel is the single copy, so the two cannot drift.
+const HTML_PAGE: &str = include_str!(concat!(env!("OUT_DIR"), "/viewer.html"));
 
 // ---------------------------------------------------------------- config
 //
@@ -58,6 +60,27 @@ struct Config {
     /// Width every viewer frame is downscaled to; the height follows the source.
     viewer_max_width: u32,
     jpeg_quality: i32,
+    /// SO_SNDBUF requested for a stream. Small (the kernel doubles it) so a tab
+    /// that stops reading cannot make the kernel hold megabytes for it, and so
+    /// "this viewer has no room" is reached within a few frames.
+    send_buffer_bytes: usize,
+    /// Conservative footprint charged for one stream (thread stack, reader buffer,
+    /// allocator slack; the JPEG itself is shared, not copied). Used only against
+    /// the budget below, so it is an over-estimate on purpose.
+    viewer_charge_bytes: usize,
+    /// Refuse a new viewer when the streams in flight would claim more than this.
+    mem_budget_bytes: usize,
+    /// A panel link that delivers nothing for this long is treated as dead and
+    /// reconnected, rather than leaving viewers on a frame that will never update.
+    source_timeout: Duration,
+    /// A viewer that has skipped frames for this long is disconnected to free its
+    /// slot. 0 keeps it: skipping leaves a viewer resumable, so by default only a
+    /// half-written part that stalls costs the connection.
+    stall_evict: Duration,
+    /// Raw frame buffers kept for reuse. Each is width*height*4 (12 MiB for a
+    /// 1170x2532 panel); three are in use at any moment (being received, queued,
+    /// archived), so this is purely how much allocator churn is traded for memory.
+    frame_pool: usize,
 }
 
 static CONF: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
@@ -74,6 +97,12 @@ fn conf() -> &'static Config {
         write_timeout: Duration::from_secs(5),
         viewer_max_width: 720,
         jpeg_quality: 82,
+        send_buffer_bytes: 256 << 10,
+        viewer_charge_bytes: 2 << 20,
+        mem_budget_bytes: 256 << 20,
+        source_timeout: Duration::from_secs(5),
+        stall_evict: Duration::ZERO,
+        frame_pool: 2,
     })
 }
 
@@ -97,6 +126,10 @@ static ENCODE_LAST_NS: AtomicU64 = AtomicU64::new(0);
 static WRITE_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 /// Viewers that closed their side first (a reload, a closed tab).
 static VIEWER_DISCONNECTS: AtomicU64 = AtomicU64::new(0);
+/// Parts a viewer could not take at all, so it was given a newer frame instead.
+static FRAMES_SKIPPED: AtomicU64 = AtomicU64::new(0);
+/// Times the panel link had to be re-established (drop, stall, kernel restart).
+static SOURCE_RECONNECTS: AtomicU64 = AtomicU64::new(0);
 /// Connections open right now, streams and one-shot requests alike.
 static CONNS: AtomicUsize = AtomicUsize::new(0);
 static STARTED: Mutex<Option<Instant>> = Mutex::new(None);
@@ -156,14 +189,15 @@ impl Encoder {
         self.cv.notify_one();
     }
 
-    fn take(&self) -> Job {
+    /// The next pending frame, or `None` if none arrived within `wait`: lets the
+    /// encoder thread look at `catchup_wanted` between frames.
+    fn take_timeout(&self, wait: Duration) -> Option<Job> {
         let mut p = self.pending.lock().unwrap();
-        loop {
-            if let Some(j) = p.take() {
-                return j;
-            }
-            p = self.cv.wait(p).unwrap();
+        if let Some(j) = p.take() {
+            return Some(j);
         }
+        let (mut p, _) = self.cv.wait_timeout(p, wait).unwrap();
+        p.take()
     }
 
     fn queued(&self) -> bool {
@@ -172,7 +206,7 @@ impl Encoder {
 
     fn recycle(&self, buf: Vec<u8>) {
         let mut pool = self.pool.lock().unwrap();
-        if pool.len() < 4 {
+        if pool.len() < conf().frame_pool {
             pool.push(buf);
         }
     }
@@ -199,11 +233,13 @@ struct Bridge {
     input_lock: Mutex<()>,
     last_consumer: Mutex<Instant>,
     enc: Encoder,
-    /// Single flight for the lazy catch-up encode. Without it, N viewers
-    /// attaching to a static screen encode the same stored frame N times: each
-    /// one checks "the newest JPEG predates the newest frame" under the state
-    /// lock, and all of them see it before any of them stores the result.
-    catchup: Mutex<()>,
+    /// A viewer (or /frame.jpg) found the stored JPEG older than the stored frame
+    /// and asks the encoder thread to re-encode the archive. The encode stays on
+    /// that one thread on purpose: it owns the resize scratch buffer and the
+    /// libjpeg-turbo compressor, and a viewer thread that encodes keeps a few
+    /// megabytes of freed buffers in its own allocator arena for as long as it
+    /// lives — that was the ~9 MiB per viewer measured before this moved.
+    catchup_wanted: AtomicBool,
 }
 
 impl Bridge {
@@ -229,7 +265,7 @@ impl Bridge {
                 cv: Condvar::new(),
                 pool: Mutex::new(Vec::new()),
             },
-            catchup: Mutex::new(()),
+            catchup_wanted: AtomicBool::new(false),
         }
     }
 
@@ -512,24 +548,50 @@ fn new_compressor() -> turbojpeg::Compressor {
 /// and (when a consumer is recent) the JPEG; POWER records the screen
 /// state; unknown records carry no payload and are ignored, as in the
 /// Python implementation.
+/// Delay before the next panel-link attempt: 200 ms, doubling, capped at 5 s.
+/// A kernel that is restarting comes back within a few seconds, so the cap is short,
+/// while a source that is down for a minute costs 12 connection attempts, not 60.
+fn backoff_delay(attempt: u32) -> Duration {
+    let ms = 200u64.saturating_mul(1u64 << attempt.min(5)).min(5000);
+    Duration::from_millis(ms)
+}
+
 fn panel_loop(bridge: Arc<Bridge>, host: String, port: u16) {
+    let mut attempt: u32 = 0;
+    let mut ever_connected = false;
     loop {
+        if SHUTDOWN.load(Ordering::SeqCst) {
+            return;
+        }
         let s = match connect_with_timeout(&host, port, Duration::from_secs(5)) {
             Ok(s) => s,
-            Err(_) => {
-                std::thread::sleep(Duration::from_secs(1));
+            Err(e) => {
+                attempt = attempt.saturating_add(1);
+                let d = backoff_delay(attempt);
+                // Rate limited: a source that is down for minutes must not flood
+                // the log with one line per attempt.
+                if attempt <= 3 || attempt % 50 == 0 {
+                    eprintln!(
+                        "[web-panel] panel link: {host}:{port} unreachable ({e}); retrying in {d:?} (attempt {attempt})"
+                    );
+                }
+                std::thread::sleep(d);
                 continue;
             }
         };
         let _ = s.set_nodelay(true);
-        let mut reader =
-            BufReader::with_capacity(1 << 20, match s.try_clone() {
-                Ok(r) => r,
-                Err(_) => {
-                    std::thread::sleep(Duration::from_secs(1));
-                    continue;
-                }
-            });
+        // A link that goes silent (kernel wedged, half a record on the wire) must
+        // not leave viewers waiting on a frame that will never come: every read
+        // gets this long, and a timeout is handled exactly like a closed link.
+        let _ = s.set_read_timeout(Some(conf().source_timeout));
+        let mut reader = BufReader::with_capacity(1 << 20, match s.try_clone() {
+            Ok(r) => r,
+            Err(_) => {
+                attempt = attempt.saturating_add(1);
+                std::thread::sleep(backoff_delay(attempt));
+                continue;
+            }
+        });
         {
             let mut guard = bridge.sock.lock().unwrap();
             *guard = Some(s);
@@ -539,7 +601,16 @@ fn panel_loop(bridge: Arc<Bridge>, host: String, port: u16) {
             st.connected = true;
             bridge.cv.notify_all();
         }
+        if ever_connected {
+            let n = SOURCE_RECONNECTS.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 3 || n % 50 == 0 {
+                eprintln!("[web-panel] panel link to {host}:{port} re-established ({n} reconnects so far)");
+            }
+        }
+        ever_connected = true;
+        let session_started = Instant::now();
         let result = read_records(&mut reader, &bridge);
+        let session = session_started.elapsed();
         {
             let mut guard = bridge.sock.lock().unwrap();
             *guard = None;
@@ -547,11 +618,23 @@ fn panel_loop(bridge: Arc<Bridge>, host: String, port: u16) {
         {
             let mut st = bridge.st.lock().unwrap();
             st.connected = false;
+            bridge.cv.notify_all();
         }
+        // A session that lasted means the link worked: the next attempt after it
+        // drops starts from the short delay again instead of the backoff cap.
+        if session >= Duration::from_secs(1) {
+            attempt = 0;
+        }
+        attempt = attempt.saturating_add(1);
         if let Err(e) = result {
-            eprintln!("[web-panel] panel link: {e}");
+            if attempt <= 3 || attempt % 50 == 0 {
+                eprintln!(
+                    "[web-panel] panel link lost after {session:?} ({e}); retrying in {:?} (attempt {attempt})",
+                    backoff_delay(attempt)
+                );
+            }
         }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(backoff_delay(attempt));
     }
 }
 
@@ -619,7 +702,37 @@ fn read_records(
 fn encoder_loop(bridge: Arc<Bridge>) {
     let mut tmp: Vec<u8> = Vec::new();
     loop {
-        let Job { rgba, w, h, seq } = bridge.enc.take();
+        let Some(job) = bridge.enc.take_timeout(Duration::from_millis(50)) else {
+            // No new frame: serve a deferred catch-up if a consumer asked for one.
+            if bridge.catchup_wanted.swap(false, Ordering::AcqRel) {
+                let (seq, rgba, w, h) = {
+                    let st = bridge.st.lock().unwrap();
+                    if st.jpeg.is_some() && st.jpeg_seq == st.frames {
+                        continue;
+                    }
+                    (st.frames, st.rgba.clone(), st.width, st.height)
+                };
+                if w == 0 || h == 0 || rgba.is_empty() {
+                    continue;
+                }
+                let mut jpg = Vec::with_capacity(64 << 10);
+                let t0 = Instant::now();
+                encode_frame(&rgba, w, h, &mut jpg, &mut tmp);
+                let ns = t0.elapsed().as_nanos() as u64;
+                ENCODE_NS.fetch_add(ns, Ordering::Relaxed);
+                ENCODE_LAST_NS.store(ns, Ordering::Relaxed);
+                FRAMES_ENCODED.fetch_add(1, Ordering::Relaxed);
+                let mut st = bridge.st.lock().unwrap();
+                if st.frames == seq {
+                    st.jpeg = Some(Arc::new(jpg));
+                    st.jpeg_seq = seq;
+                }
+                drop(st);
+                bridge.cv.notify_all();
+            }
+            continue;
+        };
+        let Job { rgba, w, h, seq } = job;
         if !bridge.consumer_recent() {
             // No viewers: skip the encode but still archive the newest
             // frame so a late consumer gets an up-to-date catch-up.
@@ -940,7 +1053,9 @@ impl Drop for ViewerGuard {
 fn enter_viewer() -> Option<ViewerGuard> {
     let mut current = VIEWERS.load(Ordering::Relaxed);
     loop {
-        if current >= conf().max_viewers {
+        if current >= conf().max_viewers
+            || (current + 1).saturating_mul(conf().viewer_charge_bytes) > conf().mem_budget_bytes
+        {
             return None;
         }
         match VIEWERS.compare_exchange_weak(
@@ -977,7 +1092,9 @@ fn metrics_json(bridge: &Arc<Bridge>) -> String {
          \"viewers\": {}, \"max_viewers\": {}, \"refused_viewers\": {}, \"bytes_out\": {}, \
          \"conns\": {}, \"queued\": {}, \"encode_ms_last\": {:.3}, \"encode_ms_avg\": {:.3}, \
          \"encode_count\": {}, \"write_timeouts\": {}, \"viewer_disconnects\": {}, \"write_timeout_s\": {}, \
-         \"viewer_width\": {}, \"jpeg_quality\": {}}}",
+         \"viewer_width\": {}, \"jpeg_quality\": {}, \"frames_skipped\": {}, \
+         \"source_reconnects\": {}, \"mem_budget_mb\": {}, \"viewer_charge_mb\": {}, \
+         \"source_timeout_s\": {}, \"stall_evict_s\": {}, \"send_buffer_kb\": {}, \"frame_pool\": {}}}",
         uptime().as_secs(),
         connected,
         width,
@@ -1000,6 +1117,14 @@ fn metrics_json(bridge: &Arc<Bridge>) -> String {
         conf().write_timeout.as_secs(),
         conf().viewer_max_width,
         conf().jpeg_quality,
+        FRAMES_SKIPPED.load(Ordering::Relaxed),
+        SOURCE_RECONNECTS.load(Ordering::Relaxed),
+        conf().mem_budget_bytes / (1 << 20),
+        conf().viewer_charge_bytes / (1 << 20),
+        conf().source_timeout.as_secs(),
+        conf().stall_evict.as_secs(),
+        conf().send_buffer_bytes >> 10,
+        conf().frame_pool,
     )
 }
 
@@ -1263,45 +1388,181 @@ fn get(req: &Request, bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> 
 /// attaching while the screen is static). Encoding happens outside the
 /// state lock.
 fn ensure_fresh_jpeg(bridge: &Arc<Bridge>) -> Option<Arc<Vec<u8>>> {
-    let (seq, src, dims) = {
+    let (seq, stale) = {
         let st = bridge.st.lock().unwrap();
         if st.jpeg.is_some() && st.jpeg_seq == st.frames {
             return st.jpeg.clone();
         }
-        // Arc clone: no copy under the lock.
-        let src = st.rgba.clone();
-        let dims = (st.width, st.height);
-        let seq = st.frames;
-        (seq, src, dims)
+        (st.frames, st.width > 0 && st.height > 0)
     };
-    let (w, h) = dims;
-    if w == 0 || h == 0 || src.is_empty() {
+    if seq == 0 || !stale {
         return None;
     }
-    // One encode per frame, however many viewers ask at once: the loser of this
-    // lock re-checks freshness below and takes the winner's JPEG.
-    let _flight = bridge.catchup.lock().unwrap();
-    {
-        let st = bridge.st.lock().unwrap();
-        if st.jpeg.is_some() && st.jpeg_seq == st.frames {
+    // Ask the encoder thread, then wait for it to publish a JPEG at least as new
+    // as the frame we saw. One request serves every viewer that asks at once.
+    bridge.catchup_wanted.store(true, Ordering::SeqCst);
+    bridge.enc.cv.notify_all();
+    let mut st = bridge.st.lock().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if st.jpeg.is_some() && st.jpeg_seq >= seq {
             return st.jpeg.clone();
         }
+        let now = Instant::now();
+        if now >= deadline || SHUTDOWN.load(Ordering::SeqCst) {
+            // Best effort: whatever JPEG there is, or none if never encoded.
+            return st.jpeg.clone();
+        }
+        let (g, _) = bridge.cv.wait_timeout(st, deadline - now).unwrap();
+        st = g;
     }
-    let mut jpg = Vec::with_capacity(64 << 10);
-    let mut tmp = Vec::new();
-    encode_frame(&src, w, h, &mut jpg, &mut tmp);
-    let jpg = Arc::new(jpg);
-    let mut st = bridge.st.lock().unwrap();
-    if st.frames == seq {
-        st.jpeg = Some(jpg.clone());
-        st.jpeg_seq = seq;
-    }
-    Some(jpg)
 }
 
+/// How a part write ended. The split between `Skipped` and `PartialTimeout` is the
+/// whole point of the non-blocking write: nothing that was not started can hurt a
+/// viewer, so it is simply replaced by a newer frame, while a part that has already
+/// sent some bytes cannot be abandoned without leaving the viewer inside a frame.
+enum PartWrite {
+    Done,
+    Skipped,
+    PartialTimeout,
+    Closed,
+}
+
+/// Write `chunks` as one logical part on a non-blocking socket. `grace` is how long
+/// a viewer that takes *none* of the part may stay behind before it is skipped;
+/// `budget` is how long a partly written part may go without any progress at all
+/// before the stream is given up. A viewer that keeps reading drains at its own rate.
+fn send_chunks(mut stream: &TcpStream, chunks: &[&[u8]], grace: Duration, budget: Duration) -> PartWrite {
+    let mut idx = 0usize;
+    let mut off = 0usize;
+    let mut last_progress = Instant::now();
+    loop {
+        while idx < chunks.len() && off == chunks[idx].len() {
+            idx += 1;
+            off = 0;
+        }
+        if idx == chunks.len() {
+            return PartWrite::Done;
+        }
+        match stream.write(&chunks[idx][off..]) {
+            Ok(0) => return PartWrite::Closed,
+            Ok(n) => {
+                off += n;
+                last_progress = Instant::now();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let started = idx > 0 || off > 0;
+                if !started {
+                    if last_progress.elapsed() >= grace {
+                        return PartWrite::Skipped;
+                    }
+                } else if last_progress.elapsed() >= budget {
+                    return PartWrite::PartialTimeout;
+                }
+                // A 1 ms nap keeps one stalled viewer at a few hundred wakeups a
+                // second, and there are at most max_viewers of them.
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => return PartWrite::Closed,
+        }
+    }
+}
+
+/// (free, capacity) of this stream's send buffer: SO_SNDBUF and the bytes queued
+/// (TIOCOUTQ). `None` off Linux or on error, in which case the caller writes blind
+/// and relies on the partial-part budget.
+#[cfg(target_os = "linux")]
+fn send_state(stream: &TcpStream) -> Option<(usize, usize)> {
+    use std::os::fd::AsRawFd;
+    let fd = stream.as_raw_fd();
+    let mut snd: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: fd is an open socket for the lifetime of `stream`; snd/len are valid.
+    let rc = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &mut snd as *mut libc::c_int as *mut libc::c_void,
+            &mut len,
+        )
+    };
+    let mut outq: libc::c_int = 0;
+    // SAFETY: TIOCOUTQ writes one int; outq is a valid int pointer.
+    let rc2 = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut outq as *mut libc::c_int) };
+    if rc != 0 || rc2 != 0 || snd <= 0 {
+        return None;
+    }
+    let cap = snd as usize;
+    Some((cap.saturating_sub(outq.max(0) as usize), cap))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn send_state(_stream: &TcpStream) -> Option<(usize, usize)> {
+    None
+}
+
+/// Has the viewer gone? Asked with a non-blocking peek: a closed peer reads as
+/// end-of-file (or reset), a live one as `WouldBlock`. Needed because a viewer
+/// that is being skipped never gets a write, and so would never notice the tab
+/// closed - its slot would stay taken for good.
+#[cfg(target_os = "linux")]
+fn peer_closed(stream: &TcpStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut byte = 0u8;
+    // SAFETY: fd is an open socket; the one-byte buffer outlives the call.
+    let n = unsafe {
+        libc::recv(
+            stream.as_raw_fd(),
+            &mut byte as *mut u8 as *mut libc::c_void,
+            1,
+            libc::MSG_PEEK | libc::MSG_DONTWAIT,
+        )
+    };
+    if n == 0 {
+        return true;
+    }
+    if n < 0 {
+        let e = std::io::Error::last_os_error();
+        return e.kind() != std::io::ErrorKind::WouldBlock && e.kind() != std::io::ErrorKind::Interrupted;
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn peer_closed(_stream: &TcpStream) -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn set_send_buffer(stream: &TcpStream, bytes: usize) {
+    use std::os::fd::AsRawFd;
+    let val = bytes.min(i32::MAX as usize) as libc::c_int;
+    // SAFETY: fd is an open socket; val lives for the call.
+    unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            &val as *const libc::c_int as *const libc::c_void,
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_send_buffer(_stream: &TcpStream, _bytes: usize) {}
+
+/// A viewer that takes no part at all for this long is behind: it is served the
+/// newest frame instead of the one it missed. Long enough that a healthy viewer
+/// whose socket buffer is briefly full still gets the frame it was waiting for.
+const SKIP_GRACE: Duration = Duration::from_millis(30);
+
 fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcome {
-    // Refuse past MAX_VIEWERS rather than adding another thread and another
-    // JPEG copy per frame; the frontend treats a 503 like any failed stream.
+    // Refuse past MAX_VIEWERS or the memory budget rather than adding another
+    // thread; the frontend treats a 503 like any failed stream.
     let Some(_slot) = enter_viewer() else {
         let n = REFUSED_VIEWERS.fetch_add(1, Ordering::Relaxed) + 1;
         // The viewer page loads /stream.mjpg through <img src>: a 503 shows as a
@@ -1309,15 +1570,26 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
         // /api/status. So say it in the log, rate limited, not once per attempt.
         if n <= 3 || n % 100 == 0 {
             eprintln!(
-                "[web-panel] refused a viewer: {} of {} slots in use ({n} refused so far)",
+                "[web-panel] refused a viewer: {} of {} slots, {} of {} MiB in use ({n} refused so far)",
                 VIEWERS.load(Ordering::Relaxed),
-                conf().max_viewers
+                conf().max_viewers,
+                VIEWERS.load(Ordering::Relaxed) * conf().viewer_charge_bytes / (1 << 20),
+                conf().mem_budget_bytes / (1 << 20),
             );
         }
         let _ = write_error(out, 503, "too many viewers");
         return Outcome::Close;
     };
     bridge.note_consumer();
+    let stream: &TcpStream = *out.get_ref();
+    let _ = out.flush();
+    // Non-blocking from here on: a viewer that stops reading must never hold this
+    // thread inside write(). Everything that has been buffered by the BufWriter is
+    // already out, so writing to the socket directly cannot reorder anything.
+    if stream.set_nonblocking(true).is_err() {
+        return Outcome::Close;
+    }
+    set_send_buffer(stream, conf().send_buffer_bytes);
     let head = format!(
         "HTTP/1.1 200 OK\r\n\
          Server: web-panel\r\n\
@@ -1328,14 +1600,34 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
          \r\n",
         http_date()
     );
-    if out.write_all(head.as_bytes()).is_err() || out.flush().is_err() {
-        return Outcome::Close;
+    // The response head itself: small, fits in any socket buffer; budget is the
+    // write timeout.
+    match send_chunks(
+        stream,
+        &[head.as_bytes()],
+        conf().write_timeout,
+        conf().write_timeout,
+    ) {
+        PartWrite::Done => {}
+        PartWrite::Closed => {
+            VIEWER_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
+            return Outcome::Close;
+        }
+        PartWrite::Skipped | PartWrite::PartialTimeout => {
+            count_timeout("viewer took no response head");
+            return Outcome::Close;
+        }
     }
     let mut last_seq: u64 = 0;
-    // One buffer for every part, reused across frames: the part is written and
-    // replaced 60 times a second, so its allocation must not be per frame.
-    let mut part: Vec<u8> = Vec::with_capacity(96 << 10);
+    // Only the part's own header is built per frame; the JPEG is written straight
+    // from the shared Arc instead of being copied into a per-viewer buffer.
+    let mut part_head: Vec<u8> = Vec::with_capacity(128);
+    let mut skipped_since = Instant::now();
+    let mut last_peek = Instant::now();
     loop {
+        if SHUTDOWN.load(Ordering::SeqCst) {
+            break;
+        }
         // A consumer attaching while the screen is static must not wait
         // for a frame the kernel will not send, nor see a stale one from
         // before it arrived: re-encode the stored frame when the newest
@@ -1349,51 +1641,110 @@ fn stream_mjpeg(bridge: &Arc<Bridge>, out: &mut BufWriter<&TcpStream>) -> Outcom
         }
         let jpg = {
             let mut st = bridge.st.lock().unwrap();
-            // Exactly like the Python loop: wait until there is a frame
-            // newer than what we already sent (or the first one at all),
-            // waking at least every 2 s.
-            while st.frames == last_seq || st.jpeg.is_none() {
+            // Wait until there is a frame newer than the last one this viewer was
+            // offered (sent or skipped), waking every 500 ms so shutdown and the
+            // stall bound are noticed.
+            loop {
+                if SHUTDOWN.load(Ordering::SeqCst) {
+                    return Outcome::Close;
+                }
+                if st.frames != last_seq && st.jpeg.is_some() {
+                    last_seq = st.frames;
+                    break st.jpeg.clone().unwrap();
+                }
                 let (guard, _) = bridge
                     .cv
-                    .wait_timeout(st, Duration::from_secs(2))
+                    .wait_timeout(st, Duration::from_millis(500))
                     .unwrap();
                 st = guard;
+                // Idle viewer (source out, screen paused): look once in a while
+                // whether it is still there, so its slot is not held by a closed tab.
+                if last_peek.elapsed() >= Duration::from_secs(1) {
+                    last_peek = Instant::now();
+                    if peer_closed(stream) {
+                        VIEWER_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
+                        return Outcome::Close;
+                    }
+                }
             }
-            last_seq = st.frames;
-            st.jpeg.clone().unwrap()
         };
         bridge.note_consumer();
-        part.clear();
-        part.extend_from_slice(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ");
-        part.extend_from_slice(jpg.len().to_string().as_bytes());
-        part.extend_from_slice(b"\r\n\r\n");
-        part.extend_from_slice(&jpg);
-        part.extend_from_slice(b"\r\n");
-        let failed = out.write_all(&part).and_then(|()| out.flush()).err();
-        if let Some(e) = failed {
-            // Two very different things end a stream here: the viewer closed its
-            // side (a reload — EPIPE/ECONNRESET) or it stopped reading for the whole
-            // write timeout (a suspended tab). Only the second is a resource the
-            // limit has to absorb, so they are counted apart.
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ) {
-                let n = WRITE_TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
-                if n <= 3 || n % 100 == 0 {
-                    eprintln!(
-                        "[web-panel] viewer dropped after no write completed in {:?} ({n} so far)",
-                        conf().write_timeout
-                    );
+        part_head.clear();
+        part_head.extend_from_slice(
+            format!(
+                "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                jpg.len()
+            )
+            .as_bytes(),
+        );
+        // Only start a part this viewer has room for. A part that fits in the free
+        // space is written whole by one or two writes; a viewer without room is
+        // skipped to the newest frame *before* anything of the part went out, so it
+        // is never cut and never left inside a truncated part. A part larger than the
+        // whole send buffer cannot be checked this way and takes the partial path.
+        let need = part_head.len() + jpg.len() + 2;
+        let behind = matches!(send_state(stream), Some((free, cap)) if need <= cap && free < need);
+        if behind {
+            // A skipped viewer is never written to, so the close of its tab has to
+            // be noticed here instead; checked at most every 200 ms.
+            if last_peek.elapsed() >= Duration::from_millis(200) {
+                last_peek = Instant::now();
+                if peer_closed(stream) {
+                    VIEWER_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
+                    break;
                 }
-            } else {
-                VIEWER_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
             }
-            break;
+            let n = FRAMES_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+            if n <= 3 || n % 100 == 0 {
+                eprintln!("[web-panel] viewer behind: skipped a frame ({n} skipped so far)");
+            }
+            let evict = conf().stall_evict;
+            if !evict.is_zero() && skipped_since.elapsed() >= evict {
+                count_timeout("viewer took no frame at all");
+                break;
+            }
+            continue;
         }
-        BYTES_OUT.fetch_add(part.len() as u64, Ordering::Relaxed);
+        let chunks: [&[u8]; 3] = [&part_head, &jpg, b"\r\n"];
+        match send_chunks(stream, &chunks, SKIP_GRACE, conf().write_timeout) {
+            PartWrite::Done => {
+                BYTES_OUT.fetch_add((part_head.len() + jpg.len() + 2) as u64, Ordering::Relaxed);
+                skipped_since = Instant::now();
+            }
+            PartWrite::Skipped => {
+                // Behind: this frame is gone, the next one replaces it. Nothing was
+                // written, so the part boundaries on the wire are still exact.
+                let n = FRAMES_SKIPPED.fetch_add(1, Ordering::Relaxed) + 1;
+                if n <= 3 || n % 100 == 0 {
+                    eprintln!("[web-panel] viewer behind: skipped a frame ({n} skipped so far)");
+                }
+                let evict = conf().stall_evict;
+                if !evict.is_zero() && skipped_since.elapsed() >= evict {
+                    count_timeout("viewer took no frame at all");
+                    break;
+                }
+            }
+            PartWrite::PartialTimeout => {
+                count_timeout("a partly written part stalled");
+                break;
+            }
+            PartWrite::Closed => {
+                VIEWER_DISCONNECTS.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+        }
     }
     Outcome::Close
+}
+
+fn count_timeout(what: &str) {
+    let n = WRITE_TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n <= 3 || n % 100 == 0 {
+        eprintln!(
+            "[web-panel] viewer dropped: {what} after {:?} without progress ({n} so far)",
+            conf().write_timeout
+        );
+    }
 }
 
 // ---------------------------------------------------------------- main
@@ -1460,6 +1811,12 @@ fn main() {
     let mut write_timeout: Option<u64> = None;
     let mut jpeg_quality: Option<i32> = None;
     let mut viewer_width: Option<u32> = None;
+    let mut mem_budget_mb: Option<u64> = None;
+    let mut per_viewer_mb: Option<u64> = None;
+    let mut source_timeout: Option<u64> = None;
+    let mut stall_evict: Option<u64> = None;
+    let mut send_buffer_kb: Option<u64> = None;
+    let mut frame_pool: Option<usize> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         // One arm per flag: a CLI value wins over the environment, and a bad value
@@ -1495,13 +1852,23 @@ fn main() {
             "--write-timeout" => write_timeout = Some(take_num!("--write-timeout")),
             "--jpeg-quality" => jpeg_quality = Some(take_num!("--jpeg-quality")),
             "--viewer-width" => viewer_width = Some(take_num!("--viewer-width")),
+            "--mem-budget-mb" => mem_budget_mb = Some(take_num!("--mem-budget-mb")),
+            "--per-viewer-mb" => per_viewer_mb = Some(take_num!("--per-viewer-mb")),
+            "--source-timeout" => source_timeout = Some(take_num!("--source-timeout")),
+            "--stall-evict" => stall_evict = Some(take_num!("--stall-evict")),
+            "--send-buffer-kb" => send_buffer_kb = Some(take_num!("--send-buffer-kb")),
+            "--frame-pool" => frame_pool = Some(take_num!("--frame-pool")),
             "--help" | "-h" => {
                 println!(
                     "web-panel [--panel-host H] [--panel-port N] [--listen-host H] [--listen-port N]\n\
                      \x20         [--max-viewers N] [--write-timeout SECONDS] [--jpeg-quality 1-100]\n\
-                     \x20         [--viewer-width PX]\n\
+                     \x20         [--viewer-width PX] [--mem-budget-mb N] [--per-viewer-mb N]\n\
+                     \x20         [--source-timeout SECONDS] [--stall-evict SECONDS]\n\
+                     \x20         [--send-buffer-kb N] [--frame-pool N]\n\
                      Environment: IDROID_WEB_PANEL_MAX_VIEWERS, _WRITE_TIMEOUT, _JPEG_QUALITY,\n\
-                     _VIEWER_WIDTH, and IDROID_WEB_PANEL_IMPL=rust|python|auto in the entrypoint."
+                     _VIEWER_WIDTH, _MEM_BUDGET_MB, _PER_VIEWER_MB, _SOURCE_TIMEOUT, _STALL_EVICT,\n\
+                     _SEND_BUFFER_KB, _FRAME_POOL,\n\
+                     and IDROID_WEB_PANEL_IMPL=rust|python|auto in the entrypoint."
                 );
                 return;
             }
@@ -1547,10 +1914,68 @@ fn main() {
             1,
             100,
         ),
+        send_buffer_bytes: clamp(
+            send_buffer_kb
+                .or(env_of("IDROID_WEB_PANEL_SEND_BUFFER_KB"))
+                .unwrap_or(256),
+            16,
+            8192,
+        ) as usize
+            * 1024,
+        // A viewer stream costs a 256 KiB stack and a small reader buffer now that
+        // the JPEG is written from the shared Arc; 2 MiB is a deliberate over-estimate
+        // so the budget can only be reached early, never late.
+        viewer_charge_bytes: clamp(
+            per_viewer_mb
+                .or(env_of("IDROID_WEB_PANEL_PER_VIEWER_MB"))
+                .unwrap_or(2),
+            1,
+            64,
+        ) as usize
+            * (1 << 20),
+        mem_budget_bytes: clamp(
+            mem_budget_mb
+                .or(env_of("IDROID_WEB_PANEL_MEM_BUDGET_MB"))
+                .unwrap_or(256),
+            16,
+            65536,
+        ) as usize
+            * (1 << 20),
+        source_timeout: Duration::from_secs(clamp(
+            source_timeout
+                .or(env_of("IDROID_WEB_PANEL_SOURCE_TIMEOUT"))
+                .unwrap_or(5),
+            1,
+            600,
+        )),
+        stall_evict: Duration::from_secs(clamp(
+            stall_evict
+                .or(env_of("IDROID_WEB_PANEL_STALL_EVICT"))
+                .unwrap_or(0),
+            0,
+            3600,
+        )),
+        frame_pool: clamp(
+            frame_pool
+                .or(env_of("IDROID_WEB_PANEL_FRAME_POOL"))
+                .unwrap_or(2),
+            0,
+            16,
+        ),
     };
     println!(
-        "[web-panel] limits: max_viewers={} write_timeout={:?} viewer_width={} jpeg_quality={}",
-        cfg.max_viewers, cfg.write_timeout, cfg.viewer_max_width, cfg.jpeg_quality
+        "[web-panel] limits: max_viewers={} write_timeout={:?} viewer_width={} jpeg_quality={} \
+         mem_budget={}MiB per_viewer={}MiB source_timeout={:?} stall_evict={:?} send_buffer_kb={} frame_pool={}",
+        cfg.max_viewers,
+        cfg.write_timeout,
+        cfg.viewer_max_width,
+        cfg.jpeg_quality,
+        cfg.mem_budget_bytes >> 20,
+        cfg.viewer_charge_bytes >> 20,
+        cfg.source_timeout,
+        cfg.stall_evict,
+        cfg.send_buffer_bytes >> 10,
+        cfg.frame_pool
     );
     let panel_host = cfg.panel_host.clone();
     let panel_port = cfg.panel_port;
@@ -1669,6 +2094,27 @@ mod tests {
     /// 4x4 grayscale-in-RGBA -> 2x2, hand-computed expectation for the
     /// separable triangle downscale (values truncated to u8 as the
     /// pipeline does).
+    #[test]
+    fn served_page_matches_the_python_panel() {
+        // build.rs extracts the page from docker/web-panel.py; this checks the
+        // extraction really is that document, byte for byte.
+        let py = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../web-panel.py"))
+            .expect("docker/web-panel.py");
+        let marker = "HTML_PAGE = \"\"\"";
+        let s = py.find(marker).expect("HTML_PAGE in web-panel.py") + marker.len();
+        let e = s + py[s..].find("\"\"\"").expect("closing \"\"\"");
+        assert_eq!(HTML_PAGE.as_bytes(), py[s..e].as_bytes());
+    }
+
+    #[test]
+    fn backoff_grows_and_caps() {
+        assert_eq!(backoff_delay(0), Duration::from_millis(200));
+        assert_eq!(backoff_delay(1), Duration::from_millis(400));
+        assert_eq!(backoff_delay(4), Duration::from_millis(3200));
+        assert_eq!(backoff_delay(5), Duration::from_secs(5));
+        assert_eq!(backoff_delay(60), Duration::from_secs(5));
+    }
+
     #[test]
     fn tiny_downscale() {
         let vals: [u8; 16] = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160];

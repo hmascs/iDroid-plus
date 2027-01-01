@@ -407,6 +407,10 @@ def sweep(args):
             for t in threads:
                 t.join(timeout=args.seconds + 15)
             real = results.get(args.slow) or {}
+            # The clients just closed; the panel notices a closed tab on its next
+            # frame or on its 200 ms peek, so give it that before counting slots.
+            time.sleep(0.6)
+            after = _metrics(url)
             # The counters are cumulative for the life of the server, so this
             # phase reports the delta it caused, not the total since startup.
             drops = 0
@@ -425,13 +429,18 @@ def sweep(args):
                 "viewer_disconnects": (after.get("viewer_disconnects", 0)
                                        - before.get("viewer_disconnects", 0))
                                       if before and after else None,
-                "viewers_dropped_during": drops,
+                # Frames a behind viewer could not take and was given a newer one
+                # instead: the stream keeps going, it is not cut.
+                "frames_skipped": (after.get("frames_skipped", 0)
+                                   - before.get("frames_skipped", 0))
+                                  if before and after else None,
                 "viewers_left": (after or {}).get("viewers"),
             }
             rows.append(row)
             print(f"sweep: {args.impl} {args.slow} stalled + 1 real: "
                   f"real viewer {row['fps']:.1f} fps, refused {row['refused']}, "
-                  f"write timeouts {row['write_timeouts']}", flush=True)
+                  f"skipped {row['frames_skipped']}, write timeouts {row['write_timeouts']}, "
+                  f"viewers left {row['viewers_left']}", flush=True)
 
         # Reconnect churn: a tab that keeps reloading must not leak threads or slots.
         if args.reconnects:
