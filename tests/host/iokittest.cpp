@@ -3339,11 +3339,11 @@ static void test_keystore() {
   expect("AppleKeyStore extended device state is sls=3", inbandFrom(p35) == sls, 1);
   expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
 
-  // selector 0 握手：成功、无输出；selector 14 系统 handle = 0。
+  // selector 0 握手：与参考/上游一致走通用零填充（保留调用方请求的输出尺寸）；selector 14 系统 handle = 0。
   {
     std::string p;
     expect("AppleKeyStore selector 0 handshake", call(0, 64, &p), 0);
-    expect("AppleKeyStore selector 0 no output", inbandFrom(p).size(), 0);
+    expect("AppleKeyStore selector 0 generic zero-filled reply", inbandFrom(p).size(), 64);
     auto sys = call_method(conn, 14, {}, nullptr, 0, 0, 1);
     expect("AppleKeyStore selector 14 system handle", sys.ret, 0);
     // 系统标量输出为 handle 0。
@@ -3360,7 +3360,9 @@ static void test_keystore() {
     std::string p2;
     call(23, 64, &p2);
     expect("AppleKeyStore selector 23 uuid stable", inbandFrom(p) == inbandFrom(p2), 1);
-    expect("AppleKeyStore selector 23 short buffer", call(23, 4, &p) != 0, 1);
+    expect("AppleKeyStore selector 23 short buffer falls back to zero-fill",
+           call(23, 4, &p), 0);
+    expect("AppleKeyStore selector 23 short buffer size", inbandFrom(p).size(), 4);
   }
   // selector 8/32 lock 与 9 unlock：无密码设备成功；单用户设备上 per-user 句柄与设备
   // keybag 是同一份，因此用 0xfffffffc（-4）锁屏同样成功并可由 selector 9 解锁。
@@ -3373,6 +3375,12 @@ static void test_keystore() {
     expect("AppleKeyStore selector 8 per-user handle aliases same keybag", r, 0);
     expect("AppleKeyStore selector 9 unlock after per-user lock",
            call(9, 0, &p), 0);
+    // Reference/upstream accepts arbitrary input shapes on a passcode-less device.
+    expect("AppleKeyStore selector 8 scalar output accepted on no-passcode device",
+           call_method(conn, 8, {}, nullptr, 0, 1).ret, 0);
+    std::vector<uint8_t> oversized(100, 0x5a);
+    expect("AppleKeyStore selector 9 oversized inband accepted on no-passcode device",
+           call_method(conn, 9, {}, oversized.data(), oversized.size(), 0).ret, 0);
   }
   // selector 7 lock state (no passcode: 2|4) and selector 42 verify on a passcode-less device.
   {
