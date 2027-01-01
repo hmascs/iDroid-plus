@@ -190,6 +190,12 @@ func TestEnableSiriAIPreparesPreferencesFlagsAndEligibility(t *testing.T) {
 	if got := prefs["SiriLanguageCode"]; got != "zh-CN" {
 		t.Errorf("SiriLanguageCode = %#v, want zh-CN", got)
 	}
+	if got := prefs["siriAIOverride"]; got != true {
+		t.Errorf("siriAIOverride = %#v, want true", got)
+	}
+	if got := prefs["siriAIInChinaMainland"]; got != true {
+		t.Errorf("siriAIInChinaMainland = %#v, want true", got)
+	}
 
 	flow := readTestPlist(t, filepath.Join(root, siriPrefsDomain, "IntelligenceFlow.plist"))
 	for _, flag := range []string{"Campo", "Linwood", "LinwoodChinaMainland"} {
@@ -199,7 +205,9 @@ func TestEnableSiriAIPreparesPreferencesFlagsAndEligibility(t *testing.T) {
 		}
 	}
 	siri := readTestPlist(t, filepath.Join(root, siriPrefsDomain, "Siri.plist"))
-	for _, flag := range []string{"assistant_engine", "assisted_linwood", "linwood_override"} {
+	for _, flag := range []string{
+		"assistant_engine", "assisted_linwood", "linwood_override", "Campo", "Linwood", "LinwoodChinaMainland",
+	} {
 		m, _ := siri[flag].(map[string]any)
 		if en, _ := m["Enabled"].(bool); !en {
 			t.Errorf("Siri flag %s = %#v, want Enabled true", flag, siri[flag])
@@ -274,5 +282,12 @@ func TestEnableSiriAISeedsFreshEligibilityContainer(t *testing.T) {
 	flow := readTestPlist(t, filepath.Join(root, siriPrefsDomain, "IntelligenceFlow.plist"))
 	if m, _ := flow["LinwoodChinaMainland"].(map[string]any); m == nil || m["Enabled"] != false {
 		t.Errorf("global LinwoodChinaMainland = %#v, want Enabled false", flow["LinwoodChinaMainland"])
+	}
+	if got := prefs["siriAIInChinaMainland"]; got != false {
+		t.Errorf("global siriAIInChinaMainland = %#v, want false", got)
+	}
+	siri := readTestPlist(t, filepath.Join(root, siriPrefsDomain, "Siri.plist"))
+	if m, _ := siri["LinwoodChinaMainland"].(map[string]any); m == nil || m["Enabled"] != false {
+		t.Errorf("global Siri LinwoodChinaMainland = %#v, want Enabled false", siri["LinwoodChinaMainland"])
 	}
 }

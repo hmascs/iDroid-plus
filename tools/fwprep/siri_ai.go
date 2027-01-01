@@ -80,6 +80,10 @@ func seedAssistantAIPrefs(root string, p deviceProfile) error {
 		"SiriLanguageCode":                           lang,
 		"SiriRegionIdentifier":                       region,
 		"SiriScriptCode":                             script,
+		// SiriAvailability's internal preference gate (SOLegacyPreferencesProtocol),
+		// read from the same backed-up Assistant preferences on iOS 27.
+		"siriAIOverride":        true,
+		"siriAIInChinaMainland": p.ChinaAI,
 	})
 }
 
@@ -123,13 +127,19 @@ func seedSiriFeatureFlags(root string, p deviceProfile) error {
 		"Campo":                map[string]any{"Enabled": true},
 		"Linwood":              map[string]any{"Enabled": true},
 		"LinwoodChinaMainland": map[string]any{"Enabled": p.ChinaAI},
+		"linwood_override":     map[string]any{"Enabled": true},
 	}); err != nil {
 		return err
 	}
+	// 27.3.1's feature-flag table also carries the Siri AI and China-mainland flags in
+	// the Siri domain; keep both domains in sync so either lookup resolves to enabled.
 	return mergeFeatureFlagDomain(filepath.Join(dir, "Siri.plist"), map[string]any{
-		"assistant_engine": map[string]any{"Enabled": true},
-		"assisted_linwood": map[string]any{"Enabled": true},
-		"linwood_override": map[string]any{"Enabled": true},
+		"assistant_engine":     map[string]any{"Enabled": true},
+		"assisted_linwood":     map[string]any{"Enabled": true},
+		"linwood_override":     map[string]any{"Enabled": true},
+		"Campo":                map[string]any{"Enabled": true},
+		"Linwood":              map[string]any{"Enabled": true},
+		"LinwoodChinaMainland": map[string]any{"Enabled": p.ChinaAI},
 	})
 }
 
