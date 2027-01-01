@@ -106,8 +106,8 @@ iDroid contains no Apple software, and it stays that way. Do not commit:
   program needs to speak to the system (system call numbers, MIG routine numbers, a
   structure's fields) are interfaces, not code; `kernel/gen/` holds such tables, made by
   `tools/gen_*_names.py`, and a file that declares such things says where they come from;
-- Apple's or anyone's keys, certificates, or anything that gets around a protection
-  (an App Store app's encryption, activation);
+- Apple's or anyone's keys or certificates, or code that breaks DRM (an App Store app's
+  encryption, FairPlay) or forges what only Apple can issue (a certificate, an attestation);
 - code under a license the GPL, version 3, does not allow to be combined with it.
 
 Code from another project under a license that allows it (MIT, BSD, Apache-2.0, LGPL,
