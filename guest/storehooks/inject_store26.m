@@ -1395,8 +1395,8 @@ rw_sync_effective_timeout_sec(int64_t requested_sec, bool is_main_thread)
 	if (requested_sec > 60LL) {
 		requested_sec = 60LL;
 	}
-	if (is_main_thread && requested_sec > 3LL) {
-		return 3LL;
+	if (is_main_thread && requested_sec > 10LL) {
+		return 10LL;
 	}
 	return requested_sec;
 }
@@ -14589,7 +14589,9 @@ rw_fetch_local_kbsync_for_hw(uint64_t dsid, NSString *explicitHw, bool force_sto
 	[req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
 
 	long status = 0;
-	NSData *respData = rw_sync_http_request(rw_sapd_session(), req, 4, 16384u, &status, NULL);
+	/* The local anisetted may still be provisioning ADI/Store AMD in the background
+	 * during the first seconds after boot; let /kbsync wait for it instead of failing. */
+	NSData *respData = rw_sync_http_request(rw_sapd_session(), req, 60, 16384u, &status, NULL);
 	t_in_anisette_fetch--;
 
 	if (status == 0 || status == 503) {
