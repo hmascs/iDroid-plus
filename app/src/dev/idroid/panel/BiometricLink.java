@@ -22,6 +22,11 @@ import android.os.CancellationSignal;
  */
 final class BiometricLink {
     private static final String KEY = "guestTouchId";
+    // 27.2.1: the K90 Mesa plugin is built against 23G90 (iOS 26.6.2) BiometricKit and can
+    // leave biometrickitd unhealthy there (which takes fontservicesd/iconservicesagent down
+    // with it: no home labels, Settings and apps blank). Keep the native module opt-in and
+    // off by default, while --touch-id / HasMesa stays controlled by the main switch.
+    private static final String KEY_MESA = "guestTouchIdMesa";
     static final int REQUEST = 397;
 
     static final int OK = 0, NO_HARDWARE = 1, NOT_ENROLLED = 2, NO_PERMISSION = 3, UNAVAILABLE = 4;
@@ -83,14 +88,20 @@ final class BiometricLink {
                 .putBoolean(PhoneProfiles.current(c).key(KEY), on).apply();
     }
 
-    /**
-     * Whether the guest Touch ID bridge should be staged: libBKDM1.dylib plus biometrickitd's
-     * Mesa job. It is what connects BiometricKit to the Android prompt through
-     * /dev/annibale-fp and biometric.sock, so it belongs to the Touch ID switch itself;
-     * without it iOS knows HasMesa but nothing ever asks Android for a fingerprint.
-     */
+    /** Whether the guest-side Mesa plugin and its biometrickitd job may be staged. */
+    static boolean mesaPluginEnabled(Context c) {
+        return c.getSharedPreferences("panel", 0)
+                .getBoolean(PhoneProfiles.current(c).key(KEY_MESA), false);
+    }
+
+    static void setMesaPluginEnabled(Context c, boolean on) {
+        c.getSharedPreferences("panel", 0).edit()
+                .putBoolean(PhoneProfiles.current(c).key(KEY_MESA), on).apply();
+    }
+
+    /** Whether the guest Touch ID plugin should be present in the staged root. */
     static boolean nativePluginEnabled(Context c) {
-        return enabled(c);
+        return enabled(c) && mesaPluginEnabled(c);
     }
 
     /**

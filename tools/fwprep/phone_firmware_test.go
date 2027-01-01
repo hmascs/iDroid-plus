@@ -18,6 +18,7 @@ func TestPhoneInstallTargets(t *testing.T) {
 	}{
 		{"24B156", "27.2.1", "141-10327-223.dmg.aea", "141-09773-235.dmg.aea", "141-08824-252.dmg", 11435790353},
 		{"24C101", "27.3.1", "141-80802-107.dmg.aea", "141-81792-113.dmg.aea", "141-82350-115.dmg", 11565832408},
+		{"22G100", "18.6.2", "043-19442-102.dmg.aea", "043-19195-102.dmg.aea", "043-18958-102.dmg", 9178153651},
 	} {
 		fw, err := installFirmware(phoneDevice, tc.build, false)
 		if err != nil || fw.ipswSize != tc.size || phoneReleases[tc.build].version != tc.version ||

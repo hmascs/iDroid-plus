@@ -161,6 +161,12 @@ enum Device {
     FirmwareRelease downloadFirmware(Context c) {
         if (!iphone()) return firmware;
         PhoneProfile profile = PhoneProfiles.current(c);
+        // An additional system being installed beside the installed one: its build is the target.
+        String pending = PhoneSystems.pendingInstall(c);
+        if (pending != null) {
+            FirmwareRelease extra = profile.release(pending);
+            if (extra != null) return extra;
+        }
         FirmwareRelease latest = profile.latest();
         if (installed(c)) {
             // A system update prepares what version selection chose, the latest without one.
@@ -171,9 +177,9 @@ enum Device {
                 .getString(profile.key(PHONE_RELEASE), null);
         FirmwareRelease selected = profile.release(saved);
         if (selected != null) return selected;
-        // A new phone installation starts on 27.2.1 even if a 27.3 download was left behind;
-        // 27.3.1 is chosen explicitly from Settings or the version picker. Both releases are
-        // aligned feature-for-feature.
+        // A new phone installation starts on 27.2.1 even if a 27.3 download was left behind:
+        // 27.3.1 is opt-in from Settings or the version picker because parts of it do not yet
+        // match 27.2.1.
         return profile.release(FirmwareRelease.IOS_272.build);
     }
 
@@ -273,8 +279,13 @@ enum Device {
     }
 
     private File homePath(Context c) {
-        if (iphone()) return PhoneProfiles.home(c, PhoneProfiles.current(c));
+        if (iphone()) return PhoneSystems.activeHome(c);
         return new File(c.getFilesDir(), subdirectory);
+    }
+
+    /** Where a download and its install write: a new system's slot while one is being added, else the active home. */
+    File downloadHome(Context c) {
+        return iphone() ? PhoneSystems.downloadHome(c) : home(c);
     }
 
     /**
@@ -301,7 +312,12 @@ enum Device {
      * which an imported or older root can have apart from {@link #build}; null when unknown.
      */
     String installedBuild(Context c) {
-        return installedProperty(homePath(c), "ProductBuildVersion", "os_build");
+        return installedBuild(homePath(c));
+    }
+
+    /** The build in a directory that contains root/ (an active home or a systems/ slot). */
+    static String installedBuild(File home) {
+        return installedProperty(home, "ProductBuildVersion", "os_build");
     }
 
     String installedVersion(Context c) {

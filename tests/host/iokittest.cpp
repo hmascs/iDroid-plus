@@ -152,6 +152,7 @@ static bool g_test_homeview = false;
 
 static identity::Identity g_test_identity;
 static bool g_test_model_overridden = false;
+static bool g_test_older = false;
 
 namespace identity {
 unsigned display_scale() { return 2; }
@@ -161,6 +162,7 @@ bool homeview() { return g_test_homeview; }
 bool tv() { return g_test_tv || homeview(); }
 bool phone() { return !g_test_mac && !tv(); }
 bool ios() { return !g_test_mac && !tv(); }
+bool older() { return g_test_older; }
 bool model_overridden() { return g_test_model_overridden; }
 const Identity& get() { return g_test_identity; }
 }  // namespace identity
@@ -989,6 +991,46 @@ static void test_trackpad_scroll(const uint32_t* pointer) {
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 5});
 }
 
+// iOS 18 reads a report as one header and then the events' data, with 16.16 numbers.
+static void test_ios18_reports(const uint32_t* touch, const uint32_t* pointer) {
+  using Input = hostlink::Input;
+  auto send = [](Input::Kind kind, uint32_t phase, uint64_t time_ns) {
+    hostlink::deliver_input({.kind = kind, .source = kind == Input::kTouch ? 1 : 2, .a = 0, .b = phase,
+                             .x = .5f, .y = .25f, .time_ns = time_ns});
+  };
+  constexpr uint32_t kHeader = 28, kTouchData = 104, kPointerData = 32, kButtonData = 32;
+  g_test_older = true;
+  const uint32_t* e = touch + 3 + touch[2] / 4;
+  uint32_t tail = touch[2];
+  send(Input::kTouch, 0, 0);
+  expect("iOS 18 touch report's size", e[0], kHeader + 2 * kTouchData);
+  expect("iOS 18 touch report fills its entry", touch[2] - tail, 4 + kHeader + 2 * kTouchData);
+  expect("iOS 18 touch report counts both events", e[1 + 6], 2);
+  const uint32_t* hand = e + 1 + kHeader / 4;
+  const uint32_t* finger = hand + kTouchData / 4;
+  expect("iOS 18 hand's data size", hand[0], kTouchData);
+  expect("iOS 18 finger follows the hand", finger[0], kTouchData);
+  expect("iOS 18 finger is a digitizer event", finger[1], 11);
+  expect("iOS 18 finger x", finger[4], 0x8000);
+  expect("iOS 18 finger y", finger[5], 0x4000);
+  expect("iOS 18 finger index", finger[7], 1);
+  expect("iOS 18 finger identity", finger[9], 2);
+  expect("iOS 18 finger orientation type", finger[16], 2);
+  expect("iOS 18 finger quality", finger[17], 0x10000);
+  expect("iOS 18 finger major radius", finger[20], 5 << 16);
+  send(Input::kTouch, 2, 0);
+
+  // A tap of the trackpad presses the button as it ends: the pointer and its button child.
+  e = pointer + 3 + pointer[2] / 4;
+  send(Input::kTrackpad, 0, 9'000'000'000);
+  send(Input::kTrackpad, 2, 9'050'000'000);
+  expect("iOS 18 click report's size", e[0], kHeader + kPointerData + kButtonData);
+  expect("iOS 18 pointer's data size", e[1 + kHeader / 4], kPointerData);
+  expect("iOS 18 pointer's button mask", e[1 + kHeader / 4 + 7], 1);
+  expect("iOS 18 button follows the pointer", e[1 + (kHeader + kPointerData) / 4 + 1], 2);
+  g_test_older = false;
+}
+
 static void test_touch_startup() {
   using Input = hostlink::Input;
   uint64_t pointer_conn, touch_conn;
@@ -1073,6 +1115,7 @@ static void test_touch_startup() {
            commpage::time_reads, trace ? 4 : 3);
   }
   g_log_mask = saved;
+  test_ios18_reports(touch, pointer);
 }
 
 // A request that answers with one port: what it names.
@@ -2576,6 +2619,16 @@ static void test_aks_ref_key_dispatch() {
     munmap(ool, 0x8000);
   }
 
+  // 参考/上游对 selector 10 总进入包装路径：空输入或超过 64 字节的密钥返回 kIOReturnBadArgument，
+  // 不能落入通用零填充成功。
+  {
+    uint8_t oversized[65] = {};
+    expect("AKS selector 10 empty input returns kIOReturnBadArgument",
+           call_method(aks_conn, 10, {0, 10, 0}, nullptr, 0, 128, 1).ret, kBadArg);
+    expect("AKS selector 10 oversized input returns kIOReturnBadArgument",
+           call_method(aks_conn, 10, {0, 10, 0}, oversized, sizeof oversized, 128, 1).ret, kBadArg);
+  }
+
   // Verify --log missing redacts raw body bytes on AppleKeyStore selectors 10, 11, and 43
   {
     bool cap_ok = false;
@@ -2905,6 +2958,9 @@ static void test_credential_manager() {
   expect("ACM pool info", acm_call(conn, pool, 26, reply, logged), 0);
   const std::string info = inbandFrom(reply);
   expect("ACM pool info size", info.size(), 26u);
+  expect("ACM pool info 4-byte buffer falls back to reference zero",
+         acm_call(conn, pool, 4, reply, logged), 0);
+  expect("ACM pool info 4-byte buffer size", inbandFrom(reply).size(), 4u);
   if (info.size() >= 8) {
     uint16_t max_total = 0, max_disp = 0, active = 0;
     memcpy(&max_total, info.data(), 2);
@@ -2949,7 +3005,7 @@ static void test_credential_manager() {
   expect("ACM empty buffer", acm_call(conn, set, 0, reply, logged), 0);
   expect("ACM truncated write", acm_call(conn, set.substr(0, 35), 0, reply, logged), kBadArg);
   expect("ACM delete", acm_call(conn, command(0x02) + context, 0, reply, logged), 0);
-  expect("ACM deleted id", acm_call(conn, set, 0, reply, logged), static_cast<int32_t>(0xe00002f0));
+  expect("ACM deleted id", acm_call(conn, set, 0, reply, logged), static_cast<int32_t>(0xe00002c7));
 
   // External-form lookup (0x12: 5 bytes; 0x25: 9 bytes with tracking word).
   for (uint8_t op : {uint8_t{0x12}, uint8_t{0x25}}) {
@@ -2967,8 +3023,11 @@ static void test_credential_manager() {
 
     std::string nz_req = zero_req;
     nz_req[12] = 0x5a;
-    expect("ACM rejects an unknown nonzero id", acm_call(conn, nz_req, 32, reply, logged),
-           static_cast<int32_t>(0xe00002f0));
+    expect("ACM accepts an unknown nonzero id like reference/upstream",
+           acm_call(conn, nz_req, 32, reply, logged), 0);
+    body = inbandFrom(reply);
+    expect("ACM unknown nonzero id still reports valid=1",
+           body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
     expect("ACM create for external form", acm_call(conn, command(0x24), 21, reply, logged), 0);
     const std::string id = inbandFrom(reply).substr(0, 16);
     expect("ACM export for external form", acm_call(conn, command(0x13) + id, 0, reply, logged), 0);
@@ -2979,6 +3038,25 @@ static void test_credential_manager() {
     expect("ACM external form non-zero id returns valid=1",
            body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
     expect("ACM remove external context", acm_call(conn, command(0x02) + id, 0, reply, logged), 0);
+  }
+
+  {
+    const std::string unknown(16, '\x7f');
+    expect("ACM export unknown context succeeds",
+           acm_call(conn, command(0x13) + unknown, 0, reply, logged), 0);
+    std::string rem_unknown = command(0x09) + unknown;
+    put32(rem_unknown, 5);
+    put32(rem_unknown, 0);
+    expect("ACM remove credentials for unknown context succeeds",
+           acm_call(conn, rem_unknown, 0, reply, logged), 0);
+    std::string get_unknown = command(0x29) + unknown;
+    put32(get_unknown, 13);
+    get_unknown.push_back(1);
+    put32(get_unknown, 0);
+    expect("ACM seed query for unknown context succeeds",
+           acm_call(conn, get_unknown, 4, reply, logged), 0);
+    expect("ACM seed query for unknown context returns 4 zero bytes",
+           u32At(inbandFrom(reply), 0), 0u);
   }
 
   // ACL constraint verification (0x0b and 0x20).
@@ -3275,11 +3353,11 @@ static void test_keystore() {
   expect("AppleKeyStore extended device state is sls=3", inbandFrom(p35) == sls, 1);
   expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
 
-  // selector 0 握手：成功、无输出；selector 14 系统 handle = 0。
+  // selector 0 握手：与参考/上游一致走通用零填充（保留调用方请求的输出尺寸）；selector 14 系统 handle = 0。
   {
     std::string p;
     expect("AppleKeyStore selector 0 handshake", call(0, 64, &p), 0);
-    expect("AppleKeyStore selector 0 no output", inbandFrom(p).size(), 0);
+    expect("AppleKeyStore selector 0 generic zero-filled reply", inbandFrom(p).size(), 64);
     auto sys = call_method(conn, 14, {}, nullptr, 0, 0, 1);
     expect("AppleKeyStore selector 14 system handle", sys.ret, 0);
     // 系统标量输出为 handle 0。
@@ -3296,7 +3374,9 @@ static void test_keystore() {
     std::string p2;
     call(23, 64, &p2);
     expect("AppleKeyStore selector 23 uuid stable", inbandFrom(p) == inbandFrom(p2), 1);
-    expect("AppleKeyStore selector 23 short buffer", call(23, 4, &p) != 0, 1);
+    expect("AppleKeyStore selector 23 short buffer falls back to zero-fill",
+           call(23, 4, &p), 0);
+    expect("AppleKeyStore selector 23 short buffer size", inbandFrom(p).size(), 4);
   }
   // selector 8/32 lock 与 9 unlock：无密码设备成功；单用户设备上 per-user 句柄与设备
   // keybag 是同一份，因此用 0xfffffffc（-4）锁屏同样成功并可由 selector 9 解锁。
@@ -3309,6 +3389,12 @@ static void test_keystore() {
     expect("AppleKeyStore selector 8 per-user handle aliases same keybag", r, 0);
     expect("AppleKeyStore selector 9 unlock after per-user lock",
            call(9, 0, &p), 0);
+    // Reference/upstream accepts arbitrary input shapes on a passcode-less device.
+    expect("AppleKeyStore selector 8 scalar output accepted on no-passcode device",
+           call_method(conn, 8, {}, nullptr, 0, 1).ret, 0);
+    std::vector<uint8_t> oversized(100, 0x5a);
+    expect("AppleKeyStore selector 9 oversized inband accepted on no-passcode device",
+           call_method(conn, 9, {}, oversized.data(), oversized.size(), 0).ret, 0);
   }
   // selector 7 lock state (no passcode: 2|4) and selector 42 verify on a passcode-less device.
   {
@@ -3322,6 +3408,21 @@ static void test_keystore() {
     memcpy(packed.data(), &one, 4);  // count=1, slot0 length 0
     expect("AppleKeyStore selector 42 empty verify on no-passcode device",
            call_method(conn, 42, {}, packed.data(), packed.size(), 0).ret, 0);
+    // Reference/upstream zero-fill accepts selector 42 on a passcode-less device even
+    // without libaks's packed buffer or with an unknown ACM handle.
+    expect("AppleKeyStore selector 42 empty inband on no-passcode device",
+           call_method(conn, 42, {}, nullptr, 0, 0).ret, 0);
+    std::vector<uint8_t> raw = {1, 2, 3, 4};
+    expect("AppleKeyStore selector 42 raw verify on no-passcode device",
+           call_method(conn, 42, {}, raw.data(), raw.size(), 0).ret, 0);
+    std::vector<uint8_t> handle_req(8 + 4 + 16, 0);
+    const uint32_t count2 = 2, handle_len = 16;
+    memcpy(handle_req.data(), &count2, 4);
+    memcpy(handle_req.data() + 4, &handle_len, 4);  // slot0 len 0; slot1 starts at 8
+    memcpy(handle_req.data() + 8, &handle_len, 4);
+    for (size_t i = 0; i < 16; ++i) handle_req[12 + i] = static_cast<uint8_t>(i + 1);
+    expect("AppleKeyStore selector 42 unknown ACM handle on no-passcode device",
+           call_method(conn, 42, {}, handle_req.data(), handle_req.size(), 0).ret, 0);
   }
 }
 
@@ -5221,6 +5322,20 @@ int main() {
   putCStr(miss, "Missing");
   put32(miss, 16);
   expect("get_property_bytes missing", ask(2812, 1, miss), kIOReturnNoResources);
+  {
+    // io_registry_entry_get_property by name (XML): the names of the entry's own properties,
+    // an array XNU makes when asked and lists nowhere. The bytes of it there are not.
+    std::string names, listed;
+    putCStr(names, "IORegistryEntryPropertyKeys");
+    expect("property names", ask(2805, 1, names, nullptr, mig::Kobj::kIoObject, nullptr, &listed), 0);
+    expect("property names are an array", listed.find("<array>") != std::string::npos, 1);
+    for (const char* own : {"display-scale", "Numeric", "Flag", "Text", "Blob"})
+      expect(own, listed.find("<string>" + std::string(own) + "</string>") != std::string::npos, 1);
+    expect("property names do not name themselves",
+           listed.find("IORegistryEntryPropertyKeys") == std::string::npos, 1);
+    put32(names, 4096);
+    expect("property names have no bytes", ask(2812, 1, names), kIOReturnNoResources);
+  }
   {
     std::string match;
     putCStr(match, "<dict><key>IONameMatch</key><string>product</string></dict>");

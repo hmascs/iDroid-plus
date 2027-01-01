@@ -65,9 +65,10 @@ final class SystemMaintenance {
 
     // A cold launch offers the system before booting it. APK updates use a separate dialog.
     static boolean redirect(Activity a) {
-        // An installed older release is not a reason to interrupt start-up: the update
-        // choice stays in Settings -> System update and data. Only resume a job that is
-        // already running (for example after the activity was recreated).
+        // An installed older release is never a reason to interrupt start-up: iOS 27.3.1
+        // is optional and is not yet at feature parity with 27.2.1. Only resume a job that
+        // is already running (for example after the activity was recreated), leaving the
+        // upgrade choice, with its warning, to Settings -> System update and data.
         if (active == null) return false;
         a.startActivity(new Intent(a, MaintenanceActivity.class).putExtra("launch", true));
         return true;

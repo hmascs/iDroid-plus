@@ -16,7 +16,12 @@
 // Separated from kernel/iokit.cpp so the DER codec and policy rules can be unit-tested
 // standalone (tests/host/akstest.cpp).
 #pragma once
+#include <fcntl.h>
+#include <limits.h>
+#include <sys/file.h>
 #include <sys/random.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -26,6 +31,7 @@
 #include <string>
 #include <vector>
 
+#include "aks_crypto.h"
 #include "sep.h"
 
 namespace idroid::aks {
@@ -90,14 +96,307 @@ constexpr uint32_t kKeyClassAkpu = 12;
 // require SEP hardware and public-key generation, so they return kReturnUnsupported.
 constexpr int64_t kKeyTypeSym = 0;
 
-// Internal envelope markers for software ref-keys; ciphertexts use the SEP authenticated
-// envelope (sep::seal, bound to the ref-key's key id) while the legacy plaintext-tagged
-// format below is still accepted on decrypt for data written before the upgrade.
+// Internal envelope markers for software ref-keys. With a loaded aks.key, ciphertexts use the
+// reference/upstream IDR2 ChaCha20-Poly1305 envelope so existing and reference-created Data
+// volumes stay interoperable; the SEP envelope (sep::seal) and legacy plaintext IDRC remain
+// readable as fallbacks.
 constexpr uint32_t kRefKeyMagic = 0x4b524449u;     // 'IDRK'
+constexpr uint32_t kWrappedKeyMagicLegacy = 0x574b4449u;  // 'IDKW': legacy plaintext wrap
 constexpr uint32_t kLegacyCipherMagic = 0x43524449u;  // 'IDRC'：旧纯标记密文（只读兼容）
+constexpr uint32_t kRefCipherMagicLegacy = kLegacyCipherMagic;
+constexpr uint32_t kRefCipherMagic = 0x32524449u;  // 'IDR2': 旧版 aks.key ChaCha20 密文
+constexpr size_t kMasterKeySize = 32;
 constexpr size_t kRefKeyIdSize = 16;
 constexpr size_t kRefKeyIdFieldSize = 4 + kRefKeyIdSize;
 constexpr size_t kLegacyCipherHeaderSize = 4 + 4 + kRefKeyIdSize;
+constexpr size_t kRefNonceSize = 12;
+constexpr size_t kRefTagSize = 16;
+constexpr size_t kCipherHeaderSize = 4 + 4 + kRefKeyIdSize + kRefNonceSize;
+constexpr size_t kCipherOverhead = kCipherHeaderSize + kRefTagSize;
+
+using RandomFn = bool (*)(uint8_t* dst, size_t len);
+
+inline bool default_random(uint8_t* dst, size_t len) {
+  size_t done = 0;
+  while (done < len) {
+    const ssize_t n = getrandom(dst + done, len - done, 0);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      return false;
+    }
+    if (n == 0) return false;
+    done += static_cast<size_t>(n);
+  }
+  return true;
+}
+
+inline bool is_nonzero_key(const uint8_t key[kMasterKeySize]) {
+  uint8_t acc = 0;
+  for (size_t i = 0; i < kMasterKeySize; ++i) acc |= key[i];
+  return acc != 0;
+}
+
+// Process-wide persistent per-installation AKS master key, loaded once before the first fork
+// from <root_parent>/aks.key (mode 0600, outside the guest rootfs). Kept compatible with the
+// reference/upstream AppleKeyStore envelope formats so a Data volume created there (or by an
+// older iDroid+ build) keeps its wrapped class keys and ref-key ciphertexts readable.
+inline uint8_t g_master_key[kMasterKeySize]{};
+inline bool g_master_key_ready = false;
+
+namespace key_store {
+
+enum class LoadResult { kOk, kNotFound, kMalformed, kIoError };
+
+inline std::string parent_dir_of(const char* path) {
+  if (!path || !*path) return {};
+  char resolved[PATH_MAX];
+  std::string d = (realpath(path, resolved) != nullptr) ? std::string(resolved) : std::string(path);
+  while (d.size() > 1 && d.back() == '/') d.pop_back();
+  const size_t slash = d.find_last_of('/');
+  if (slash == std::string::npos) return ".";
+  if (slash == 0) return "/";
+  d.resize(slash);
+  return d;
+}
+
+inline LoadResult read_key_file(const std::string& path, uint8_t out[kMasterKeySize]) {
+  int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return errno == ENOENT ? LoadResult::kNotFound : LoadResult::kIoError;
+  uint8_t buf[kMasterKeySize + 1];
+  size_t total = 0;
+  for (;;) {
+    const ssize_t n = read(fd, buf + total, sizeof buf - total);
+    if (n > 0) {
+      total += static_cast<size_t>(n);
+      if (total > kMasterKeySize) {
+        close(fd);
+        crypto::secure_zero(buf, sizeof buf);
+        return LoadResult::kMalformed;
+      }
+      continue;
+    }
+    if (n == 0) break;
+    if (errno == EINTR) continue;
+    int err = errno;
+    close(fd);
+    crypto::secure_zero(buf, sizeof buf);
+    errno = err;
+    return LoadResult::kIoError;
+  }
+  close(fd);
+  if (total != kMasterKeySize || !is_nonzero_key(buf)) {
+    crypto::secure_zero(buf, sizeof buf);
+    return LoadResult::kMalformed;
+  }
+  memcpy(out, buf, kMasterKeySize);
+  crypto::secure_zero(buf, sizeof buf);
+  return LoadResult::kOk;
+}
+
+using DirSyncFn = bool (*)(const std::string& dir);
+
+inline bool fsync_dir(const std::string& dir) {
+  int dfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (dfd < 0) return false;
+  int rc = fsync(dfd);
+  int err = rc == 0 ? 0 : errno;
+  if (close(dfd) != 0 && rc == 0) {
+    rc = -1;
+    err = errno;
+  }
+  if (rc != 0) errno = err;
+  return rc == 0;
+}
+
+inline bool write_key_atomic(const std::string& dst, const uint8_t key[kMasterKeySize],
+                             DirSyncFn sync_dir = fsync_dir) {
+  std::string tmpl = dst + ".tmp.XXXXXX";
+  std::vector<char> tmp(tmpl.begin(), tmpl.end());
+  tmp.push_back('\0');
+  int fd = mkstemp(tmp.data());
+  if (fd < 0) return false;
+  (void)fchmod(fd, 0600);
+  size_t off = 0;
+  while (off < kMasterKeySize) {
+    const ssize_t w = write(fd, key + off, kMasterKeySize - off);
+    if (w < 0) {
+      if (errno == EINTR) continue;
+      int err = errno;
+      close(fd);
+      unlink(tmp.data());
+      errno = err;
+      return false;
+    }
+    off += static_cast<size_t>(w);
+  }
+  const bool synced = (fsync(fd) == 0);
+  const int sync_err = synced ? 0 : errno;
+  const bool closed = (close(fd) == 0);
+  const int close_err = closed ? 0 : errno;
+  if (!synced || !closed) {
+    unlink(tmp.data());
+    errno = !synced ? sync_err : close_err;
+    return false;
+  }
+  if (rename(tmp.data(), dst.c_str()) != 0) {
+    int err = errno;
+    unlink(tmp.data());
+    errno = err;
+    return false;
+  }
+  const std::string dir = parent_dir_of(dst.c_str());
+  if (dir.empty() || !sync_dir(dir)) return false;
+  return true;
+}
+
+inline int acquire_lock(const std::string& lock_path) {
+  int fd = open(lock_path.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+  if (fd < 0) return -1;
+  (void)fchmod(fd, 0600);
+  while (flock(fd, LOCK_EX) != 0) {
+    if (errno == EINTR) continue;
+    int err = errno;
+    close(fd);
+    errno = err;
+    return -1;
+  }
+  return fd;
+}
+
+inline void release_lock(int fd) {
+  if (fd < 0) return;
+  (void)flock(fd, LOCK_UN);
+  close(fd);
+}
+
+inline bool ensure_key_in_dir(const std::string& dir, uint8_t out[kMasterKeySize], RandomFn rng,
+                              bool* created, DirSyncFn sync_dir = fsync_dir) {
+  if (created) *created = false;
+  if (dir.empty() || dir == "/") return false;
+  const std::string key_path = dir + "/aks.key";
+  const std::string lock_path = dir + "/.aks.key.lock";
+
+  LoadResult st = read_key_file(key_path, out);
+  if (st == LoadResult::kOk) {
+    if (!sync_dir(dir)) {
+      const int err = errno;
+      crypto::secure_zero(out, kMasterKeySize);
+      errno = err;
+      return false;
+    }
+    return true;
+  }
+  if (st != LoadResult::kNotFound) {
+    if (st == LoadResult::kMalformed) errno = EINVAL;
+    return false;
+  }
+  int lock_fd = acquire_lock(lock_path);
+  if (lock_fd < 0) return false;
+  st = read_key_file(key_path, out);
+  if (st == LoadResult::kOk) {
+    if (!sync_dir(dir)) {
+      const int err = errno;
+      release_lock(lock_fd);
+      crypto::secure_zero(out, kMasterKeySize);
+      errno = err;
+      return false;
+    }
+    release_lock(lock_fd);
+    return true;
+  }
+  if (st != LoadResult::kNotFound) {
+    const int err = (st == LoadResult::kMalformed) ? EINVAL : errno;
+    release_lock(lock_fd);
+    errno = err;
+    return false;
+  }
+  uint8_t fresh[kMasterKeySize];
+  for (int tries = 0; tries < 4; ++tries) {
+    if (!rng(fresh, sizeof fresh)) {
+      const int err = errno;
+      release_lock(lock_fd);
+      crypto::secure_zero(fresh, sizeof fresh);
+      errno = err;
+      return false;
+    }
+    if (is_nonzero_key(fresh)) break;
+  }
+  if (!is_nonzero_key(fresh) || !write_key_atomic(key_path, fresh, sync_dir)) {
+    const int err = errno;
+    release_lock(lock_fd);
+    crypto::secure_zero(fresh, sizeof fresh);
+    errno = err;
+    return false;
+  }
+  release_lock(lock_fd);
+  memcpy(out, fresh, sizeof fresh);
+  crypto::secure_zero(fresh, sizeof fresh);
+  if (created) *created = true;
+  return true;
+}
+
+}  // namespace key_store
+
+inline bool master_key_ready() { return g_master_key_ready; }
+
+inline void set_master_key_for_test(const uint8_t key[kMasterKeySize]) {
+  memcpy(g_master_key, key, kMasterKeySize);
+  g_master_key_ready = is_nonzero_key(g_master_key);
+}
+
+inline void reset_master_key_for_test() {
+  crypto::secure_zero(g_master_key, sizeof g_master_key);
+  g_master_key_ready = false;
+}
+
+inline bool init_master_key(const char* root, const char* scratch = nullptr,
+                            RandomFn rng = default_random, bool* created = nullptr,
+                            key_store::DirSyncFn sync_dir = key_store::fsync_dir) {
+  if (created) *created = false;
+  reset_master_key_for_test();
+  const std::string home = key_store::parent_dir_of(root);
+  if (scratch && *scratch) {
+    if (!home.empty() && home != "/") {
+      uint8_t existing[kMasterKeySize];
+      const auto st = key_store::read_key_file(home + "/aks.key", existing);
+      if (st == key_store::LoadResult::kOk) {
+        if (!sync_dir(home)) {
+          const int err = errno;
+          crypto::secure_zero(existing, sizeof existing);
+          errno = err;
+          return false;
+        }
+        memcpy(g_master_key, existing, kMasterKeySize);
+        crypto::secure_zero(existing, sizeof existing);
+        g_master_key_ready = true;
+        return true;
+      }
+      if (st != key_store::LoadResult::kNotFound) {
+        if (st == key_store::LoadResult::kMalformed) errno = EINVAL;
+        return false;
+      }
+    }
+    uint8_t scratch_key[kMasterKeySize];
+    if (key_store::ensure_key_in_dir(scratch, scratch_key, rng, created, sync_dir)) {
+      memcpy(g_master_key, scratch_key, kMasterKeySize);
+      crypto::secure_zero(scratch_key, sizeof scratch_key);
+      g_master_key_ready = true;
+      return true;
+    }
+    return false;
+  }
+  uint8_t key[kMasterKeySize];
+  if (!key_store::ensure_key_in_dir(home, key, rng, created, sync_dir)) return false;
+  memcpy(g_master_key, key, kMasterKeySize);
+  crypto::secure_zero(key, sizeof key);
+  g_master_key_ready = true;
+  return true;
+}
+
+inline const uint8_t* active_master_key(const uint8_t* explicit_key) {
+  if (explicit_key) return is_nonzero_key(explicit_key) ? explicit_key : nullptr;
+  return g_master_key_ready ? g_master_key : nullptr;
+}
 
 // ---- minimal canonical ASN.1 DER reader & writer -------------------------------------------
 
@@ -490,22 +789,6 @@ inline int32_t parse_ref_key_blob(DerView blob, ParsedRefKey& parsed, bool passc
   return kReturnSuccess;
 }
 
-using RandomFn = bool (*)(uint8_t* dst, size_t len);
-
-inline bool default_random(uint8_t* dst, size_t len) {
-  size_t done = 0;
-  while (done < len) {
-    const ssize_t n = getrandom(dst + done, len - done, 0);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      return false;
-    }
-    if (n == 0) return false;
-    done += static_cast<size_t>(n);
-  }
-  return true;
-}
-
 inline int32_t build_ref_key_blob(int64_t key_class, int64_t key_type, DerView ed,
                                   uint8_t key_id_out[kRefKeyIdSize], std::vector<uint8_t>& blob_out,
                                   RandomFn rng, bool passcode_set = false,
@@ -548,22 +831,113 @@ inline int32_t build_ref_key_blob(int64_t key_class, int64_t key_type, DerView e
   return kReturnSuccess;
 }
 
-// Encrypts `plain` into the SEP authenticated envelope (same primitive as AppleKeyStore
-// selector 10/11 wrap/unwrap) with the ref-key's 16-byte key id bound into the sealed
-// plaintext: the ciphertext only opens with the same device root, the same protection class,
-// and the same ref-key instance. A legacy 'IDRC' plaintext envelope is still readable on
-// decrypt, but every new ciphertext is produced in the SEAL format.
-// 把保护类映射到 akpu 密钥代次下的实际密钥域，与 Enclave::effective_class 保持一致：
-// 删除密码后 akpu 代次递增，旧密文因密钥域不同而无法解封。
+// ---- legacy AppleKeyStore formats (reference/upstream compatibility) ------------------------
+// The reference/upstream implementation wraps class keys with AES-KW/KWP under a KEK derived
+// from <root_parent>/aks.key and seals ref-key payloads with ChaCha20-Poly1305 under a subkey
+// derived from that master key. Keep writing/reading those formats while aks.key exists so an
+// existing Data volume and the reference build can open the same keybag and keychain entries.
+inline void derive_wrap_kek(const uint8_t master_key[kMasterKeySize], int32_t keybag_handle,
+                            uint32_t key_class, uint8_t kek_out[32]) {
+  static constexpr char kLabel[] = "idroid-aks-wrap-v1";
+  uint8_t msg[sizeof(kLabel) - 1 + 8];
+  memcpy(msg, kLabel, sizeof(kLabel) - 1);
+  crypto::store_le32(msg + sizeof(kLabel) - 1, static_cast<uint32_t>(keybag_handle));
+  crypto::store_le32(msg + sizeof(kLabel) - 1 + 4, key_class);
+  crypto::hmac_sha256(master_key, kMasterKeySize, msg, sizeof msg, kek_out);
+}
+
+inline int32_t legacy_wrap_key(int32_t keybag_handle, uint32_t key_class, const uint8_t* key,
+                               size_t key_len, std::vector<uint8_t>& out,
+                               const uint8_t* master_key = nullptr) {
+  out.clear();
+  if (!key || key_len == 0 || key_len > 64) return kReturnBadArgument;
+  const uint8_t* mk = active_master_key(master_key);
+  if (!mk) return kReturnError;
+  uint8_t kek[32];
+  derive_wrap_kek(mk, keybag_handle, key_class, kek);
+  const bool ok = (key_len >= 16 && (key_len % 8) == 0)
+                      ? crypto::aes256_kw_wrap(kek, key, key_len, out)
+                      : crypto::aes256_kwp_wrap(kek, key, key_len, out);
+  crypto::secure_zero(kek, sizeof kek);
+  return ok ? kReturnSuccess : kReturnError;
+}
+
+inline int32_t legacy_unwrap_key(int32_t keybag_handle, uint32_t key_class,
+                                 const uint8_t* wrapped, size_t wrapped_len,
+                                 std::vector<uint8_t>& out,
+                                 const uint8_t* master_key = nullptr) {
+  out.clear();
+  if (!wrapped || wrapped_len == 0 || wrapped_len > 72) return kReturnBadArgument;
+  if (const uint8_t* mk = active_master_key(master_key)) {
+    uint8_t kek[32];
+    derive_wrap_kek(mk, keybag_handle, key_class, kek);
+    bool ok = false;
+    if (wrapped_len >= 24 && (wrapped_len % 8) == 0)
+      ok = crypto::aes256_kw_unwrap(kek, wrapped, wrapped_len, out);
+    if (!ok && wrapped_len >= 16 && (wrapped_len % 8) == 0)
+      ok = crypto::aes256_kwp_unwrap(kek, wrapped, wrapped_len, out);
+    crypto::secure_zero(kek, sizeof kek);
+    if (ok && out.size() <= 64) return kReturnSuccess;
+    out.clear();
+  }
+  return kReturnBadArgument;
+}
+
+inline void derive_ref_key(const uint8_t master_key[kMasterKeySize], int32_t keybag_handle,
+                           uint32_t key_class, const uint8_t key_id[kRefKeyIdSize],
+                           uint8_t subkey_out[32]) {
+  static constexpr char kLabel[] = "idroid-aks-refkey-v1";
+  uint8_t msg[sizeof(kLabel) - 1 + 8 + kRefKeyIdSize];
+  memcpy(msg, kLabel, sizeof(kLabel) - 1);
+  crypto::store_le32(msg + sizeof(kLabel) - 1, static_cast<uint32_t>(keybag_handle));
+  crypto::store_le32(msg + sizeof(kLabel) - 1 + 4, key_class);
+  memcpy(msg + sizeof(kLabel) - 1 + 8, key_id, kRefKeyIdSize);
+  crypto::hmac_sha256(master_key, kMasterKeySize, msg, sizeof msg, subkey_out);
+}
+
+inline std::vector<uint8_t> build_ref_aad(int32_t keybag_handle, uint32_t key_class,
+                                          const uint8_t key_id[kRefKeyIdSize], DerView ed) {
+  std::vector<uint8_t> aad(4 + 4 + 4 + kRefKeyIdSize + 4 + ed.len);
+  crypto::store_le32(aad.data() + 0, kRefCipherMagic);
+  crypto::store_le32(aad.data() + 4, static_cast<uint32_t>(keybag_handle));
+  crypto::store_le32(aad.data() + 8, key_class);
+  memcpy(aad.data() + 12, key_id, kRefKeyIdSize);
+  crypto::store_le32(aad.data() + 12 + kRefKeyIdSize, static_cast<uint32_t>(ed.len));
+  if (ed.len) memcpy(aad.data() + 16 + kRefKeyIdSize, ed.data, ed.len);
+  return aad;
+}
+
 inline uint32_t epoch_key_class(int64_t key_class, uint32_t akpu_epoch) {
   if ((static_cast<uint32_t>(key_class) & 0x1fu) == kKeyClassAkpu && akpu_epoch)
     return static_cast<uint32_t>(key_class) ^ (akpu_epoch * 0x9e3779b9u);
   return static_cast<uint32_t>(key_class);
 }
 
-inline void seal_payload(const sep::RootKeys& root, int64_t key_class,
-                         const uint8_t key_id[kRefKeyIdSize], DerView plain,
-                         std::vector<uint8_t>& cipher_der, uint32_t akpu_epoch = 0) {
+inline int32_t seal_payload(const sep::RootKeys& root, int32_t keybag_handle, int64_t key_class,
+                            const uint8_t key_id[kRefKeyIdSize], DerView ed, DerView plain,
+                            std::vector<uint8_t>& cipher_der, RandomFn rng = default_random,
+                            uint32_t akpu_epoch = 0) {
+  cipher_der.clear();
+  if (const uint8_t* mk = active_master_key(nullptr)) {
+    uint8_t nonce[kRefNonceSize];
+    if (!rng(nonce, sizeof nonce)) return kReturnError;
+    const uint32_t cls32 = static_cast<uint32_t>(key_class);
+    uint8_t subkey[32];
+    derive_ref_key(mk, keybag_handle, cls32, key_id, subkey);
+    const std::vector<uint8_t> aad = build_ref_aad(keybag_handle, cls32, key_id, ed);
+    std::vector<uint8_t> env(kCipherOverhead + plain.len);
+    crypto::store_le32(env.data() + 0, kRefCipherMagic);
+    crypto::store_le32(env.data() + 4, cls32);
+    memcpy(env.data() + 8, key_id, kRefKeyIdSize);
+    memcpy(env.data() + 8 + kRefKeyIdSize, nonce, kRefNonceSize);
+    uint8_t* ct_dst = env.data() + kCipherHeaderSize;
+    uint8_t* tag_dst = env.data() + kCipherHeaderSize + plain.len;
+    crypto::chacha20_poly1305_seal(subkey, nonce, aad.data(), aad.size(), plain.data, plain.len,
+                                   ct_dst, tag_dst);
+    crypto::secure_zero(subkey, sizeof subkey);
+    write_octet(cipher_der, env.data(), env.size());
+    return kReturnSuccess;
+  }
   std::vector<uint8_t> bound(kRefKeyIdSize + plain.len);
   memcpy(bound.data(), key_id, kRefKeyIdSize);
   if (plain.len) memcpy(bound.data() + kRefKeyIdSize, plain.data, plain.len);
@@ -571,19 +945,24 @@ inline void seal_payload(const sep::RootKeys& root, int64_t key_class,
   std::vector<uint8_t> sealed;
   sep::seal(root, epoch_key_class(key_class, akpu_epoch), bound.data(), bound.size(), unused,
             sealed);
-  cipher_der.clear();
   write_octet(cipher_der, sealed.data(), sealed.size());
+  return kReturnSuccess;
 }
 
-inline int32_t unseal_payload(const sep::RootKeys& root, const ParsedRefKey& rk,
-                              DerView cipher_der, std::vector<uint8_t>& plain_der,
-                              uint32_t akpu_epoch = 0) {
-  DerView env;
-  if (!read_exact_tlv(cipher_der, kTagOctet, env) || env.len < 4)
-    return kReturnDecodeError;
+// Kept for existing host tests and callers that seal with the default handle and no ACL.
+inline void seal_payload(const sep::RootKeys& root, int64_t key_class,
+                         const uint8_t key_id[kRefKeyIdSize], DerView plain,
+                         std::vector<uint8_t>& cipher_der, uint32_t akpu_epoch = 0) {
+  (void)seal_payload(root, 0, key_class, key_id, DerView{}, plain, cipher_der, default_random,
+                     akpu_epoch);
+}
 
-  uint32_t magic = 0;
-  memcpy(&magic, env.data, 4);
+inline int32_t unseal_payload(const sep::RootKeys& root, int32_t keybag_handle,
+                              const ParsedRefKey& rk, DerView cipher_der,
+                              std::vector<uint8_t>& plain_der, uint32_t akpu_epoch = 0) {
+  DerView env;
+  if (!read_exact_tlv(cipher_der, kTagOctet, env) || env.len < 4) return kReturnDecodeError;
+  const uint32_t magic = crypto::load_le32(env.data);
   if (magic == sep::kSealedMagic) {
     std::vector<uint8_t> bound;
     const int32_t r = sep::unseal(root, epoch_key_class(rk.key_class, akpu_epoch), env.data,
@@ -595,11 +974,37 @@ inline int32_t unseal_payload(const sep::RootKeys& root, const ParsedRefKey& rk,
     write_octet(plain_der, bound.data() + kRefKeyIdSize, bound.size() - kRefKeyIdSize);
     return kReturnSuccess;
   }
-
-  // 旧 IDRC 纯标记密文（兼容读取）：magic, class, key id, plaintext。
-  if (magic != kLegacyCipherMagic || env.len < kLegacyCipherHeaderSize) return kReturnDecodeError;
-  uint32_t cls32 = 0;
-  memcpy(&cls32, env.data + 4, 4);
+  if (magic == kRefCipherMagic) {
+    if (env.len < kCipherOverhead) return kReturnDecodeError;
+    const uint32_t cls32 = crypto::load_le32(env.data + 4);
+    if (cls32 != static_cast<uint32_t>(rk.key_class) ||
+        memcmp(env.data + 8, rk.key_id, kRefKeyIdSize) != 0)
+      return kReturnDecodeError;
+    const uint8_t* mk = active_master_key(nullptr);
+    if (!mk) return kReturnError;
+    const uint8_t* nonce = env.data + 8 + kRefKeyIdSize;
+    const size_t plain_len = env.len - kCipherOverhead;
+    const uint8_t* ct = env.data + kCipherHeaderSize;
+    const uint8_t* tag = ct + plain_len;
+    uint8_t subkey[32];
+    derive_ref_key(mk, keybag_handle, cls32, rk.key_id, subkey);
+    const std::vector<uint8_t> aad = build_ref_aad(keybag_handle, cls32, rk.key_id, rk.ed);
+    std::vector<uint8_t> plain(plain_len);
+    const bool ok = crypto::chacha20_poly1305_open(subkey, nonce, aad.data(), aad.size(), ct,
+                                                   plain_len, tag, plain.data());
+    crypto::secure_zero(subkey, sizeof subkey);
+    if (!ok) {
+      crypto::secure_zero(plain.data(), plain.size());
+      return kReturnDecodeError;
+    }
+    plain_der.clear();
+    write_octet(plain_der, plain.data(), plain.size());
+    crypto::secure_zero(plain.data(), plain.size());
+    return kReturnSuccess;
+  }
+  if (magic != kLegacyCipherMagic || env.len < kLegacyCipherHeaderSize)
+    return kReturnDecodeError;
+  const uint32_t cls32 = crypto::load_le32(env.data + 4);
   if (cls32 != static_cast<uint32_t>(rk.key_class) ||
       memcmp(env.data + 8, rk.key_id, kRefKeyIdSize) != 0)
     return kReturnDecodeError;
@@ -635,7 +1040,7 @@ inline std::string printable_op(const std::string& op) {
 // and operation parameters; output is written to `out`. `root` is the SEP device root that
 // authenticates ref-key ciphertexts. When `registry` is non-null, created keys are admitted,
 // encrypted/decrypted keys must not be revoked, and "odel" revokes the key id durably.
-inline int32_t ref_key_method(const sep::RootKeys& root, int32_t /*keybag_handle*/,
+inline int32_t ref_key_method(const sep::RootKeys& root, int32_t keybag_handle,
                               const uint8_t* req_in, size_t in_len,
                               std::vector<uint8_t>& out, RandomFn rng = default_random,
                               bool passcode_set = false, bool passcode_unlocked = true,
@@ -680,7 +1085,8 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t /*keybag_handle
       if (const int32_t rr = registry->check_key(rk.key_id)) return rr;
     }
     if (int32_t r = check_acl(rk.ed, "oe", passcode_set, passcode_unlocked)) return r;
-    seal_payload(root, rk.key_class, rk.key_id, plain, out, akpu_epoch);
+    return seal_payload(root, keybag_handle, rk.key_class, rk.key_id, rk.ed, plain, out, rng,
+                        akpu_epoch);
     return kReturnSuccess;
   }
 
@@ -694,7 +1100,7 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t /*keybag_handle
       if (const int32_t rr = registry->check_key(rk.key_id)) return rr;
     }
     if (int32_t r = check_acl(rk.ed, "od", passcode_set, passcode_unlocked)) return r;
-    return unseal_payload(root, rk, data_der, out, akpu_epoch);
+    return unseal_payload(root, keybag_handle, rk, data_der, out, akpu_epoch);
   }
 
   if (str_eq(op_str, "ocwe") || str_eq(op_str, "ocww")) {
@@ -717,7 +1123,9 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t /*keybag_handle
     if (registry) {
       if (const int32_t rr = registry->register_key(key_id)) return rr;
     }
-    seal_payload(root, key_class, key_id, plain, cipher_der, akpu_epoch);
+    if (const int32_t sr = seal_payload(root, keybag_handle, key_class, key_id, ed_der, plain,
+                                        cipher_der, rng, akpu_epoch))
+      return sr;
 
     // aks_ref_key_create_and_{encrypt,wrap} expects a SEQUENCE of two OCTET STRINGs:
     // [0] ciphertext DER, [1] ref-key blob DER.

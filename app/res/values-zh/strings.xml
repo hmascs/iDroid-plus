@@ -203,6 +203,19 @@
 
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
     <string name="settings_title">设置</string>
+    <string name="settings_systems">系统</string>
+    <string name="settings_systems_footer">同一机型可并存多套系统。点按另一套即可切换，切换时当前系统会重启进入所选系统。</string>
+    <string name="settings_system_active">当前</string>
+    <string name="settings_system_version">iOS %1$s</string>
+    <string name="settings_system_unknown">已安装系统</string>
+    <string name="settings_system_switch_detail">切换前会先关闭当前系统，再以 %1$s 重新启动；每套系统的应用和数据互不影响。</string>
+    <string name="settings_system_switch_failed">切换系统失败</string>
+    <string name="settings_system_pending">正在安装 iOS %1$s</string>
+    <string name="settings_system_pending_waiting">正在准备安装，点按可取消。</string>
+    <string name="settings_system_install_started">已开始安装 iOS %1$s，安装完成后可在主界面选择并切换。</string>
+    <string name="settings_system_install_unavailable">当前无法安装此系统。</string>
+    <string name="settings_system_install_18">安装 iOS 18.6.2（实验）</string>
+    <string name="settings_system_install_18_detail">选择本地的 iPhone 14（iPhone14,7）18.6.2（22G100）IPSW 文件。这是上游实验性支持，可能不稳定。</string>
 <string name="settings_search_hint">搜索设置项</string>
 <string name="settings_search_empty">没有匹配的设置项</string>
     <string name="settings_version">版本 %1$s</string>
@@ -227,6 +240,13 @@
     <string name="settings_cat_support">反馈与诊断</string>
     <string name="settings_cat_about">关于与更新</string>
     <string name="settings_advanced">高级</string>
+    <string name="settings_device_profile">设备型号与 Siri AI</string>
+    <string name="settings_device_profile_note">下次启动生效。选择国内版预设会把销售型号改为国行 CH/A 机型，并在 iOS 27 上强开 Siri AI / Apple 智能资格与国内版开关。</string>
+    <string name="device_profile_air_cn">国行 iPhone Air · 国内版 Siri AI（推荐）</string>
+    <string name="device_profile_pro17_cn">国行 iPhone 17 Pro · 国内版 Siri AI</string>
+    <string name="device_profile_air_hk">港版 iPhone Air · 海外版 Siri AI</string>
+    <string name="device_profile_air_us">美版 iPhone Air · 海外版 Siri AI</string>
+    <string name="device_profile_air_jp">日版 iPhone Air · 海外版 Siri AI</string>
     <string name="settings_download_connections">固件下载连接数</string>
     <string name="firmware_connections_hint">下载很慢或经常中断时，改成 1 个连接。</string>
     <string name="settings_download_connections_one">1 个连接</string>

@@ -20,7 +20,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v51\n"
+const launchdPruneVersion = "p1-2-v53\n"
 
 const callServicesLabel = "com.apple.telephonyutilities.callservicesd"
 
@@ -185,7 +185,6 @@ var launchdDisabledLabels = []string{
 	// iCloud / Push / Apple ID / Store / TV / GameCenter / Wallet / Finance.
 	// iCloud 备份、媒体云、iCloud 邮件与 DeviceCheck 放在 accountServiceLabels 中按需启动。
 	"com.apple.ndoagent",
-	"com.apple.appleidsetupd",
 	"com.apple.watchlistd",
 	"com.apple.sportsd",
 	"com.apple.atc",
@@ -224,9 +223,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.remoted",
 	"com.apple.centaurid",
 	"com.apple.symptomsd-diag", // Keep the APS diagnostics pipeline off, as upstream does.
-	// Keep the privacy-proxy daemon available: PAT issuance (NSPPrivateAccessTokenFetcher)
-	// talks to it over IPC. The iOS 27 App Store API-token service challenges for PAT.
-	"com.apple.pfd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.AccessibilityUIServer",
@@ -262,6 +258,7 @@ var accountServiceLabels = []string{
 	"com.apple.ckdiscretionaryd",
 	"com.apple.apsd",
 	"com.apple.appleaccountd",
+	"com.apple.appleidsetupd",
 	"com.apple.akd",
 	"com.apple.cdpd",
 	"com.apple.followupd",
@@ -485,6 +482,10 @@ var launchdReenabledLabels = append([]string{
 	// through their Mach services. They need no eager startup (#3820).
 	"com.apple.deviceconfigurationd",
 	"com.apple.DeviceConfigurationAgent",
+	// The privacy-proxy daemon (PAT issuance, NSPPrivateAccessTokenFetcher): the iOS 27
+	// App Store API-token service and Apple Account requests challenge for a private
+	// access token over its IPC. It was accidentally left in the disabled list above.
+	"com.apple.pfd",
 }, accountServiceLabels...)
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -1381,6 +1382,20 @@ func ownJobs(root string, lds map[string]any) bool {
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
 
+	// Local Anisette for bundled App Store authentication: only while the app's opt-in
+	// marker and helper are both present. Handle it before the unified daemon path,
+	// which returns early; this also removes a stale job left by an older build.
+	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
+	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
+	if aniErr == nil && markerErr == nil {
+		job := anisetteJob()
+		changed = changed || !reflect.DeepEqual(lds[anisetteJobKey], job)
+		lds[anisetteJobKey] = job
+	} else if lds[anisetteJobKey] != nil {
+		delete(lds, anisetteJobKey)
+		changed = true
+	}
+
 	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
 		takeDnssd := services != nil
 		want := daemonJob(takeDnssd)
@@ -1452,17 +1467,6 @@ func ownJobs(root string, lds map[string]any) bool {
 		delete(lds, locationJobKey)
 		changed = true
 	}
-	// Local Anisette for bundled App Store authentication.
-	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
-	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
-	if aniErr == nil && markerErr == nil {
-		job := anisetteJob()
-		changed = changed || !reflect.DeepEqual(lds[anisetteJobKey], job)
-		lds[anisetteJobKey] = job
-	} else if lds[anisetteJobKey] != nil {
-		delete(lds, anisetteJobKey)
-		changed = true
-	}
 	// The daemon that shows the phone's SIM cards (guest/cellular), while its setting is on.
 	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
 	if err == nil {
@@ -1522,6 +1526,7 @@ func jobCmd(args []string) (result error) {
 	storeStatus := fl.Bool("store-status", false, "report account and Store job configuration without changing the root")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
+	deviceProfileID := fl.String("device-profile", "", "iOS 27 iPhone model/Siri AI preset id (e.g. air-cn); empty: keep the saved preset")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 || (*packages && *storeStatus) {
 		usage()
@@ -1534,6 +1539,11 @@ func jobCmd(args []string) (result error) {
 	}
 	if *lockscreen != "" && *lockscreen != "yes" && *lockscreen != "no" {
 		usage()
+	}
+	if *deviceProfileID != "" {
+		if _, ok := findDeviceProfile(*deviceProfileID); !ok {
+			return fmt.Errorf("unknown device profile %q", *deviceProfileID)
+		}
 	}
 	if *vision || isVision(*root) {
 		if err := checkVisionRoot(*root); err != nil {
@@ -1665,6 +1675,29 @@ func jobCmd(args []string) (result error) {
 	if err := seedWatchRestore(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot initialize watch restore status: %v\n", err)
 	}
+	var aiProfile *deviceProfile
+	if phoneRoot(*root) && isIOS27Root(*root) {
+		if *deviceProfileID != "" {
+			p, ok := findDeviceProfile(*deviceProfileID)
+			if !ok {
+				return fmt.Errorf("unknown device profile %q", *deviceProfileID)
+			}
+			if old, err := readDeviceProfile(*root); err != nil || old.ID != p.ID {
+				if err := writeDeviceProfile(*root, p); err != nil {
+					return fmt.Errorf("write device profile: %w", err)
+				}
+				// Force refreshRegistry to rebuild from the retained DeviceTree with this
+				// profile's sales fields and drop the MobileGestalt cache.
+				_ = os.Remove(filepath.Join(*root, registryDir, registryStamp))
+				if _, err := refreshRegistry(*root, ""); err != nil {
+					fmt.Fprintf(os.Stderr, "fwprep: cannot refresh registry for device profile: %v\n", err)
+				}
+			}
+			aiProfile = &p
+		} else if p, err := readDeviceProfile(*root); err == nil {
+			aiProfile = &p
+		}
+	}
 	if !isWatch(*root) && !isTV(*root) {
 		// One write for SpringBoard managed preferences, so neither sync undoes the
 		// other. An empty -lockscreen with -island-fill keeps the recovery behaviour
@@ -1709,6 +1742,15 @@ func jobCmd(args []string) (result error) {
 		restored["com.apple.contextstored"] = true
 		restored["com.apple.coreduetd"] = true
 		restored["com.apple.UsageTrackingAgent"] = true
+	}
+	if aiProfile != nil {
+		restored = maps.Clone(restored)
+		if restored == nil {
+			restored = map[string]bool{}
+		}
+		for _, label := range siriAIServiceLabels {
+			restored[label] = true
+		}
 	}
 	if len(restored) == 0 {
 		if err := syncRestoredJobs(*root, nil); err != nil {
@@ -1806,6 +1848,11 @@ func jobCmd(args []string) (result error) {
 	// CarPlay in GuestFiles.java) or hold back poster quarantine.
 	if err := quarantineZeroedContainerDBs(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot check container databases: %v\n", err)
+	}
+	if aiProfile != nil {
+		if err := enableSiriAI(*root, *aiProfile); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot prepare Siri AI: %v\n", err)
+		}
 	}
 	// Last: a failure here must not hold the other jobs back.
 	return quarantineBrokenPosters(*root)

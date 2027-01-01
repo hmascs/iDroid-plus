@@ -100,10 +100,11 @@ final class GuestFiles {
             new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
-        // The Mesa Touch ID bridge (scripts/build-touchid.sh), loaded by biometrickitd
-        // -module 1 once fwprep installs its job. It forwards BiometricKit requests to
-        // /dev/annibale-fp and android's BiometricPrompt, so it is staged whenever Touch ID is
-        // on. fwprep uses the marker to rebuild the firmware's own pearl job when it is off.
+        // The Mesa Touch ID plugin (scripts/build-touchid.sh), loaded by biometrickitd -module 1
+        // once fwprep installs its job. Stage it only while both Touch ID and the Mesa plugin
+        // compatibility switch are on: the K90 plugin was built for 23G90 and an incompatible
+        // daemon must not be planted in a guest it breaks. fwprep uses the marker to rebuild
+        // the firmware's own pearl job when the plugin is not staged.
         File touchIdMarker = new File(root, "private/var/db/idroid/touch-id.enabled");
         File touchIdLib = new File(root, "usr/lib/libBKDM1.dylib");
         if (BiometricLink.nativePluginEnabled(c)) {
@@ -525,10 +526,10 @@ final class GuestFiles {
     }
 
     /**
-     * Enables the bundled App Store login/download path only when every piece it needs is in
-     * this APK and installed: the local Anisette daemon, both injected libraries, the FairPlay
-     * CLI and its signing helper. The URL file is also the kernel's and store hooks' opt-in
-     * marker, so a build without those pieces turns the path off.
+     * Enables the bundled App Store login/download path only when the user has opted in and
+     * every piece it needs is installed: the local Anisette daemon, both injected libraries,
+     * the FairPlay CLI and its signing helper. The URL file is also the kernel's and store
+     * hooks' marker, so without the opt-in file, or without those pieces, the path stays off.
      */
     private static void appStoreLogin(Context c, File root) {
         File libexec = new File(root, "usr/libexec");
@@ -539,6 +540,15 @@ final class GuestFiles {
         File dir = new File(root, "private/var/idroid/sapd");
         File url = new File(dir, "anisette_url.txt");
         File manual = new File(dir, "nac_manual.txt");
+        // The hook path is opt-in. By default the guest keeps the firmware's own
+        // Apple Account / AuthKit path, which upstream signs in with; an existing
+        // install that enabled the experiment keeps it enabled with this file in
+        // the app's external files directory.
+        File external = c.getExternalFilesDir(null);
+        if (external == null || !new File(external, "enable_store_hooks.txt").isFile()) {
+            StoreFiles.retireLegacy(root);
+            return;
+        }
         try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
             for (String name : needed) {
                 if (apk.getEntry("assets/daemons/" + name) == null || !new File(libexec, name).isFile()) {
@@ -787,6 +797,10 @@ final class GuestFiles {
             if (packages) command.add("-packages");
             if (Device.current(c) == Device.VISION) command.add("-vision");
             if (CarPlay.enabled(c)) command.add("-carplay");
+            if (Device.current(c) == Device.PHONE) {
+                command.add("-device-profile");
+                command.add(DeviceModels.selectedId(c));
+            }
             if (Device.current(c) == Device.PHONE && Device.WATCH.installed(c))
                 command.add("-watch-companion");
             if (islandFill != null) {

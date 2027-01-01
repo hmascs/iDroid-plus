@@ -76,8 +76,12 @@ public final class DownloadService extends Service {
     private static boolean request(Context c, Intent intent) {
         if (running() || cleaning()) return false;
         Device device = Device.current(c);
-        if (device.installed(c)) return false;
         FirmwareRelease release = device.downloadFirmware(c);
+        // An installed phone may still add another system (PhoneSystems.pendingInstall): its
+        // release is the pending build and its home the new slot. iOS 18 is picked locally.
+        boolean localPick = intent.getData() != null;
+        if (!localPick && !release.downloadable()) return false;
+        if (device.installed(c) && !(device.iphone() && PhoneSystems.pendingInstall(c) != null)) return false;
         intent.putExtra("model", device.model(c)).putExtra("build", release.build);
         requestedUntil = android.os.SystemClock.uptimeMillis() + 2000;
         try {
@@ -140,7 +144,8 @@ public final class DownloadService extends Service {
                 ? device.downloadFirmware(this) : device.latestFirmware(this);
         if (START.equals(action)) {
             requestedUntil = 0;
-            if (device.installed(this) || !device.model(this).equals(intent.getStringExtra("model"))
+            boolean adding = device.iphone() && PhoneSystems.pendingInstall(this) != null;
+            if ((device.installed(this) && !adding) || !device.model(this).equals(intent.getStringExtra("model"))
                     || !release.build.equals(intent.getStringExtra("build"))) {
                 stopSelf(startId);
                 return START_NOT_STICKY;
@@ -183,11 +188,11 @@ public final class DownloadService extends Service {
                     main.post(() -> Notices.show(this, notice));
                 } else if (local != null) {
                     installing = new FirmwareInstall(this, d.device, d.release, local);
-                    if (!cancelled && !d.device.installed(this)) installing.run();
+                    if (!cancelled && canInstall(d.device)) installing.run();
                 } else {
                     if (!d.downloaded()) d.run();
                     else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
-                    if (!cancelled && FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !d.device.installed(this)) {
+                    if (!cancelled && FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && canInstall(d.device)) {
                         installing = new FirmwareInstall(this, d.device, d.release, null);
                         if (!cancelled) installing.run();
                     }
@@ -211,6 +216,13 @@ public final class DownloadService extends Service {
         }, "firmware download").start();
         if (!cleanup) main.postDelayed(update, 1000);
         return START_NOT_STICKY;
+    }
+
+    /** Whether the selected release still needs installing: a first install, or a new slot being added. */
+    private boolean canInstall(Device device) {
+        return !device.installed(this)
+                || (device.iphone() && PhoneSystems.pendingInstall(this) != null
+                    && !PhoneSystems.installedAtKey(this, PhoneSystems.pendingInstall(this)));
     }
 
     void installUpgrade(FirmwareDownload download, FirmwareInstall.Upgrade publish) throws IOException {

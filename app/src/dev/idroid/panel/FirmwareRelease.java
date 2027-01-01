@@ -7,6 +7,10 @@ import java.io.File;
 final class FirmwareRelease {
     // iPhone14,7 customer restore images. Members, inflated sizes and cache IDs are checked
     // again by fwprep. Sizes here are ZIP sizes, used for ranges, progress and free space.
+    /** iOS 18.6.2 (22G100): experimental, installed only from a local IPSW (no Apple CDN plan yet). */
+    static final FirmwareRelease IOS_18 = local("18.6.2", "22G100",
+            "Firmware/all_flash/DeviceTree.d27ap.im4p", "043-18958-102.dmg", "043-19195-102.dmg.aea", "043-19442-102.dmg.aea",
+            new long[] {50862L, 16777216L, 1677721600L, 6979321856L});
     static final FirmwareRelease IOS_272 = phone("27.2.1", "24B156", "c88fcdd7-5c0b-4f57-81f3-42fc081327fc",
             11435790353L, "141-08824-252.dmg", "141-09773-235.dmg.aea", "141-10327-223.dmg.aea",
             new long[] {51588L, 8965061L, 2415919104L, 8388608000L},
@@ -20,9 +24,16 @@ final class FirmwareRelease {
     final long ipswSize;
     final String[] members;
     final long[] sizes;
+    /** Not downloadable from Apple by this app: installed from an IPSW the user picks. */
+    final boolean localOnly;
     private final long[] crc;
 
     FirmwareRelease(String version, String build, String url, long size, String[] members, long[] sizes, long[] crc) {
+        this(version, build, url, size, members, sizes, crc, false);
+    }
+
+    FirmwareRelease(String version, String build, String url, long size, String[] members, long[] sizes, long[] crc,
+                    boolean localOnly) {
         if (members.length != sizes.length || (crc != null && crc.length != members.length))
             throw new IllegalArgumentException("Mismatched member table");
         this.version = version;
@@ -32,6 +43,17 @@ final class FirmwareRelease {
         this.members = members;
         this.sizes = sizes;
         this.crc = crc;
+        this.localOnly = localOnly;
+    }
+
+    private static FirmwareRelease local(String version, String build, String deviceTree, String app, String os,
+                                         String system, long[] sizes) {
+        return new FirmwareRelease(version, build, "", 0, new String[] {deviceTree, app, os, system}, sizes, null, true);
+    }
+
+    /** Whether the app itself can download this release from Apple (as opposed to a picked local IPSW). */
+    boolean downloadable() {
+        return !localOnly && ipswUrl != null && !ipswUrl.isEmpty();
     }
 
     private static FirmwareRelease phone(String version, String build, String folder, long size,
@@ -42,7 +64,7 @@ final class FirmwareRelease {
     }
 
     boolean isPhone() {
-        return crc != null;
+        return crc != null || localOnly;
     }
 
     String deviceTree() {

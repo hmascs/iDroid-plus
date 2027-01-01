@@ -1878,13 +1878,20 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
         (!g || g->storehook_crashes.load(std::memory_order_acquire) < kStorehookCrashes)) {
       static const char* const store_procs[] = {
           "AppStore", "appstored", "amsaccountsd", "amsengagementd", "storekitd",
-          "itunesstored", "jetpackassetd", "accountsd", "appleaccountd", "akd",
-          "mobileactivationd", "Preferences", "passd", "itunescloudd",
-          "amsondevicestoraged", "adprivacyd", "promotedcontentd", "absd",
-          "installd", "installcoordinationd", "cdpd", "cloudd", "bird",
-          "cloudphotod", "dataaccessd", "calaccessd", "com.apple.sbd",
+          "itunesstored", "jetpackassetd", "mobileactivationd", "passd",
+          "itunescloudd", "amsondevicestoraged", "adprivacyd", "promotedcontentd",
+          "absd", "installd", "installcoordinationd",
+      };
+      // The Apple Account / iCloud compatibility hooks are experimental and
+      // override AuthKit/AppleAccount request handling. Leave system sign-in on
+      // the firmware's own path unless the user explicitly asks for them.
+      static const char* const account_hook_procs[] = {
+          "accountsd", "appleaccountd", "akd", "Preferences", "cdpd", "cloudd",
+          "bird", "cloudphotod", "dataaccessd", "calaccessd", "com.apple.sbd",
           "ProtectedCloudKeySyncing", "apsd", "ind", "familycircled",
       };
+      const bool want_account_hooks =
+          host_exists("/private/var/idroid/sapd/apple_account_hooks.txt");
       static const char* const fp_procs[] = {
           "installd", "installcoordinationd", "com.apple.MobileInstallationHelperService",
           "MobileInstallationHelperService", "mobile_installation_helper",
@@ -1898,6 +1905,12 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
           want_store = true;
           break;
         }
+      if (!want_store && want_account_hooks)
+        for (const char* name : account_hook_procs)
+          if (strcmp(custom_base, name) == 0) {
+            want_store = true;
+            break;
+          }
       for (const char* name : fp_procs)
         if (strcmp(custom_base, name) == 0) {
           want_fp = true;
