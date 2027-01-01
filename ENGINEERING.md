@@ -74,6 +74,12 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - [x] 完整的 iPhone 14 官方 24C101 固件在 ARM64 隔离目录安装成功，SystemOS、AppOS、设备树、注册表与数据卷准备完成。系统启动后输出 780×1688 的初始设置界面帧。独立虚拟机完成镜像挂载和解包交叉检查，完整安装结论来自 ARM64 工作区。显卡路径、触摸和相机尚待真机。
 - [x] 机型隔离、媒体镜头、前端状态、固件发布、后台清理和用户数据回归测试已运行。将通过原项目签名打包 Android 12 及以上版本与 API 26 兼容版本。24B156 实际安装与迁移正在复测。
 
+### 2027-01-01 默认保留 27.2.1，27.3.1 改为设置内可选升级
+
+- 启动不再因已安装版本较旧而跳转维护页或弹出升级确认（`SystemMaintenance.redirect` 仅在已有维护任务运行时恢复页面；`MaintenanceActivity` 不再自动 `update()`）。
+- 首次安装即使残留 27.3 下载目录，默认仍选择 27.2.1（`Device.downloadFirmware`）；设置中仍可选择并升级 27.3.1。
+- 维护页与升级/版本选择对话框新增提示：27.3.1 部分功能尚未与 27.2.1 对齐，可能出现字体缺失、应用空白或主屏异常，非必要继续使用 27.2.1；已升级可在下方“切换系统及对应的数据”回退。首次设置页版本说明同步提示。
+
 ### 2026-12-31 27.3.1 首启卡死与指纹开关
 
 - [x] 日志根因：iOS 27.3.1（24C101）首启时 `com.apple.datamigrator`（pid 71）崩溃，`reason "unsupported screen class"`、`exception 0xbadedbad`。ProgressUI 按 MobileGestalt `main-screen-class` 选不到启动图形，迁移结果写为失败，SpringBoard 停在迁移阶段，`home_ready_ms` 为空。用户手机 `--phone-display` 生成的像素面板不在 iPhone 屏幕表中，且 MobileGestalt 选屏幕类依赖准确的面板尺寸与 ppi。

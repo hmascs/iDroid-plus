@@ -82,3 +82,12 @@
   - Test run `53031230500`（https://github.com/hmascs/iDroid-plus/actions/runs/53031230500）：`plan` ✅、`build-host` ✅、`build-ikernel` ✅、`fwprep` ✅、`local` ✅；`checks` ❌、`guest` ❌（`FAILED persona`）仍是 main 既有红。
   - 更早一次 run `53029863539`（head `41ba54de`）：`build-host` ✅、`build-ikernel` ✅、`local` ✅、`fwprep` ✅；`checks`/`guest` 同样为既有红。
 - 真机端到端（未执行，移交步骤）：安装 APK → 设置开启 Touch ID（走 Android BiometricPrompt）→ 启动 → 锁屏后验证锁屏界面出现指纹并解锁；采集 `log stream --predicate 'process == "biometrickitd"'`、`/dev/annibale-fp` 打开日志、SpringBoard 锁屏状态，确认 enroll/match/keybag BioUnlocked 链路。若插件在 iOS 27.2 加载失败，回退为不安装 `libBKDM1.dylib` 时 fwprep 不替换 pearl job（当前行为：插件存在即替换，慎用旧版 APK 残留文件）。
+
+## 2027-01-01：27.3.1 改为设置内可选升级，默认停留 27.2.1（真机字体/白屏反馈跟进）
+
+- 用户反馈安装 `0a360669` 后真机出现“字体全部消失、应用打开后一片空白”并附主屏截图（1080×2376；图标无文字标签、中央 2×2 白色虚线占位、只渲染出方形区域）。仓库记录显示 27.3.1 仅完成首启 screen-class 修复，完整固件与真实数据升级仍未真机验收，且 27.2.1→27.3.1 升级线曾出现 dyld_shared_cache 补丁失败记录；本轮按用户要求把 27.3.1 收敛为“默认不提示、设置内可选且明确警告”，不触碰 27.3.1 的字体/主屏实现。
+- `SystemMaintenance.redirect`：启动时不再因已安装版本较旧而跳转维护页或自动弹升级框，只有已有维护任务运行中才恢复维护页；删除 `offered` 集合。
+- `MaintenanceActivity`：启动流程不再自动 `update()`；手机进入“系统更新与用户数据”页时始终显示 27.3.1 未对齐警告（含已升级后回退指引）；升级确认框与版本选择框也显示同一警告。设置内升级 27.3.1 入口保留。
+- `Device.downloadFirmware`：新装默认固定为 iOS 27.2.1，即使存在遗留 27.3 下载目录也不再默认选 27.3.1；设置中仍可显式选择/升级。
+- 文案：`values`/`values-zh` 的 `maintenance.xml` 新增 `maintenance_ios273_warning`，`plus_ui.xml` 更新 `welcome_phone_firmware_detail`；README、ENGINEERING 更新。`python3 tests/android/test_translations.py` 与 `scripts/check-translations.py` 通过；`tests/host/test_phone_profiles.py` 因本机无 `javac` 无法运行。
+- 未验证/风险：截图无法单独证明真机是 27.2.1 还是 27.3.1；若真机仍在 27.2.1 并复现空白，需要 logcat 与客体日志再定位。若已升级到 27.3.1，按提示在“系统更新与用户数据 → 切换系统及对应的数据”切回保留的 27.2.1 系统及数据（升级后的新增数据保留在新副本中）。
