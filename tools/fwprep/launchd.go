@@ -1467,6 +1467,7 @@ func jobCmd(args []string) (result error) {
 	storeStatus := fl.Bool("store-status", false, "report account and Store job configuration without changing the root")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
+	deviceProfileID := fl.String("device-profile", "", "iOS 27 iPhone model/Siri AI preset id (e.g. air-cn); empty: keep the saved preset")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 || (*packages && *storeStatus) {
 		usage()
@@ -1479,6 +1480,11 @@ func jobCmd(args []string) (result error) {
 	}
 	if *lockscreen != "" && *lockscreen != "yes" && *lockscreen != "no" {
 		usage()
+	}
+	if *deviceProfileID != "" {
+		if _, ok := findDeviceProfile(*deviceProfileID); !ok {
+			return fmt.Errorf("unknown device profile %q", *deviceProfileID)
+		}
 	}
 	if *vision || isVision(*root) {
 		if err := checkVisionRoot(*root); err != nil {
@@ -1610,6 +1616,29 @@ func jobCmd(args []string) (result error) {
 	if err := seedWatchRestore(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot initialize watch restore status: %v\n", err)
 	}
+	var aiProfile *deviceProfile
+	if phoneRoot(*root) && isIOS27Root(*root) {
+		if *deviceProfileID != "" {
+			p, ok := findDeviceProfile(*deviceProfileID)
+			if !ok {
+				return fmt.Errorf("unknown device profile %q", *deviceProfileID)
+			}
+			if old, err := readDeviceProfile(*root); err != nil || old.ID != p.ID {
+				if err := writeDeviceProfile(*root, p); err != nil {
+					return fmt.Errorf("write device profile: %w", err)
+				}
+				// Force refreshRegistry to rebuild from the retained DeviceTree with this
+				// profile's sales fields and drop the MobileGestalt cache.
+				_ = os.Remove(filepath.Join(*root, registryDir, registryStamp))
+				if _, err := refreshRegistry(*root, ""); err != nil {
+					fmt.Fprintf(os.Stderr, "fwprep: cannot refresh registry for device profile: %v\n", err)
+				}
+			}
+			aiProfile = &p
+		} else if p, err := readDeviceProfile(*root); err == nil {
+			aiProfile = &p
+		}
+	}
 	if !isWatch(*root) && !isTV(*root) {
 		// One write for SpringBoard managed preferences, so neither sync undoes the
 		// other. An empty -lockscreen with -island-fill keeps the recovery behaviour
@@ -1654,6 +1683,15 @@ func jobCmd(args []string) (result error) {
 		restored["com.apple.contextstored"] = true
 		restored["com.apple.coreduetd"] = true
 		restored["com.apple.UsageTrackingAgent"] = true
+	}
+	if aiProfile != nil {
+		restored = maps.Clone(restored)
+		if restored == nil {
+			restored = map[string]bool{}
+		}
+		for _, label := range siriAIServiceLabels {
+			restored[label] = true
+		}
 	}
 	if len(restored) == 0 {
 		if err := syncRestoredJobs(*root, nil); err != nil {
@@ -1751,6 +1789,11 @@ func jobCmd(args []string) (result error) {
 	// CarPlay in GuestFiles.java) or hold back poster quarantine.
 	if err := quarantineZeroedContainerDBs(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot check container databases: %v\n", err)
+	}
+	if aiProfile != nil {
+		if err := enableSiriAI(*root, *aiProfile); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot prepare Siri AI: %v\n", err)
+		}
 	}
 	// Last: a failure here must not hold the other jobs back.
 	return quarantineBrokenPosters(*root)

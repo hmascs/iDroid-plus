@@ -241,6 +241,13 @@
     <string name="settings_cat_support">Feedback and diagnostics</string>
     <string name="settings_cat_about">About and updates</string>
     <string name="settings_advanced">Advanced</string>
+    <string name="settings_device_profile">Device model & Siri AI</string>
+    <string name="settings_device_profile_note">Applies on the next boot. China presets switch the sales model to a mainland CH/A iPhone and force Siri AI / Apple Intelligence eligibility on iOS 27.</string>
+    <string name="device_profile_air_cn">China iPhone Air · Siri AI (China mainland)</string>
+    <string name="device_profile_pro17_cn">China iPhone 17 Pro · Siri AI (China mainland)</string>
+    <string name="device_profile_air_hk">Hong Kong iPhone Air · Siri AI (global)</string>
+    <string name="device_profile_air_us">US iPhone Air · Siri AI (global)</string>
+    <string name="device_profile_air_jp">Japan iPhone Air · Siri AI (global)</string>
     <string name="settings_download_connections">Download connections</string>
     <string name="firmware_connections_hint">Use one connection where the download is slow or keeps breaking off.</string>
     <string name="settings_download_connections_one">1 connection</string>

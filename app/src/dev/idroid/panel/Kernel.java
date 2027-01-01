@@ -365,6 +365,14 @@ final class Kernel {
         }
         cmd.addAll(gpu);
         if (device == Device.PHONE) {
+            // Sales-model override for iOS 27 roots (the registry carries the matching
+            // PartNumber/RegionInfo; see fwprep/device_profile.go). Older slots keep
+            // their stock iPhone14,7 identity.
+            String phoneVersion = Device.PHONE.installedVersion(c);
+            if (program.isEmpty() && phoneVersion != null && phoneVersion.startsWith("27.")) {
+                cmd.add("--device-model");
+                cmd.add(DeviceModels.selected(c).model);
+            }
             // The picture drawn on the CPU (or on a small-floor/adapter fallback under Auto
             // quality) is the lighter one (Gpu.start passed the same mode to gpu-host). Use the
             // resolved scale, including Battery Saver and command-line overrides. A pre-upgrade

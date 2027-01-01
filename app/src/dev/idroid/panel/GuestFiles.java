@@ -778,6 +778,10 @@ final class GuestFiles {
             if (packages) command.add("-packages");
             if (Device.current(c) == Device.VISION) command.add("-vision");
             if (CarPlay.enabled(c)) command.add("-carplay");
+            if (Device.current(c) == Device.PHONE) {
+                command.add("-device-profile");
+                command.add(DeviceModels.selectedId(c));
+            }
             if (Device.current(c) == Device.PHONE && Device.WATCH.installed(c))
                 command.add("-watch-companion");
             if (islandFill != null) {

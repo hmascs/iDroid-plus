@@ -240,6 +240,13 @@
     <string name="settings_cat_support">反馈与诊断</string>
     <string name="settings_cat_about">关于与更新</string>
     <string name="settings_advanced">高级</string>
+    <string name="settings_device_profile">设备型号与 Siri AI</string>
+    <string name="settings_device_profile_note">下次启动生效。选择国内版预设会把销售型号改为国行 CH/A 机型，并在 iOS 27 上强开 Siri AI / Apple 智能资格与国内版开关。</string>
+    <string name="device_profile_air_cn">国行 iPhone Air · 国内版 Siri AI（推荐）</string>
+    <string name="device_profile_pro17_cn">国行 iPhone 17 Pro · 国内版 Siri AI</string>
+    <string name="device_profile_air_hk">港版 iPhone Air · 海外版 Siri AI</string>
+    <string name="device_profile_air_us">美版 iPhone Air · 海外版 Siri AI</string>
+    <string name="device_profile_air_jp">日版 iPhone Air · 海外版 Siri AI</string>
     <string name="settings_download_connections">固件下载连接数</string>
     <string name="firmware_connections_hint">下载很慢或经常中断时，改成 1 个连接。</string>
     <string name="settings_download_connections_one">1 个连接</string>

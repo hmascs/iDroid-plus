@@ -50,6 +50,18 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
         ) else devices))
         if (now == Device.PHONE) add(phoneModels(a, a.layout, PhoneProfiles.current(a),
             !DownloadService.running() && !systemBusy, a::switchPhone))
+        if (now == Device.PHONE && here) {
+            val presets = DeviceModels.all()
+            val chosen = DeviceModels.selected(a)
+            add(Section(listOf(ChoiceItem(
+                text(R.string.settings_device_profile),
+                DeviceModels.label(a, chosen),
+                { presets.map { Option(DeviceModels.label(a, it)) } },
+                presets.indexOf(chosen),
+                note = text(R.string.settings_device_profile_note),
+                keywords = "device model profile siri ai 设备型号 销售型号 国内版 智能 预设 地区",
+            ) { i -> DeviceModels.choose(a, presets[i]); a.changed() })))
+        }
         if (now == Device.WATCH) add(Section(
             listOf(SwitchItem(
                 text(R.string.settings_watch_charger), BatteryLink.watchOnCharger(a), "nightstand 充电 床头",

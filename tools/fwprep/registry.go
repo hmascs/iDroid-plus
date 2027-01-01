@@ -1233,7 +1233,7 @@ func makeRegistry(devicetree, out string, camera bool) error {
 
 // Bump whenever what buildRegistry makes changes: a root made before is made again at its
 // next boot (refreshRegistry).
-const registryVersion = "23\n"
+const registryVersion = "24\n"
 
 // The same for what buildRegistry makes of a watch's tree alone, so that a change there makes
 // the watches' registries again and leaves the phones' (which keep no tree to make one from
@@ -1313,7 +1313,7 @@ func refreshRegistry(root, tree string) (bool, error) {
 		return false, fmt.Errorf("registry.bin is missing or invalid (%w) and no device tree is available", regErr)
 	}
 	switch string(stamp) {
-	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "10\n", "11\n", "12\n", "13\n", "14\n", "15\n", "16\n", "17\n", "18\n", "19\n", "20\n", "21\n", "22\n":
+	case "", "1\n", "2\n", "3\n", "4\n", "5\n", "6\n", "7\n", "8\n", "9\n", "10\n", "11\n", "12\n", "13\n", "14\n", "15\n", "16\n", "17\n", "18\n", "19\n", "20\n", "21\n", "22\n", "23\n":
 		if err := migrateRegistry(root, dir); err != nil {
 			return true, err
 		}
@@ -1414,6 +1414,7 @@ func writeRegistry(root, dir string, dt *dtNode, keepTree []byte) error {
 		}
 	}
 	applyPhoneSpoofForRoot(root, dt)
+	applyDeviceProfileForRoot(root, dt)
 	if err := writeIdentity(dir, dt); err != nil {
 		return err
 	}
