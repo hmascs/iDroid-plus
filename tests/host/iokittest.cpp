@@ -2618,6 +2618,16 @@ static void test_aks_ref_key_dispatch() {
     munmap(ool, 0x8000);
   }
 
+  // 参考/上游对 selector 10 总进入包装路径：空输入或超过 64 字节的密钥返回 kIOReturnBadArgument，
+  // 不能落入通用零填充成功。
+  {
+    uint8_t oversized[65] = {};
+    expect("AKS selector 10 empty input returns kIOReturnBadArgument",
+           call_method(aks_conn, 10, {0, 10, 0}, nullptr, 0, 128, 1).ret, kBadArg);
+    expect("AKS selector 10 oversized input returns kIOReturnBadArgument",
+           call_method(aks_conn, 10, {0, 10, 0}, oversized, sizeof oversized, 128, 1).ret, kBadArg);
+  }
+
   // Verify --log missing redacts raw body bytes on AppleKeyStore selectors 10, 11, and 43
   {
     bool cap_ok = false;
@@ -2947,6 +2957,9 @@ static void test_credential_manager() {
   expect("ACM pool info", acm_call(conn, pool, 26, reply, logged), 0);
   const std::string info = inbandFrom(reply);
   expect("ACM pool info size", info.size(), 26u);
+  expect("ACM pool info 4-byte buffer falls back to reference zero",
+         acm_call(conn, pool, 4, reply, logged), 0);
+  expect("ACM pool info 4-byte buffer size", inbandFrom(reply).size(), 4u);
   if (info.size() >= 8) {
     uint16_t max_total = 0, max_disp = 0, active = 0;
     memcpy(&max_total, info.data(), 2);

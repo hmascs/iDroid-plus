@@ -8906,10 +8906,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           inband_out = kUuidSize;
           memcpy(obytes.data(), uuid, kUuidSize);
         }
-      } else if (cls == "AppleKeyStore" && selector == 10 && !inband.empty() && inband.size() <= 64) {
+      } else if (cls == "AppleKeyStore" && selector == 10) {
         // aks_wrap_key(key, class, handle) -> wrapped key, class. 软件 SEP：经 mailbox 的
         // sks 端点用设备根封装 key（保护类、密钥标识与 MAC 一起封入），只有同一设备、
         // 同一保护类且封包未被篡改时才能解封（selector 11）。旧 'IDKW' 格式仍可读。
+        // 与参考/上游一致：selector 10 无论输入形状如何都进入本分支；空输入或超过
+        // 64 字节的密钥返回 kIOReturnBadArgument，而不是落入通用零填充成功。
+        if (inband.empty() || inband.size() > 64) { out.ret = kIOReturnBadArgument; return true; }
         const uint32_t key_class = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
         bool passcode_set = false, unlocked = true;
         sep_keybag_access(passcode_set, unlocked);
@@ -9586,23 +9589,29 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                   uint32_t var_id = 0;
                   memcpy(&var_id, inband.data() + 8, 4);
                   if (var_id == 69) {
-                    if (inband_out < 26) { out.ret = kIOReturnNoSpace; return true; }
-                    uint8_t info[26] = {};
-                    uint16_t active = 0;
-                    {
-                      std::vector<uint8_t> scrd_out;
-                      if (sep_transact(sep::kEndpointScrd, sep::kScrdCount, nullptr, 0,
-                                       scrd_out) == sep::kOk &&
-                          scrd_out.size() == 4)
-                        active = static_cast<uint16_t>(scrd_out[0] | (scrd_out[1] << 8));
+                    if (inband_out >= 26) {
+                      uint8_t info[26] = {};
+                      uint16_t active = 0;
+                      {
+                        std::vector<uint8_t> scrd_out;
+                        if (sep_transact(sep::kEndpointScrd, sep::kScrdCount, nullptr, 0,
+                                         scrd_out) == sep::kOk &&
+                            scrd_out.size() == 4)
+                          active = static_cast<uint16_t>(scrd_out[0] | (scrd_out[1] << 8));
+                      }
+                      const uint16_t max_total = 256, max_disp = 192;
+                      memcpy(info + 0, &max_total, 2);
+                      memcpy(info + 2, &max_disp, 2);
+                      memcpy(info + 4, &active, 2);
+                      memcpy(info + 6, &active, 2);
+                      inband_out = 26;
+                      obytes.assign(info, info + 26);
+                      break;
                     }
-                    const uint16_t max_total = 256, max_disp = 192;
-                    memcpy(info + 0, &max_total, 2);
-                    memcpy(info + 2, &max_disp, 2);
-                    memcpy(info + 4, &active, 2);
-                    memcpy(info + 6, &active, 2);
-                    inband_out = 26;
-                    obytes.assign(info, info + 26);
+                    // 参考/上游不实现 ACMPoolInfo，对其他形状一律成功返回 4 字节 0；
+                    // 调用方只给 4–25 字节缓冲时不能返回 NoSpace，否则登录/凭证查询会中断。
+                    inband_out = 4;
+                    obytes.assign(4, 0);
                     break;
                   }
                   std::vector<uint8_t> val;

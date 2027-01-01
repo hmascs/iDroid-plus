@@ -136,3 +136,40 @@ func TestInstallRegistryAppliesAirIdentityOnIOS27(t *testing.T) {
 		t.Errorf("identity = %q, want machine=%s", identity, airModel)
 	}
 }
+
+func TestUpgradeFromVersion22ReappliesAirIdentityWithoutNewFirmwareTree(t *testing.T) {
+	root := t.TempDir()
+	sv := filepath.Join(root, "System/Library/CoreServices")
+	if err := os.MkdirAll(sv, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := plist.Marshal(map[string]string{"ProductVersion": "27.3.1", "ProductBuildVersion": "24C101"}, plist.XMLFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sv, "SystemVersion.plist"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, registryDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, registryStamp), []byte("22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dt := identityTree(map[string]string{"model": phoneModel, "compatible": "D27AP", "target-type": "D27"})
+	if err := os.WriteFile(filepath.Join(dir, registryTree), encodeDT(dt), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := refreshRegistry(root, ""); err != nil || !changed {
+		t.Fatalf("refreshRegistry = %v, %v; want true, nil", changed, err)
+	}
+	stamp, err := os.ReadFile(filepath.Join(dir, registryStamp))
+	if err != nil || string(stamp) != registryVersion {
+		t.Fatalf("stamp = %q, %v; want %q", stamp, err, registryVersion)
+	}
+	identity, err := os.ReadFile(filepath.Join(dir, identityFile))
+	if err != nil || !bytes.Contains(identity, []byte("machine="+airModel+"\n")) {
+		t.Fatalf("identity = %q, %v; want machine=%s", identity, err, airModel)
+	}
+}
