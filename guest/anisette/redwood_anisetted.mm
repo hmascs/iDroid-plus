@@ -3229,6 +3229,26 @@ handle_client(int cfd)
 	}
 }
 
+static void *
+rw_prewarm_thread(void *arg)
+{
+	(void)arg;
+	/* Let configd/idroid-dns bring up the guest network after launchd start, then
+	 * provision ADI and Store AMD in the background so the first real Apple Account
+	 * or App Store request does not have to sit through GSA provisioning (and does
+	 * not trip short main-thread local HTTP timeouts in the caller). */
+	for (int i = 0; i < 20 && !g_stop; i++) {
+		struct timespec ts = { 0, 200000000L };
+		(void)nanosleep(&ts, NULL);
+	}
+	if (g_stop) return NULL;
+	if (access("/private/var/idroid/sapd/anisette_url.txt", F_OK) != 0) return NULL;
+	(void)g_state.build_headers_json(false);
+	if (g_stop) return NULL;
+	(void)g_state.build_store_headers_json(false);
+	return NULL;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -3287,6 +3307,12 @@ main(int argc, char **argv)
 	    (unsigned)port, g_state.state_dir.c_str(), apple_auth::version());
 
 	g_fpdec.start();
+	{
+		pthread_t prewarm_tid;
+		if (pthread_create(&prewarm_tid, NULL, rw_prewarm_thread, NULL) == 0) {
+			(void)pthread_detach(prewarm_tid);
+		}
+	}
 
 	while (!g_stop) {
 		struct pollfd pfd;
