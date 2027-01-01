@@ -32,6 +32,7 @@ final class PhoneSystems {
     /** The system the picker is choosing a local IPSW for, until its result arrives. */
     private static volatile String pickingBuild;
     private static volatile String pickingName;
+    private static volatile boolean discardingSlot;
 
     private PhoneSystems() { }
 
@@ -160,6 +161,30 @@ final class PhoneSystems {
     /** Gives up a pending install that never started (the picker was closed, the service refused). */
     static void cancelInstall(Context c, String build) {
         if (build != null && build.equals(pendingInstall(c))) prefs(c).edit().remove(key(c, INSTALL)).apply();
+    }
+
+    /** Whether a cancelled slot's partial download is being removed (call off the UI thread). */
+    static boolean discarding() { return discardingSlot; }
+
+    /** Cancels a pending install and, in the background, removes its unfinished slot and downloads. */
+    static void cancelAndDiscard(Context c, String build) {
+        if (!validKey(build) || build.isEmpty()) return;
+        cancelInstall(c, build);
+        PhoneProfile profile = PhoneProfiles.current(c);
+        if (profile.release(build) == null) return;
+        File slot = slotHome(c, build);
+        if (installedAt(slot) || slot.equals(activeHome(c))) return;
+        // Set before returning so the main page cannot start another install during cleanup.
+        discardingSlot = true;
+        final Context app = c.getApplicationContext();
+        new Thread(() -> {
+            try {
+                FirmwareInstall.deleteTree(slot);
+                prune(app);
+            } finally {
+                discardingSlot = false;
+            }
+        }, "discard install slot").start();
     }
 
     /** The root of {@code build} is in place: the pending request is done, the user picks it on the main page. */

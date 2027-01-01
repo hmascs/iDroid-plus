@@ -60,10 +60,11 @@ func setDTProp(n *dtNode, name string, value []byte) {
 func cstrProp(s string) []byte { return []byte(s + "\x00") }
 
 // Keep the firmware board, SoC and product-id. Media services select board-specific
-// resources such as CMCapture.framework/D27 even when the sales model changes.
+// resources such as CMCapture.framework/D27 (iPhone 14) or D28 (14 Plus) even when the
+// sales model changes.
 func applyPhoneSpoof(dt *dtNode) {
 	m, _ := dt.prop("model")
-	if cstr(m) != phoneModel {
+	if cstr(m) != phoneModel && cstr(m) != phonePlusDevice {
 		return
 	}
 	setDTProp(dt, "model", cstrProp(airModel))
@@ -98,9 +99,10 @@ func isAirTree(dt *dtNode) bool {
 }
 
 // applyPhoneSpoofForRoot limits the iPhone Air sales identity to iOS 27 phone
-// roots. The iPhone14,7 tree is shared with the older 18.6.2 system slot, which
-// keeps its original model identity; roots without a readable SystemVersion
-// (unit-test fixtures) also keep the original identity.
+// roots of both supported models (D27AP iPhone 14 and D28AP iPhone 14 Plus). Their
+// trees are shared with the older 18.6.2 system slot, which keeps its original model
+// identity; roots without a readable SystemVersion (unit-test fixtures) also keep the
+// original identity.
 func applyPhoneSpoofForRoot(root string, dt *dtNode) {
 	version, _, err := systemRelease(root)
 	if err != nil || !strings.HasPrefix(version, "27.") {

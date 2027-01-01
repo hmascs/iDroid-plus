@@ -104,7 +104,8 @@ public final class DownloadService extends Service {
 
     static boolean running() {
         return running != null || SystemMaintenance.active != null
-                || android.os.SystemClock.uptimeMillis() < requestedUntil;
+                || android.os.SystemClock.uptimeMillis() < requestedUntil
+                || PhoneSystems.discarding();
     }
 
     static boolean installing() {

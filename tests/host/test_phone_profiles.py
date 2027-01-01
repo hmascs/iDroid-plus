@@ -15,6 +15,7 @@ public class Context {
     private final File home;
     public Context(File home) { this.home = home; }
     public File getFilesDir() { return home; }
+    public Context getApplicationContext() { return this; }
     public String getString(int id) { return "busy"; }
 }
 """
@@ -65,6 +66,7 @@ class FirmwareInstall {
     enum Phase { IDLE, FAILED }
     Phase phase = Phase.FAILED;
     String error = "old";
+    static boolean deleteTree(File f) { return true; }
 }
 
 public class TestPhones {

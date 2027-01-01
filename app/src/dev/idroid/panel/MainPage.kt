@@ -115,9 +115,14 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
                         .setTitle(a.getString(R.string.settings_system_pending_title, version))
                         .setMessage(detail)
                         .setNegativeButton(R.string.settings_system_pending_cancel) { _, _ ->
-                            PhoneSystems.cancelInstall(a, pending)
+                            val app = a.applicationContext
+                            PhoneSystems.cancelAndDiscard(app, pending)
                             FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
                             FirmwareInstall.status.error = null
+                            FirmwareDownload.resetStatus()
+                            FirmwareDownload.status.phase = FirmwareDownload.Phase.IDLE
+                            FirmwareDownload.status.error = null
+                            FirmwareDownload.status.noSpace = false
                             a.changed()
                         }
                         .setPositiveButton(R.string.firmware_resume) { _, _ ->
