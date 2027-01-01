@@ -112,7 +112,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL] [-build BUILD]
+	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL] [-build BUILD | -version V]
        fwprep userdata export|import|verify|size|version|publish|rollback|undo MODEL
        fwprep ls IMAGE [PATH]
        fwprep extract IMAGE DEST [PATH]

@@ -100,6 +100,12 @@ type phoneRelease struct {
 
 var phoneReleases = map[string]phoneRelease{
 	phoneBuild: {phoneVersion, phone273CacheUUID, firmwares[phoneDevice]},
+	phone18Build: {phone18Version, phone18CacheUUID, firmwareSet{
+		ipswSize: 9178153651, systemImage: "043-19442-102.dmg.aea", systemSize: 6979321856,
+		cryptexImage: "043-19195-102.dmg.aea", cryptexSize: 1677721600,
+		appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+		deviceTree: deviceTree, deviceTreeSize: 50862,
+	}},
 	phone272Build: {phone272Version, phoneCacheUUID, firmwareSet{
 		ipswSize: 11435790353, systemImage: "141-10327-223.dmg.aea", systemSize: 8388608000,
 		cryptexImage: "141-09773-235.dmg.aea", cryptexSize: 2415919104,
@@ -238,8 +244,15 @@ func install(args []string) error {
 	upgrade := fl.Bool("upgrade", false, "copy the installed phone data into root.new")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
-	build := fl.String("build", "", "target iPhone build (24B156 or 24C101, defaults to 24C101)")
+	build := fl.String("build", "", "target iPhone build (24B156, 24C101 or 22G100, defaults to 24C101)")
+	version := fl.String("version", "", "an older system of the device's (18.6.2, the same as -build 22G100)")
 	fl.Parse(args)
+	if *version != "" {
+		if *version != phone18Version || (*build != "" && *build != phone18Build) {
+			return fmt.Errorf("no firmware known for %s@%s (build %q)", *device, *version, *build)
+		}
+		*build = phone18Build
+	}
 	releases, phone := phoneProfiles[*device]
 	if phone && *build == "" {
 		*build = phoneBuild

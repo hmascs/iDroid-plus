@@ -115,6 +115,24 @@ public class TestPhones {
             }
         }
         assert supported == 6;
+        FirmwareRelease ios18 = base.release("22G100"), plus18 = plus.release("22G100");
+        assert ios18 != null && "18.6.2".equals(ios18.version);
+        assert ios18.ipswUrl.endsWith("iPhone14,7_18.6.2_22G100_Restore.ipsw");
+        assert plus18.ipswUrl.endsWith("iPhone14,8_18.6.2_22G100_Restore.ipsw");
+        assert ios18.matches(0, 50882L, 0x797f3f58L) && ios18.matches(3, 6979321856L, 0x16b671daL);
+        assert plus18.matches(0, 48772L, 0x39227137L) && plus18.matches(3, 6979321856L, 0xa97c9d14L);
+        assert ios18.members[0].endsWith("/DeviceTree.d27ap.im4p");
+        assert plus18.members[0].endsWith("/DeviceTree.d28ap.im4p");
+        for (PhoneProfile p : PhoneProfile.values()) {
+            FirmwareRelease r = p.release("22G100");
+            assert r != null && r != p.latest() && p.latest() == p.release("24C101");
+            assert r.version.equals("18.6.2") && r.ipswUrl.endsWith("/" + p.model + "_18.6.2_22G100_Restore.ipsw");
+            assert r.members.length == 4 && r.deviceTree().startsWith("DeviceTree.");
+        }
+        assert PhoneProfile.IPHONE_13_PRO_MAX.release("22G100").matches(0, 48316L, 0x84b6d77eL);
+        assert PhoneProfile.IPHONE_SE_3.release("22G100").matches(0, 47699L, 0x75def82dL);
+        assert PhoneProfile.IPHONE_14_PRO.release("22G100").matches(0, 50066L, 0x15b445a4L);
+        assert PhoneProfile.IPHONE_14_PRO_MAX.release("22G100").matches(0, 51590L, 0x8d11ddf3L);
         for (PhoneProfile p : new PhoneProfile[] {PhoneProfile.IPHONE_13_PRO_MAX,
                 PhoneProfile.IPHONE_SE_3, PhoneProfile.IPHONE_14_PRO, PhoneProfile.IPHONE_14_PRO_MAX}) {
             assert p.release("24B156").ipswUrl.endsWith("/" + p.model + "_27.2.1_24B156_Restore.ipsw");

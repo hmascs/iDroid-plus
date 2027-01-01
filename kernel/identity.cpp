@@ -74,6 +74,17 @@ const Identity& get() {
   return g_id;
 }
 
+const char* os_release() {
+  static char release[16] = "27.2.0";
+  static bool read = false;
+  if (!read) {
+    // "Darwin Kernel Version 24.6.0: ..."
+    sscanf(get().kern_version, "Darwin Kernel Version %15[0-9.]", release);
+    read = true;
+  }
+  return release;
+}
+
 unsigned display_scale() { return vision() ? 2 : g_scale; }
 
 bool configure_device_model(const char* model) {
@@ -208,5 +219,6 @@ bool vision() { get(); return strcmp(g_root_machine, "RealityDevice14,1") == 0; 
 bool mac() { get(); return strncmp(g_root_machine, "Mac", 3) == 0; }
 
 bool ios() { return phone() || strncmp(g_root_machine, "iPad", 4) == 0; }
+bool older() { return atoi(get().os_version) < 27 && ios(); }
 
 }  // namespace idroid::identity
