@@ -309,6 +309,10 @@ int32_t audit_auid_of(int32_t asid);
 // the one it was sent with.
 uint32_t received_persona(uint32_t sent);
 
+// BANK_PERSONA_ADOPT_ANY for this process (bsd_misc.cpp): only a system or system-proxy
+// persona (or a root process in none) may adopt an arbitrary persona.
+bool persona_adopt_any();
+
 // Snapshot membership and metadata across session adoption/reclamation. Call outside
 // the IPC lock; message construction already pins its lookup with that lock.
 struct AuditIdentity { int32_t asid, auid; };
