@@ -626,8 +626,9 @@ type cameraLayout struct {
 	filter, shouldSwitch, fourK                                        cameraSite
 	front4K24, front4K60, frontReno4K24, frontReno4K60                 cameraSite
 	tripleCamera, superWideSupported, wideDualSupported, dualSupported cameraSite
+	wideDualSwitch, wideDualStub                                       cameraSite
 	graph, configuration, epilogue, tripleSupported, videoSupported    uint64
-	videoIvar, photoIvar, wideIvar                                     uint32
+	videoIvar, photoIvar                                               uint32
 }
 
 var camera272 = cameraLayout{
@@ -658,6 +659,8 @@ var camera272 = cameraLayout{
 	superWideSupported: cameraSite{0x1BF3D1DC8, "39239da5ed3dadfeb53a4f95db75f0edff0e4a158c87beffa6f71e2cd282944b"},
 	wideDualSupported:  cameraSite{0x1BF3D1E00, "91bfc7522b6ab1c012cdc8a27d2e383f8ffa9904970ccce323babaa6ff918b54"},
 	dualSupported:      cameraSite{0x1BF3D1DB8, "7a30d0ef36910ce738925b819393516283456256d62adb8a3557fdc68eecfded"},
+	wideDualSwitch:     cameraSite{0x1BF19EE7C, "7993d28bc505cd2af1a6d444913421372ee62a621914ae3b9446cbdbcdf95c9c"},
+	wideDualStub:       cameraSite{0x1BF2AA610, "536fa2d10b14416a18a8ada66af7ba3dc419931949cd5948e145ba57512ad0a4"},
 	filter:             cameraSite{0x1BF2AA580, "fa6300aa1040430cd106e397954ba77086c394cb1de4bcc718240e2d6090dfc9"},
 	shouldSwitch:       cameraSite{0x1BF326D84, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
 	fourK:              cameraSite{0x1BF3CAA3C, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
@@ -668,7 +671,6 @@ var camera272 = cameraLayout{
 	videoSupported:     0x1C00E2AC0,
 	videoIvar:          0x3A0,
 	photoIvar:          0x390,
-	wideIvar:           0x428,
 }
 
 var camera273 = cameraLayout{
@@ -699,6 +701,8 @@ var camera273 = cameraLayout{
 	superWideSupported: cameraSite{0x1C064558C, "544e90afdc118e33057fb48ac7d8371a415f9043534fe857eb0fa5fb47716cdd"},
 	wideDualSupported:  cameraSite{0x1C06455C4, "cdeaf6b1ac4916c3e6e3dbdf534155b2aa5fd12bda0dc04759e51a50cb1473ae"},
 	dualSupported:      cameraSite{0x1C064557C, "fa53c636fbdb4ac4a0c1e76fc0023a7036e9de57544b316dc41008a5887409af"},
+	wideDualSwitch:     cameraSite{0x1C0416CEC, "6d9394046c8c2bde0497ea2037e292aaac6f79c11bf87079a9b44dd340da58ce"},
+	wideDualStub:       cameraSite{0x1C05217B0, "536fa2d10b14416a18a8ada66af7ba3dc419931949cd5948e145ba57512ad0a4"},
 	filter:             cameraSite{0x1C0521720, "a6bd9a4b0b23a8f165e6ab229cb7c3c5eb0a239cf360eeda538b089ce8848aa4"},
 	shouldSwitch:       cameraSite{0x1C0590DD8, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
 	fourK:              cameraSite{0x1C063E064, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
@@ -709,7 +713,6 @@ var camera273 = cameraLayout{
 	videoSupported:     0x1C8020160,
 	videoIvar:          0x3B8,
 	photoIvar:          0x3A8,
-	wideIvar:           0x440,
 }
 
 func (t cameraSite) patch(words []uint32) codePatch {
@@ -895,10 +898,11 @@ func writeCameraPatchState(dir string, state map[uint64]cameraPatchState) error 
 // first 32 bytes of -[CAMApplication runSwitchCamerasTestWithTestPlan:options:] (a UI
 // test-plan entry point the Camera app never runs): the ultra wide stub first, the
 // telephoto's second. The emulated triple's maximum zoom stubs read the caller's raw
-// telephoto relative factor, scale it by the wide-dual switch-over factor and a literal,
-// and return the product, which puts the emulated set's maximum display at the single
-// telephoto device's own maximum. Every target is identified by the SHA-256 of the bytes
-// each patch replaces; the replacement words below are this repository's own.
+// telephoto relative factor, scale it by the wide-dual switch-over factor and the
+// telephoto display factor, and return the product, which puts the emulated set's
+// maximum display at the single telephoto device's own maximum. Every target is
+// identified by the SHA-256 of the bytes each patch replaces; the replacement words
+// below are this repository's own.
 func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 	if !p.present {
 		return nil
@@ -908,12 +912,19 @@ func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 		return []uint32{0x5C000040, 0xD65F03C0, uint32(bits), uint32(bits >> 32)}
 	}
 	dead := []uint32{0xD65F03C0, 0xD503201F, 0xD503201F, 0xD503201F}
-	// tripleMaxStub: ldr d0,[x0,#rawOff]; ldr d1,[x0,#wideIvar]; fmul d0,d0,d1; ldr d1,literal;
-	// fmul d0,d0,d1; ret; .quad p.teleDisplay
+	// The emulated triple's zoom-factor coordinate is superwide-relative, so the single
+	// camera's raw maximum has to be scaled by both switch-over factors. With the
+	// ultra wide present that scale is wideDual(1/ultraDisplay) * teleDisplay; without
+	// it the wide-dual factor is 1.0, leaving teleDisplay.
+	maxScale := p.teleDisplay
+	if p.ultra && p.ultraDisplay > 0 {
+		maxScale = p.teleDisplay / p.ultraDisplay
+	}
+	// tripleMaxStub: ldr d0,[x0,#rawOff]; ldr d1,literal; fmul d0,d0,d1; ret; .quad maxScale
 	tripleMaxStub := func(rawOff uint32) []uint32 {
-		bits := math.Float64bits(p.teleDisplay)
-		return []uint32{0xFD400000 | (rawOff/8)<<10, 0xFD400001 | (t.wideIvar/8)<<10, 0x1E610800, 0x5C000061,
-			0x1E610800, 0xD65F03C0, uint32(bits), uint32(bits >> 32)}
+		bits := math.Float64bits(maxScale)
+		return []uint32{0xFD400000 | (rawOff/8)<<10, 0x5C000061, 0x1E610800, 0xD65F03C0,
+			uint32(bits), uint32(bits >> 32), 0xD503201F, 0xD503201F}
 	}
 	patches := []codePatch{}
 	if p.ultra || p.tele {
@@ -933,6 +944,14 @@ func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 	if p.ultra {
 		patches = append(patches,
 			t.wide.patch([]uint32{branch(t.wide.addr, t.slot.addr)}),
+			// Continuous zoom builds its zoom-factor table from the wide-dual switch-over
+			// factor (superWideToWideZoomFactorForDevicePosition: ->
+			// _backWideDualCameraSwitchOverZoomFactor). The Air profile has no wide-dual
+			// camera, so the Gestalt-derived ivar stays at 1.0: the ultra-wide-to-wide step
+			// collapses onto the wide display factor and CameraUI never gets a usable
+			// continuous zoom range. Return 1/ultraDisplay instead.
+			t.wideDualSwitch.patch([]uint32{branch(t.wideDualSwitch.addr, t.wideDualStub.addr), 0xD65F03C0}),
+			t.wideDualStub.patch(stub(1/p.ultraDisplay)),
 			// The spoofed iPhone Air capability set has one rear camera, so every
 			// secondary-lens support flag is off. CameraUI's continuous-zoom and
 			// device-emulation code refuses to select the ultra-wide device (type 5)
@@ -971,7 +990,7 @@ func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 			// a stub (ldr d0,literal; ret, T), and maximumZoomFactorForMode's back-triple
 			// video and photo calls go to stubs that return the single camera's maximum
 			// video or photo zoom factor (videoIvar and photoIvar) times the wide-dual
-			// switch-over factor (wideIvar, S) times T. The emulated triple's zoom factors are
+			// switch-over factor S and T. The emulated triple's zoom factors are
 			// superwide-relative, so M = raw*T*S puts its maximum display at M/S = raw*T,
 			// the same maximum the single telephoto device reaches.
 			t.dualSwitch.patch([]uint32{branch(t.dualSwitch.addr, t.dualStub.addr), 0xD65F03C0}),
