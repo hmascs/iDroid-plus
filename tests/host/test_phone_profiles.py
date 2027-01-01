@@ -114,7 +114,16 @@ public class TestPhones {
                 catch (IllegalArgumentException expected) { }
             }
         }
-        assert supported == 2;
+        assert supported == 6;
+        for (PhoneProfile p : new PhoneProfile[] {PhoneProfile.IPHONE_13_PRO_MAX,
+                PhoneProfile.IPHONE_SE_3, PhoneProfile.IPHONE_14_PRO, PhoneProfile.IPHONE_14_PRO_MAX}) {
+            assert p.release("24B156").ipswUrl.endsWith("/" + p.model + "_27.2.1_24B156_Restore.ipsw");
+            assert p.latest().ipswUrl.endsWith("/" + p.model + "_27.3.1_24C101_Restore.ipsw");
+        }
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_13_PRO_MAX).getName().equals("p143");
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_SE_3).getName().equals("p146");
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_14_PRO).getName().equals("p152");
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_14_PRO_MAX).getName().equals("p153");
         assert plus.release("24B156").matches(0, 49453L, 0xc3efb3ccL);
         assert plus.release("24C101").matches(0, 49454L, 0x30ce4d6eL);
         assert !plus.latest().matches(0, 49454L, 0xc3efb3ccL);

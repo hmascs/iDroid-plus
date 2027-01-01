@@ -26,7 +26,10 @@
 namespace idroid::bluetooth {
 
 bool supported(const char* machine, const char* build, const char* socket) {
-  return !strcmp(machine, "iPhone14,7") && (!strcmp(build, "24B156") || !strcmp(build, "24C101")) &&
+  const bool phone = !strcmp(machine, "iPhone14,7") || !strcmp(machine, "iPhone14,8") ||
+                     !strcmp(machine, "iPhone14,3") || !strcmp(machine, "iPhone14,6") ||
+                     !strcmp(machine, "iPhone15,2") || !strcmp(machine, "iPhone15,3");
+  return phone && (!strcmp(build, "24B156") || !strcmp(build, "24C101")) &&
          socket && *socket == '/' && strlen(socket) < sizeof(sockaddr_un::sun_path);
 }
 

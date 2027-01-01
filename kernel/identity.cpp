@@ -159,9 +159,11 @@ unsigned panel_ppi_for(unsigned width, unsigned height) {
   struct PanelSize { unsigned width, height, ppi; };
   static constexpr PanelSize kPanels[] = {
       {1080, 2340, 476},  // iPhone 12/13 mini, 360 x 780 pt
+      {750, 1334, 326},   // iPhone SE (2nd/3rd generation), 375 x 667 pt
       {1125, 2436, 458},  // iPhone X/XS/11 Pro, 375 x 812 pt
       {1170, 2532, 460},  // iPhone 12/13/14, 390 x 844 pt
-      {1170, 2556, 460},  // iPhone 14 Pro, 393 x 852 pt
+      {1170, 2556, 460},  // iPhone 12/13 Pro, 390 x 852 pt
+      {1179, 2556, 460},  // iPhone 14 Pro, 393 x 852 pt
       {1206, 2622, 460},  // iPhone 16 Pro/17, 402 x 874 pt
       {1284, 2778, 458},  // iPhone 12/13 Pro Max and 14 Plus, 428 x 926 pt
       {1290, 2796, 460},  // iPhone 14 Pro Max/15 Plus, 430 x 932 pt

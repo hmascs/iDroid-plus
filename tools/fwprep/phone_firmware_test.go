@@ -71,7 +71,14 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		{phoneDevice, phoneBuild, phone273CacheUUID, camera273, camera272, 51},
 		{phonePlusDevice, phone272Build, phonePlus272CacheUUID, camera272, camera273, len(codePatches)},
 		{phonePlusDevice, phoneBuild, phonePlus273CacheUUID, camera273, camera272, 51},
-		{phoneDevice, phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
+		{phone13ProMaxDevice, phone272Build, phone13ProMax272CacheUUID, camera272, camera273, len(codePatches)},
+		{phone13ProMaxDevice, phoneBuild, phone13ProMax273CacheUUID, camera273, camera272, 51},
+		{phoneSE3Device, phone272Build, phoneSE3272CacheUUID, camera272, camera273, len(codePatches)},
+		{phoneSE3Device, phoneBuild, phoneSE3273CacheUUID, camera273, camera272, 51},
+		{phone14ProDevice, phone272Build, phone14Pro272CacheUUID, camera272, camera273, len(codePatches)},
+		{phone14ProDevice, phoneBuild, phone14Pro273CacheUUID, camera273, camera272, 51},
+		{phone14ProMaxDevice, phone272Build, phone14ProMax272CacheUUID, camera272, camera273, len(codePatches)},
+		{phone14ProMaxDevice, phoneBuild, phone14ProMax273CacheUUID, camera273, camera272, 51},
 	} {
 		id, err := hex.DecodeString(tc.uuid)
 		if err != nil || len(id) != 16 {
@@ -80,7 +87,8 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		if err := os.WriteFile(main, append(make([]byte, 0x58), id...), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, model := range []string{phoneDevice, phonePlusDevice, "unknown"} {
+		for _, model := range []string{phoneDevice, phonePlusDevice, phone13ProMaxDevice, phoneSE3Device,
+			phone14ProDevice, phone14ProMaxDevice, "unknown"} {
 			for _, build := range []string{phone272Build, phoneBuild, "unknown"} {
 				if err := checkPhoneCache(dir, model, build); (err == nil) != (model == tc.model && build == tc.build) {
 					t.Fatalf("cache %s %s checked as %s %s: %v", tc.model, tc.build, model, build, err)
@@ -163,7 +171,32 @@ func TestPhonePlusInstallTargets(t *testing.T) {
 			t.Errorf("upgrade to %s: %v", tc.build, err)
 		}
 	}
-	for _, model := range []string{"iPhone14,3", "iPhone14,6", "iPhone15,2", "iPhone15,3", "iPhone14,8/.."} {
+	for _, tc := range []struct {
+		model, tree string
+		size        int64
+		treeSize    uint64
+		system      string
+		cryptex     string
+	}{
+		{"iPhone14,3", "DeviceTree.d64ap.im4p", 11548936426, 48941, "141-09734-223.dmg.aea", "141-10360-236.dmg.aea"},
+		{"iPhone14,6", "DeviceTree.d49ap.im4p", 11104859103, 48315, "141-08816-224.dmg.aea", "141-09479-234.dmg.aea"},
+		{"iPhone15,2", "DeviceTree.d73ap.im4p", 11595753374, 50817, "141-10354-223.dmg.aea", "141-09733-235.dmg.aea"},
+		{"iPhone15,3", "DeviceTree.d74ap.im4p", 11569906998, 52387, "141-09780-223.dmg.aea", "141-10350-235.dmg.aea"},
+	} {
+		fw, err := installFirmware(tc.model, phone272Build, false)
+		if err != nil || fw.ipswSize != tc.size || fw.deviceTree != tc.tree || fw.deviceTreeSize != tc.treeSize ||
+			fw.systemImage != tc.system || fw.cryptexImage != tc.cryptex || fw.appCryptexImage != "141-08824-252.dmg" {
+			t.Fatalf("%s 24B156: firmware = %+v, err = %v", tc.model, fw, err)
+		}
+		if _, err := installFirmware(tc.model, phone272Build, true); err == nil {
+			t.Fatalf("%s accepted upgrade to 24B156", tc.model)
+		}
+		fw, err = installFirmware(tc.model, phoneBuild, true)
+		if err != nil || fw.ipswSize == 0 || fw.deviceTree != tc.tree || fw.deviceTreeSize == 0 {
+			t.Fatalf("%s 24C101 upgrade: firmware = %+v, err = %v", tc.model, fw, err)
+		}
+	}
+	for _, model := range []string{"iPhone14,8/.."} {
 		if _, err := installFirmware(model, phoneBuild, false); err == nil {
 			t.Fatalf("accepted unverified device %s", model)
 		}

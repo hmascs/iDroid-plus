@@ -82,13 +82,25 @@ func TestWriteIdentityDevices(t *testing.T) {
 		{"iPhone14,8", "D28AP", "D28", []string{
 			"panel_width=1284", "panel_height=2778", "panel_ppi=458",
 		}},
+		{"iPhone14,3", "D64AP", "D64", []string{
+			"panel_width=1284", "panel_height=2778", "panel_ppi=458",
+		}},
+		{"iPhone14,6", "D49AP", "D49", []string{
+			"panel_width=750", "panel_height=1334", "panel_ppi=326",
+		}},
+		{"iPhone15,2", "D73AP", "D73", []string{
+			"panel_width=1179", "panel_height=2556", "panel_ppi=460",
+		}},
+		{"iPhone15,3", "D74AP", "D74", []string{
+			"panel_width=1290", "panel_height=2796", "panel_ppi=460",
+		}},
 		{"iPad14,1", "iPad14,1", "iPad14,1", []string{
 			"hostname=iPad",
 			"panel_width=1488", "panel_height=2266", "panel_ppi=326",
 		}},
 		// A model with no built-in panel on record gets no panel or hostname
 		// lines: ikernel's defaults stand for those.
-		{"iPhone15,2", "D73AP", "D73", nil},
+		{"iPhone99,1", "D99AP", "D99", nil},
 	} {
 		lines := writtenIdentity(t, identityTree(map[string]string{
 			"model": c.model, "compatible": c.board, "target-type": c.target,

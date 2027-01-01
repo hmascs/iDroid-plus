@@ -5,113 +5,191 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-// Offline audit of the patch tables against a real shared cache tree.
+// Offline audit of the patch tables against a real shared cache.
 //
-// Set IDROID_CACHE_DIR to a directory holding dyld_shared_cache_arm64e and its
-// subcaches (the com.apple.dyld folder of an extracted OS). Every active patch
-// must either match its recorded sha256 or already carry the patched words; the
-// generated camera patches must match for every inventory variant and must not
-// collide. Without the variable the tests skip, so ordinary runs stay offline.
+// Give the cache either as an extracted com.apple.dyld directory
+// (IDROID_CACHE_DIR) or as a decrypted OS disk image holding it
+// (IDROID_CACHE_IMAGE; read through APFS without extracting the 7 GB of
+// subcaches). Every active phone patch must match its recorded expect/sum as
+// fwprep's validation does, or already carry the patched words; the generated
+// camera patches must match for every inventory variant and must not collide.
+// Without either variable the tests skip, so ordinary runs stay offline.
 
-type auditCacheFile struct {
-	path string
-	f    *os.File
-	maps []mapping
+type auditMapping struct {
+	file             string
+	addr, size, foff uint64
+	exec             bool
 }
 
-func openAuditCache(dir string) []auditCacheFile {
-	paths, _ := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
-	var out []auditCacheFile
-	for _, p := range paths {
-		if !cacheFileName.MatchString(filepath.Base(p)) {
-			continue
+type auditSource struct {
+	files   map[string]io.ReaderAt
+	closers []func()
+	maps    []auditMapping
+	mains   []string
+}
+
+func (s *auditSource) read(file string, off int64, n int) ([]byte, error) {
+	b := make([]byte, n)
+	got, err := s.files[file].ReadAt(b, off)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	if got != n {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return b, nil
+}
+
+func (s *auditSource) addMaps(file string, hdr []byte) {
+	if len(hdr) < 0x20 || string(hdr[:7]) != "dyld_v1" {
+		return
+	}
+	off, count := binary.LittleEndian.Uint32(hdr[0x10:]), binary.LittleEndian.Uint32(hdr[0x14:])
+	if off == 0 || count == 0 || count > 4096 {
+		return
+	}
+	tab, err := s.read(file, int64(off), int(count)*32)
+	if err != nil {
+		return
+	}
+	for i := 0; i < int(count); i++ {
+		e := tab[i*32:]
+		initp := binary.LittleEndian.Uint32(e[28:])
+		s.maps = append(s.maps, auditMapping{
+			file: file,
+			addr: binary.LittleEndian.Uint64(e), size: binary.LittleEndian.Uint64(e[8:]),
+			foff: binary.LittleEndian.Uint64(e[16:]), exec: initp&4 != 0,
+		})
+	}
+}
+
+func openAuditSource(t *testing.T) *auditSource {
+	dir, image := os.Getenv("IDROID_CACHE_DIR"), os.Getenv("IDROID_CACHE_IMAGE")
+	if dir == "" && image == "" {
+		t.Skip("IDROID_CACHE_DIR / IDROID_CACHE_IMAGE not set")
+	}
+	s := &auditSource{files: map[string]io.ReaderAt{}}
+	defer func() {
+		if t.Failed() {
+			for _, c := range s.closers {
+				c()
+			}
 		}
-		f, err := os.Open(p)
+	}()
+	if image != "" {
+		img, err := openImage(image)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := img.reader()
+		if err != nil {
+			img.Close()
+			t.Fatal(err)
+		}
+		d, err := r.Lookup("/System/Library/Caches/com.apple.dyld")
+		if err != nil {
+			img.Close()
+			t.Fatal(err)
+		}
+		entries, err := r.ReadDirID(d.ID)
+		if err != nil {
+			img.Close()
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name, "dyld_shared_cache_arm64e") {
+				continue
+			}
+			f, err := r.OpenFileID(e.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.files[e.Name] = f
+		}
+		s.closers = append(s.closers, func() { img.Close() })
+	} else {
+		paths, _ := filepath.Glob(filepath.Join(dir, "dyld_shared_cache_arm64e*"))
+		for _, p := range paths {
+			f, err := os.Open(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := filepath.Base(p)
+			s.files[name] = f
+			s.closers = append(s.closers, func() { f.Close() })
+		}
+	}
+	for name := range s.files {
+		hdr, err := s.read(name, 0, 0x200)
 		if err != nil {
 			continue
 		}
-		hdr := make([]byte, 0x200)
-		if _, err := f.ReadAt(hdr, 0); err != nil || string(hdr[:7]) != "dyld_v1" {
-			f.Close()
-			continue
+		if string(hdr[:7]) == "dyld_v1" {
+			s.mains = append(s.mains, name)
 		}
-		off := binary.LittleEndian.Uint32(hdr[0x10:])
-		count := binary.LittleEndian.Uint32(hdr[0x14:])
-		if off == 0 || count == 0 || count > 4096 {
-			f.Close()
-			continue
-		}
-		tab := make([]byte, int(count)*32)
-		if _, err := f.ReadAt(tab, int64(off)); err != nil {
-			f.Close()
-			continue
-		}
-		var maps []mapping
-		for i := 0; i < int(count); i++ {
-			e := tab[i*32:]
-			maps = append(maps, mapping{addr: le.Uint64(e), size: le.Uint64(e[8:]), foff: le.Uint64(e[16:]), initp: le.Uint32(e[28:])})
-		}
-		out = append(out, auditCacheFile{p, f, maps})
+		s.addMaps(name, hdr)
 	}
-	return out
+	return s
 }
 
-func closeAuditCache(fs []auditCacheFile) {
-	for _, f := range fs {
-		f.f.Close()
+// readUUID reads the main cache header's UUID (offset 0x58).
+func (s *auditSource) readUUID() string {
+	hdr, err := s.read("dyld_shared_cache_arm64e", 0, 0x68)
+	if err != nil || string(hdr[:7]) != "dyld_v1" {
+		return ""
 	}
+	return hex.EncodeToString(hdr[0x58:0x68])
 }
 
-// auditOnePatch checks one patch against the cache and returns its state:
-// 0 ok (source bytes match expect/sum as fwprep's validation does), 1 already patched, 2 bad.
-func auditOnePatch(fs []auditCacheFile, p codePatch, t *testing.T) (ok, patched, bad int) {
+// auditPatch returns ok (source bytes match expect/sum as fwprep's validation
+// does), patched (already carry the replacement) and bad counts.
+func (s *auditSource) auditPatch(p codePatch, t *testing.T) (ok, patched, bad int) {
 	n := len(p.words) * 4
 	found := false
-	for _, f := range fs {
-		for _, m := range f.maps {
-			if m.initp&4 == 0 || p.addr < m.addr || p.addr+uint64(n) > m.addr+m.size {
-				continue
-			}
-			off := m.foff + p.addr - m.addr
-			raw := make([]byte, n)
-			if _, err := f.f.ReadAt(raw, int64(off)); err != nil {
-				continue
-			}
-			found = true
-			same := true
-			for i, w := range p.words {
-				if le.Uint32(raw[i*4:]) != w {
-					same = false
-				}
-			}
-			if same {
-				patched++
-				continue
-			}
-			matches := true
-			for i, w := range p.expect {
-				if le.Uint32(raw[i*4:]) != w {
-					matches = false
-					break
-				}
-			}
-			sum := sha256.Sum256(raw[:len(p.words)*4])
-			if p.sum != "" && hex.EncodeToString(sum[:]) != p.sum {
-				matches = false
-			}
-			if matches {
-				ok++
-				continue
-			}
-			bad++
-			t.Logf("MISMATCH addr=%#x file=%s sumwant=%s sumhave=%s expect=%08x words=%08x raw=%x camera=%v cpuSub=%s",
-				p.addr, filepath.Base(f.path), p.sum, hex.EncodeToString(sum[:]), p.expect, p.words, raw, p.camera, p.cpuSubcache)
+	for _, m := range s.maps {
+		if !m.exec || p.addr < m.addr || p.addr+uint64(n) > m.addr+m.size {
+			continue
 		}
+		raw, err := s.read(m.file, int64(m.foff+p.addr-m.addr), n)
+		if err != nil {
+			continue
+		}
+		found = true
+		same := true
+		for i, w := range p.words {
+			if binary.LittleEndian.Uint32(raw[i*4:]) != w {
+				same = false
+			}
+		}
+		if same {
+			patched++
+			continue
+		}
+		matches := true
+		for i, w := range p.expect {
+			if binary.LittleEndian.Uint32(raw[i*4:]) != w {
+				matches = false
+				break
+			}
+		}
+		sum := sha256.Sum256(raw[:len(p.words)*4])
+		if p.sum != "" && hex.EncodeToString(sum[:]) != p.sum {
+			matches = false
+		}
+		if matches {
+			ok++
+			continue
+		}
+		bad++
+		t.Logf("MISMATCH addr=%#x file=%s sumwant=%s sumhave=%s expect=%08x words=%08x raw=%x camera=%v cpuSub=%s",
+			p.addr, m.file, p.sum, hex.EncodeToString(sum[:]), p.expect, p.words, raw, p.camera, p.cpuSubcache)
 	}
 	if !found {
 		bad++
@@ -120,28 +198,71 @@ func auditOnePatch(fs []auditCacheFile, p codePatch, t *testing.T) (ok, patched,
 	return ok, patched, bad
 }
 
-func TestAuditPhoneCachePatches(t *testing.T) {
-	dir := os.Getenv("IDROID_CACHE_DIR")
-	if dir == "" {
-		t.Skip("IDROID_CACHE_DIR not set")
+func (s *auditSource) selectPatches(t *testing.T) string {
+	// selectCodePatches reads the header from a directory; for an image,
+	// select the table from the UUID read over APFS.
+	if dir := os.Getenv("IDROID_CACHE_DIR"); dir != "" {
+		selectCodePatches(dir)
+		if activeCacheUUID == "" {
+			t.Fatal("no cache UUID in IDROID_CACHE_DIR")
+		}
+		return cacheLayout(activeCacheUUID)
 	}
-	selectCodePatches(dir)
-	if activeCacheUUID != phoneCacheUUID && activeCacheUUID != phone273CacheUUID {
+	uuid := s.readUUID()
+	if uuid == "" {
+		t.Fatal("no dyld shared cache main file in image")
+	}
+	activeCacheUUID = uuid
+	id := cacheLayout(uuid)
+	activePatches = nil
+	if p, ok := phoneCachePatches(uuid); ok {
+		activePatches = p
+	} else {
+		for _, p := range codePatches {
+			if !p.phone {
+				activePatches = append(activePatches, p)
+			}
+		}
+		if id == phoneCacheUUID {
+			activePatches = codePatches
+		} else if p, ok := patchesByCache[id]; ok {
+			activePatches = p
+		}
+	}
+	if id == phoneCacheUUID || id == phone273CacheUUID {
+		tt := camera272
+		if id == phone273CacheUUID {
+			tt = camera273
+		}
+		activePatches = append(append([]codePatch{}, activePatches...), tt.cameraCapabilityPatches(cameraPatchParams{})...)
+		activePatches = append(activePatches, tt.camera4kPatches(cameraPatchParams{})...)
+	}
+	activeCameraPatchParams = cameraPatchParams{}
+	return id
+}
+
+func TestAuditPhoneCachePatches(t *testing.T) {
+	s := openAuditSource(t)
+	defer func() {
+		for _, c := range s.closers {
+			c()
+		}
+	}()
+	layout := s.selectPatches(t)
+	if layout != phoneCacheUUID && layout != phone273CacheUUID {
 		t.Skipf("cache %s has no phone patch table", activeCacheUUID)
 	}
-	fs := openAuditCache(dir)
-	defer closeAuditCache(fs)
 	ok, patched, bad := 0, 0, 0
 	for _, p := range activePatches {
 		if p.unpatch {
 			continue
 		}
-		a, b, c := auditOnePatch(fs, p, t)
+		a, b, c := s.auditPatch(p, t)
 		ok += a
 		patched += b
 		bad += c
 	}
-	fmt.Printf("AUDIT cache=%s total=%d ok=%d patched=%d bad=%d\n", activeCacheUUID, len(activePatches), ok, patched, bad)
+	fmt.Printf("AUDIT cache=%s layout=%s total=%d ok=%d patched=%d bad=%d\n", activeCacheUUID, layout, len(activePatches), ok, patched, bad)
 	if ok+patched == 0 {
 		t.Fatalf("no non-unpatch patches for cache %s", activeCacheUUID)
 	}
@@ -151,13 +272,16 @@ func TestAuditPhoneCachePatches(t *testing.T) {
 }
 
 func TestAuditCameraInventory(t *testing.T) {
-	dir := os.Getenv("IDROID_CACHE_DIR")
-	if dir == "" {
-		t.Skip("IDROID_CACHE_DIR not set")
-	}
-	selectCodePatches(dir)
+	s := openAuditSource(t)
+	defer func() {
+		for _, c := range s.closers {
+			c()
+		}
+	}()
+	selectCodePatches(t.TempDir())
+	layout := s.selectPatches(t)
 	var table cameraLayout
-	switch activeCacheUUID {
+	switch layout {
 	case phoneCacheUUID:
 		table = camera272
 	case phone273CacheUUID:
@@ -165,8 +289,6 @@ func TestAuditCameraInventory(t *testing.T) {
 	default:
 		t.Skipf("cache %s has no camera patch table", activeCacheUUID)
 	}
-	fs := openAuditCache(dir)
-	defer closeAuditCache(fs)
 	variants := []cameraPatchParams{
 		{},
 		{present: true},
@@ -186,7 +308,7 @@ func TestAuditCameraInventory(t *testing.T) {
 				bad++
 			}
 			addrs[p.addr] = true
-			a, b, c := auditOnePatch(fs, p, t)
+			a, b, c := s.auditPatch(p, t)
 			ok += a
 			patched += b
 			bad += c
