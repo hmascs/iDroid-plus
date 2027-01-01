@@ -72,6 +72,8 @@ static char g_proc[64] = "unknown";
 static NSString *g_storefront = nil;
 static bool g_is_appstore = false;
 static bool g_is_appstored = false;
+static bool g_is_ams_ui_proc = false;
+static bool g_is_authkit_ui = false;
 static bool g_is_store_proc = false;
 static bool g_is_accountsd = false;
 static bool g_is_appleaccountd = false;
@@ -5515,6 +5517,77 @@ hook_asd_start_purchase(id self, SEL _cmd, id purchase, id handler)
 	}
 }
 
+static void
+rw_apply_session_cfg_auth_http3_optout(id cfg)
+{
+	if (cfg == nil || !(g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0)) {
+		return;
+	}
+	SEL setAllowsH3 = sel_registerName("set_allowsHTTP3:");
+	if ([cfg respondsToSelector:setAllowsH3]) {
+		((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setAllowsH3, NO);
+	}
+	SEL setAllowsQUIC = sel_registerName("set_allowsQUIC:");
+	if ([cfg respondsToSelector:setAllowsQUIC]) {
+		((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setAllowsQUIC, NO);
+	}
+	SEL setPipe = sel_registerName("setHTTPShouldUsePipelining:");
+	if ([cfg respondsToSelector:setPipe]) {
+		((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, setPipe, NO);
+	}
+}
+
+static id (*orig_auth_urlcfg_default)(id, SEL);
+static id
+hook_auth_urlcfg_default(id self, SEL _cmd)
+{
+	id cfg = orig_auth_urlcfg_default != NULL ? orig_auth_urlcfg_default(self, _cmd) : nil;
+	rw_apply_session_cfg_auth_http3_optout(cfg);
+	return cfg;
+}
+
+static id (*orig_auth_urlcfg_ephemeral)(id, SEL);
+static id
+hook_auth_urlcfg_ephemeral(id self, SEL _cmd)
+{
+	id cfg = orig_auth_urlcfg_ephemeral != NULL ? orig_auth_urlcfg_ephemeral(self, _cmd) : nil;
+	rw_apply_session_cfg_auth_http3_optout(cfg);
+	return cfg;
+}
+
+static id (*orig_auth_urlcfg_background)(id, SEL, id);
+static id
+hook_auth_urlcfg_background(id self, SEL _cmd, id identifier)
+{
+	id cfg = orig_auth_urlcfg_background != NULL ? orig_auth_urlcfg_background(self, _cmd, identifier) : nil;
+	rw_apply_session_cfg_auth_http3_optout(cfg);
+	return cfg;
+}
+
+static void
+rw_install_auth_http3_optout_hooks(void)
+{
+	if (!(g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0)) {
+		return;
+	}
+	static bool cfg_done = false;
+	if (!cfg_done && objc_getClass("NSURLSessionConfiguration") != Nil) {
+		int c = 0;
+		c += rw_hook_method("NSURLSessionConfiguration", "defaultSessionConfiguration", true,
+		    (IMP)hook_auth_urlcfg_default, (IMP *)&orig_auth_urlcfg_default) ? 1 : 0;
+		c += rw_hook_method("NSURLSessionConfiguration", "ephemeralSessionConfiguration", true,
+		    (IMP)hook_auth_urlcfg_ephemeral, (IMP *)&orig_auth_urlcfg_ephemeral) ? 1 : 0;
+		c += rw_hook_method("NSURLSessionConfiguration",
+		    "backgroundSessionConfigurationWithIdentifier:", true,
+		    (IMP)hook_auth_urlcfg_background, (IMP *)&orig_auth_urlcfg_background) ? 1 : 0;
+		if (c > 0) {
+			cfg_done = true;
+			rw_log("redwood_store[%s]: Auth UI HTTP/3 opt-out hooks installed (%d)\n",
+			    g_proc, c);
+		}
+	}
+}
+
 static NSString *rw_anisette_configured_url(void);
 static void rw_dd_capture_purchase_bag(id bag);
 
@@ -5631,7 +5704,25 @@ rw_apply_request_flags(id req, NSURL *url)
 		((void (*)(id, SEL, BOOL))objc_msgSend)(req, ssoSel, YES);
 	}
 	NSString *host = url.host;
-	if (host != nil && ([host containsString:@"amp-api"] || [host containsString:@"mzstatic.com"])) {
+	bool auth_ui = g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0;
+	if (auth_ui) {
+		SEL h3Sel = sel_registerName("setAssumesHTTP3Capable:");
+		if ([req respondsToSelector:h3Sel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, h3Sel, NO);
+		}
+		SEL allH3Sel = sel_registerName("set_allowsHTTP3:");
+		if ([req respondsToSelector:allH3Sel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, allH3Sel, NO);
+		}
+		SEL quicSel = sel_registerName("set_allowsQUIC:");
+		if ([req respondsToSelector:quicSel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, quicSel, NO);
+		}
+		SEL pipeSel = sel_registerName("setHTTPShouldUsePipelining:");
+		if ([req respondsToSelector:pipeSel]) {
+			((void (*)(id, SEL, BOOL))objc_msgSend)(req, pipeSel, NO);
+		}
+	} else if (host != nil && ([host containsString:@"amp-api"] || [host containsString:@"mzstatic.com"])) {
 		SEL h3Sel = sel_registerName("setAssumesHTTP3Capable:");
 		if ([req respondsToSelector:h3Sel]) {
 			((void (*)(id, SEL, BOOL))objc_msgSend)(req, h3Sel, NO);
@@ -15561,6 +15652,372 @@ install_apsd_hooks(void)
 	rw_record_boot_hooks(RW_GRP_AA, cnt);
 }
 
+
+/* ============================================================================
+ * Preferences / Apple Account sign-in reachability and sign-out guards.
+ *
+ * Settings' Apple Account sign-in asks AKNetworkObserver whether the network is
+ * reachable before it shows/submits the sign-in form. iDroid's guest network
+ * stack can make the OS reachability APIs report unreachable even when the host
+ * socket path works; the reference port probes the same OS APIs and falls back
+ * to TRUE when either SCNetworkReachability or NWPath reports a usable path.
+ * Without this override the Apple Account pane can stay offline/refuse to sign
+ * in even though akd and the local Anisette daemon are ready.
+ * ============================================================================ */
+
+typedef Boolean (*rw_sc_reach_flags_fn_t)(void *target, uint32_t *flags);
+typedef int (*rw_nw_path_status_fn_t)(void *path);
+static rw_sc_reach_flags_fn_t orig_pref_sc_reach_flags = NULL;
+static rw_nw_path_status_fn_t orig_pref_nw_path_status = NULL;
+static uint32_t g_pref_reach_log_cnt = 0u;
+static uint32_t g_pref_spec_log_cnt = 0u;
+
+static NSInteger (*orig_pref_nwpath_status)(id, SEL);
+static BOOL (*orig_pref_ak_net_reach)(id, SEL);
+static BOOL (*orig_pref_mc_acct_mod)(id, SEL);
+static int (*orig_pref_mc_eff_bool)(id, SEL, id);
+static BOOL (*orig_pref_fmd_lost)(id, SEL);
+static BOOL (*orig_pref_fmd_exit_auth)(id, SEL);
+static void (*orig_pref_fmd_state)(id, SEL, id);
+static void (*orig_pref_spec_set_prop)(id, SEL, id, id);
+static void (*orig_pref_signout_vdl)(id, SEL);
+static void (*orig_pref_signout_fmd)(id, SEL, id, id, id);
+static void (*orig_pref_signout_acct)(id, SEL, id, id, id);
+
+static NSInteger
+hook_pref_nwpath_status(id self, SEL _cmd)
+{
+	NSInteger st = orig_pref_nwpath_status != NULL ? orig_pref_nwpath_status(self, _cmd) : 0;
+	if (__atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 32u) {
+		rw_log("redwood_store[Preferences]: NWPath.status=%ld\n", (long)st);
+	}
+	return st;
+}
+
+static BOOL
+rw_pref_probe_os_reachable(uint32_t *sc_flags_out, unsigned *sc_ok_out, int *nw_st_out)
+{
+	typedef void *(*sc_create_fn_t)(CFAllocatorRef, const struct sockaddr *);
+	typedef Boolean (*sc_flags_fn_t)(void *, uint32_t *);
+	typedef void *(*nw_eval_fn_t)(void *, void *);
+	typedef void *(*nw_copy_path_fn_t)(void *);
+	typedef int (*nw_status_fn_t)(void *);
+	typedef void (*nw_release_fn_t)(void *);
+
+	uint32_t flags = 0u;
+	Boolean sc_ok = 0;
+	sc_create_fn_t sc_create = (sc_create_fn_t)dlsym(RTLD_DEFAULT, "SCNetworkReachabilityCreateWithAddress");
+	sc_flags_fn_t sc_flags = __atomic_load_n(&orig_pref_sc_reach_flags, __ATOMIC_ACQUIRE);
+	if (sc_flags == NULL) {
+		sc_flags = (sc_flags_fn_t)dlsym(RTLD_DEFAULT, "SCNetworkReachabilityGetFlags");
+	}
+	if (sc_create != NULL && sc_flags != NULL) {
+		struct sockaddr_in sin;
+		memset(&sin, 0, sizeof(sin));
+		sin.sin_len = (uint8_t)sizeof(sin);
+		sin.sin_family = AF_INET;
+		void *ref = sc_create(NULL, (const struct sockaddr *)&sin);
+		if (ref != NULL) {
+			sc_ok = sc_flags(ref, &flags);
+			CFRelease((CFTypeRef)ref);
+		}
+	}
+
+	int nw_st = -1;
+	nw_eval_fn_t nw_eval = (nw_eval_fn_t)dlsym(RTLD_DEFAULT, "nw_path_evaluator_create_for_endpoint");
+	nw_copy_path_fn_t nw_copy = (nw_copy_path_fn_t)dlsym(RTLD_DEFAULT, "nw_path_evaluator_copy_path");
+	nw_status_fn_t nw_status = __atomic_load_n(&orig_pref_nw_path_status, __ATOMIC_ACQUIRE);
+	if (nw_status == NULL) {
+		nw_status = (nw_status_fn_t)dlsym(RTLD_DEFAULT, "nw_path_get_status");
+	}
+	nw_release_fn_t nw_rel = (nw_release_fn_t)dlsym(RTLD_DEFAULT, "nw_release");
+	if (nw_eval != NULL && nw_copy != NULL && nw_status != NULL && nw_rel != NULL) {
+		void *eval = nw_eval(NULL, NULL);
+		if (eval != NULL) {
+			void *path = nw_copy(eval);
+			if (path != NULL) {
+				nw_st = nw_status(path);
+				nw_rel(path);
+			}
+			nw_rel(eval);
+		}
+	}
+
+	if (sc_flags_out != NULL) *sc_flags_out = flags;
+	if (sc_ok_out != NULL) *sc_ok_out = (unsigned)sc_ok;
+	if (nw_st_out != NULL) *nw_st_out = nw_st;
+	BOOL sc_up = (sc_ok && (flags & 2u) != 0u && (flags & 4u) == 0u);
+	return sc_up || nw_st == 1;
+}
+
+static BOOL
+hook_pref_ak_net_reach(id self, SEL _cmd)
+{
+	BOOL r = orig_pref_ak_net_reach != NULL ? orig_pref_ak_net_reach(self, _cmd) : NO;
+	BOOL eff = r;
+	uint32_t sc_flags = 0u;
+	unsigned sc_ok = 0u;
+	int nw_st = -1;
+	if (!r) {
+		eff = rw_pref_probe_os_reachable(&sc_flags, &sc_ok, &nw_st);
+	}
+	if (__atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 32u) {
+		rw_log("redwood_store[Preferences]: AKNetworkObserver.isNetworkReachable=%d->%d sc=%u/%#x nw=%d\n",
+		    r ? 1 : 0, eff ? 1 : 0, sc_ok, (unsigned)sc_flags, nw_st);
+	}
+	return eff;
+}
+
+static BOOL
+hook_pref_mc_acct_mod(id self, SEL _cmd)
+{
+	BOOL r = orig_pref_mc_acct_mod != NULL ? orig_pref_mc_acct_mod(self, _cmd) : YES;
+	if (__atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 32u) {
+		rw_log("redwood_store[Preferences]: MCProfileConnection.isAccountModificationAllowed=%d\n",
+		    r ? 1 : 0);
+	}
+	return r;
+}
+
+static int
+hook_pref_mc_eff_bool(id self, SEL _cmd, id setting)
+{
+	int r = orig_pref_mc_eff_bool != NULL ? orig_pref_mc_eff_bool(self, _cmd, setting) : 0;
+	const char *s = [setting isKindOfClass:[NSString class]] ? [(NSString *)setting UTF8String] : NULL;
+	if (s != NULL && (strstr(s, "Account") != NULL || strstr(s, "account") != NULL ||
+	    strstr(s, "FindMy") != NULL || strstr(s, "Cloud") != NULL) &&
+	    __atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 40u) {
+		rw_log("redwood_store[Preferences]: MC effectiveBool(%s)=%d\n", s, r);
+	}
+	return r;
+}
+
+static BOOL
+hook_pref_fmd_lost(id self, SEL _cmd)
+{
+	BOOL r = orig_pref_fmd_lost != NULL ? orig_pref_fmd_lost(self, _cmd) : NO;
+	if (__atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 40u) {
+		rw_log("redwood_store[Preferences]: FMDFMIPManager.isLostModeActive=%d\n", r ? 1 : 0);
+	}
+	return r;
+}
+
+static BOOL
+hook_pref_fmd_exit_auth(id self, SEL _cmd)
+{
+	BOOL r = orig_pref_fmd_exit_auth != NULL ? orig_pref_fmd_exit_auth(self, _cmd) : NO;
+	if (__atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 40u) {
+		rw_log("redwood_store[Preferences]: FMDFMIPManager.needsLostModeExitAuth=%d\n", r ? 1 : 0);
+	}
+	return r;
+}
+
+static NSUInteger g_pref_last_fmip_state = 0;
+
+static void
+hook_pref_fmd_state(id self, SEL _cmd, id completion)
+{
+	if (orig_pref_fmd_state == NULL) {
+		return;
+	}
+	if (completion == nil) {
+		orig_pref_fmd_state(self, _cmd, completion);
+		return;
+	}
+	void (^origCb)(NSUInteger, id) = [(void (^)(NSUInteger, id))completion copy];
+	void (^wrapped)(NSUInteger, id) = ^(NSUInteger state, id error) {
+		NSError *errObj = [error isKindOfClass:[NSError class]] ? (NSError *)error : nil;
+		if (errObj == nil) {
+			__atomic_store_n(&g_pref_last_fmip_state, state, __ATOMIC_RELEASE);
+		}
+		rw_log("redwood_store[Preferences]: FMDFMIPManager.fmipState=%lu err=%s:%ld\n",
+		    (unsigned long)state,
+		    errObj != nil && errObj.domain.UTF8String != NULL ? errObj.domain.UTF8String : "none",
+		    errObj != nil ? (long)errObj.code : 0L);
+		origCb(state, error);
+	};
+	orig_pref_fmd_state(self, _cmd, wrapped);
+}
+
+static void
+hook_pref_spec_set_prop(id self, SEL _cmd, id val, id key)
+{
+	if (orig_pref_spec_set_prop != NULL) {
+		orig_pref_spec_set_prop(self, _cmd, val, key);
+	}
+	if ([key isKindOfClass:[NSString class]] && [(NSString *)key isEqualToString:@"enabled"] &&
+	    [val isKindOfClass:[NSNumber class]] && ![(NSNumber *)val boolValue]) {
+		if (__atomic_fetch_add(&g_pref_spec_log_cnt, 1u, __ATOMIC_RELAXED) < 48u) {
+			id ident = [self valueForKey:@"identifier"];
+			id name = [self valueForKey:@"name"];
+			rw_log("redwood_store[Preferences]: PSSpecifier enabled=NO id=%.64s name=%.64s\n",
+			    [ident description].UTF8String != NULL ? [ident description].UTF8String : "?",
+			    [name description].UTF8String != NULL ? [name description].UTF8String : "?");
+		}
+	}
+}
+
+static void
+hook_pref_signout_vdl(id self, SEL _cmd)
+{
+	rw_log("redwood_store[Preferences]: AAUISignOutController viewDidLoad\n");
+	if (orig_pref_signout_vdl != NULL) {
+		orig_pref_signout_vdl(self, _cmd);
+	}
+}
+
+static void
+hook_pref_signout_fmd(id self, SEL _cmd, id fc, id acct, id completion)
+{
+	if (orig_pref_signout_fmd == NULL) {
+		return;
+	}
+	rw_log("redwood_store[Preferences]: AAUISignOutFlow disableFMD start\n");
+	if (completion == nil) {
+		orig_pref_signout_fmd(self, _cmd, fc, acct, completion);
+		return;
+	}
+	void (^origCb)(BOOL, id) = [(void (^)(BOOL, id))completion copy];
+	void (^wrapped)(BOOL, id) = ^(BOOL ok, id error) {
+		NSError *errObj = [error isKindOfClass:[NSError class]] ? (NSError *)error : nil;
+		rw_log("redwood_store[Preferences]: AAUISignOutFlow disableFMD ok=%d err=%s:%ld %.120s\n",
+		    ok ? 1 : 0,
+		    errObj != nil && errObj.domain.UTF8String != NULL ? errObj.domain.UTF8String : "none",
+		    errObj != nil ? (long)errObj.code : 0L,
+		    errObj != nil && errObj.localizedDescription.UTF8String != NULL
+		        ? errObj.localizedDescription.UTF8String : "");
+		NSUInteger fmipSt = __atomic_load_n(&g_pref_last_fmip_state, __ATOMIC_ACQUIRE);
+		if (!ok && (fmipSt == 3u || fmipSt == 4u) && errObj != nil &&
+		    [errObj.domain isEqualToString:@"com.apple.AppleAccount.Error"] && errObj.code == -12) {
+			rw_log("redwood_store[Preferences]: AAUISignOutFlow disableFMD fmipState=%lu err=-12 -> bypass OK\n",
+			    (unsigned long)fmipSt);
+			origCb(YES, nil);
+			return;
+		}
+		origCb(ok, error);
+	};
+	orig_pref_signout_fmd(self, _cmd, fc, acct, wrapped);
+}
+
+static void
+hook_pref_signout_acct(id self, SEL _cmd, id fc, id acct, id completion)
+{
+	if (orig_pref_signout_acct == NULL) {
+		return;
+	}
+	rw_log("redwood_store[Preferences]: AAUISignOutFlow signOutAccount start\n");
+	if (completion == nil) {
+		orig_pref_signout_acct(self, _cmd, fc, acct, completion);
+		return;
+	}
+	void (^origCb)(BOOL, id) = [(void (^)(BOOL, id))completion copy];
+	void (^wrapped)(BOOL, id) = ^(BOOL ok, id error) {
+		NSError *errObj = [error isKindOfClass:[NSError class]] ? (NSError *)error : nil;
+		rw_log("redwood_store[Preferences]: AAUISignOutFlow signOutAccount ok=%d err=%s:%ld %.120s\n",
+		    ok ? 1 : 0,
+		    errObj != nil && errObj.domain.UTF8String != NULL ? errObj.domain.UTF8String : "none",
+		    errObj != nil ? (long)errObj.code : 0L,
+		    errObj != nil && errObj.localizedDescription.UTF8String != NULL
+		        ? errObj.localizedDescription.UTF8String : "");
+		origCb(ok, error);
+	};
+	orig_pref_signout_acct(self, _cmd, fc, acct, wrapped);
+}
+
+static void
+rw_install_preferences_reach_diag(void)
+{
+	static bool logged = false;
+	static bool done_nwpath = false;
+	static bool done_aknet = false;
+	static bool done_mc = false;
+	static bool done_fmd = false;
+	static bool done_spec = false;
+	static bool done_signout = false;
+	if (!g_is_preferences) {
+		return;
+	}
+	if (__atomic_load_n(&orig_pref_sc_reach_flags, __ATOMIC_ACQUIRE) == NULL) {
+		rw_sc_reach_flags_fn_t sc_fn = (rw_sc_reach_flags_fn_t)dlsym(RTLD_DEFAULT, "SCNetworkReachabilityGetFlags");
+		if (sc_fn != NULL) {
+			__atomic_store_n(&orig_pref_sc_reach_flags, sc_fn, __ATOMIC_RELEASE);
+		}
+	}
+	if (__atomic_load_n(&orig_pref_nw_path_status, __ATOMIC_ACQUIRE) == NULL) {
+		rw_nw_path_status_fn_t nw_fn = (rw_nw_path_status_fn_t)dlsym(RTLD_DEFAULT, "nw_path_get_status");
+		if (nw_fn != NULL) {
+			__atomic_store_n(&orig_pref_nw_path_status, nw_fn, __ATOMIC_RELEASE);
+		}
+	}
+	if (!logged) {
+		logged = true;
+		rw_log("redwood_store[Preferences]: reach_diag sc=%d nw=%d\n",
+		    orig_pref_sc_reach_flags != NULL ? 1 : 0,
+		    orig_pref_nw_path_status != NULL ? 1 : 0);
+	}
+	if (!done_nwpath && objc_getClass("NWPath") != Nil) {
+		if (rw_hook_method("NWPath", "status", false,
+		        (IMP)hook_pref_nwpath_status, (IMP *)&orig_pref_nwpath_status)) {
+			done_nwpath = true;
+			rw_log("redwood_store[Preferences]: NWPath.status hook armed\n");
+		}
+	}
+	if (!done_aknet && objc_getClass("AKNetworkObserver") != Nil) {
+		if (rw_hook_method("AKNetworkObserver", "isNetworkReachable", false,
+		        (IMP)hook_pref_ak_net_reach, (IMP *)&orig_pref_ak_net_reach)) {
+			done_aknet = true;
+			rw_log("redwood_store[Preferences]: AKNetworkObserver hook armed\n");
+		}
+	}
+	if (!done_mc && objc_getClass("MCProfileConnection") != Nil) {
+		int cnt = 0;
+		cnt += rw_hook_method("MCProfileConnection", "isAccountModificationAllowed", false,
+		    (IMP)hook_pref_mc_acct_mod, (IMP *)&orig_pref_mc_acct_mod) ? 1 : 0;
+		cnt += rw_hook_method("MCProfileConnection", "effectiveBoolValueForSetting:", false,
+		    (IMP)hook_pref_mc_eff_bool, (IMP *)&orig_pref_mc_eff_bool) ? 1 : 0;
+		if (cnt > 0) {
+			done_mc = true;
+			rw_log("redwood_store[Preferences]: MCProfileConnection hooks armed (%d)\n", cnt);
+		}
+	}
+	if (!done_fmd && objc_getClass("FMDFMIPManager") != Nil) {
+		int cnt = 0;
+		cnt += rw_hook_method("FMDFMIPManager", "isLostModeActive", false,
+		    (IMP)hook_pref_fmd_lost, (IMP *)&orig_pref_fmd_lost) ? 1 : 0;
+		cnt += rw_hook_method("FMDFMIPManager", "needsLostModeExitAuth", false,
+		    (IMP)hook_pref_fmd_exit_auth, (IMP *)&orig_pref_fmd_exit_auth) ? 1 : 0;
+		cnt += rw_hook_method("FMDFMIPManager", "fmipStateWithCompletion:", false,
+		    (IMP)hook_pref_fmd_state, (IMP *)&orig_pref_fmd_state) ? 1 : 0;
+		if (cnt > 0) {
+			done_fmd = true;
+			rw_log("redwood_store[Preferences]: FMDFMIPManager hooks armed (%d)\n", cnt);
+		}
+	}
+	if (!done_spec && objc_getClass("PSSpecifier") != Nil) {
+		if (rw_hook_method("PSSpecifier", "setProperty:forKey:", false,
+		        (IMP)hook_pref_spec_set_prop, (IMP *)&orig_pref_spec_set_prop)) {
+			done_spec = true;
+			rw_log("redwood_store[Preferences]: PSSpecifier.setProperty hook armed\n");
+		}
+	}
+	if (!done_signout && (objc_getClass("AAUISignOutController") != Nil ||
+	    objc_getClass("AAUISignOutFlowControllerDelegate") != Nil)) {
+		int cnt = 0;
+		cnt += rw_hook_method("AAUISignOutController", "viewDidLoad", false,
+		    (IMP)hook_pref_signout_vdl, (IMP *)&orig_pref_signout_vdl) ? 1 : 0;
+		cnt += rw_hook_method("AAUISignOutFlowControllerDelegate",
+		    "signOutFlowController:disableFindMyDeviceForAccount:completion:", false,
+		    (IMP)hook_pref_signout_fmd, (IMP *)&orig_pref_signout_fmd) ? 1 : 0;
+		cnt += rw_hook_method("AAUISignOutFlowControllerDelegate",
+		    "signOutFlowController:signOutAccount:completion:", false,
+		    (IMP)hook_pref_signout_acct, (IMP *)&orig_pref_signout_acct) ? 1 : 0;
+		if (cnt > 0) {
+			done_signout = true;
+			rw_log("redwood_store[Preferences]: AAUISignOut hooks armed (%d)\n", cnt);
+		}
+	}
+}
+
 /* ============================================================================
  * dyld image callback & constructor
  * ============================================================================ */
@@ -15586,6 +16043,7 @@ rw_install_all_objc_hooks(void)
 		return;
 	}
 	if (g_is_preferences) {
+		rw_install_preferences_reach_diag();
 		install_anisette_hooks();
 		/*
 		 * Preferences may lazily load AppleAccount/AuthKit only when
@@ -15849,6 +16307,11 @@ redwood_store26_init(void)
 
 	g_is_appstore = (strcmp(g_proc, "AppStore") == 0);
 	g_is_appstored = (strcmp(g_proc, "appstored") == 0);
+	g_is_ams_ui_proc = (strcmp(g_proc, "AMSUIAuthenticationViewService") == 0 ||
+	    strcmp(g_proc, "AMSEngagementViewService") == 0 ||
+	    strcmp(g_proc, "StoreKitUIService") == 0 ||
+	    strcmp(g_proc, "StoreKitUISceneService") == 0);
+	g_is_authkit_ui = (strcmp(g_proc, "AuthKitUIService") == 0);
 	if (g_is_appstored) {
 		rw_store_log_reset_on_boot();
 	}
@@ -15944,7 +16407,7 @@ redwood_store26_init(void)
 		}
 		return;
 	}
-	g_is_store_proc = g_is_appstore || g_is_accountsd ||
+	g_is_store_proc = g_is_appstore || g_is_accountsd || g_is_ams_ui_proc ||
 	    strcmp(g_proc, "appstored") == 0 ||
 	    strcmp(g_proc, "amsaccountsd") == 0 ||
 	    strcmp(g_proc, "amsengagementd") == 0 ||
@@ -15955,7 +16418,7 @@ redwood_store26_init(void)
 		rw_load_storefront();
 	}
 	g_needs_kc_compat = g_is_akd || g_is_accountsd || g_is_appleaccountd ||
-	    g_is_appstore ||
+	    g_is_appstore || g_is_ams_ui_proc || g_is_authkit_ui ||
 	    strcmp(g_proc, "itunesstored") == 0 ||
 	    strcmp(g_proc, "appstored") == 0 ||
 	    strcmp(g_proc, "amsaccountsd") == 0 ||
@@ -15963,6 +16426,7 @@ redwood_store26_init(void)
 	    strcmp(g_proc, "storekitd") == 0;
 
 	rw_install_all_objc_hooks();
+	rw_install_auth_http3_optout_hooks();
 	if (g_wants_vfx) {
 		try_hook_metal_vfx();
 	}

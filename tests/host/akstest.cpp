@@ -1080,6 +1080,35 @@ int main() {
               read_exact_tlv(kid_der, kTagOctet, kid_bytes) && kid_bytes.len == 16,
           "capture: blob carries the 16-byte kid field AppleKeyStore.framework reads");
     std::vector<uint8_t> digest32(32, 0x5a);
+    static const uint8_t captured_oc_no_acl_63[] = {
+        0x31, 0x3d,
+        0x30, 0x18, 0x0c, 0x04, 'a', 'c', 'm', 'h', 0x04, 0x10,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+        0x30, 0x06, 0x0c, 0x02, 'a', 'g', 0x30, 0x00,
+        0x30, 0x07, 0x0c, 0x02, 'b', 'c', 0x02, 0x01, 0x0b,
+        0x30, 0x07, 0x0c, 0x02, 'k', 't', 0x02, 0x01, 0x04,
+        0x30, 0x07, 0x0c, 0x01, 'o', 0x0c, 0x02, 'o', 'c',
+    };
+    std::vector<uint8_t> ec_no_acl_blob;
+    check(ref_key_method(test_root(), 0, captured_oc_no_acl_63,
+                         sizeof captured_oc_no_acl_63, ec_no_acl_blob, fixed_rng) ==
+              kReturnSuccess,
+          "capture: 63-byte oc kt=4 class 11 with acmh/ag and no ed succeeds");
+    ParsedRefKey no_acl_rk;
+    check(parse_ref_key_blob({ec_no_acl_blob.data(), ec_no_acl_blob.size()}, no_acl_rk) ==
+              kReturnSuccess &&
+              no_acl_rk.key_type == kKeyTypeEcP256 && no_acl_rk.key_class == 11 &&
+              no_acl_rk.pub.len == 32 && no_acl_rk.ed.len == 0,
+          "capture: no-ACL kt=4 blob keeps class 11, compact pub and empty ed");
+    std::vector<uint8_t> no_acl_sig;
+    const auto no_acl_sign = make_dict({{"o", der_str("osgn")},
+                                        {"rk", ec_no_acl_blob},
+                                        {"d", der_data(digest32)}});
+    check(ref_key_method(test_root(), 0, no_acl_sign.data(), no_acl_sign.size(), no_acl_sig,
+                         fixed_rng) == kReturnSuccess,
+          "capture: osgn on no-ACL kt=4 class 11 key succeeds");
+
     const auto sign_req = make_dict({{"o", der_str("osgn")},
                                      {"rk", ec_blob},
                                      {"d", der_data(digest32)}});
