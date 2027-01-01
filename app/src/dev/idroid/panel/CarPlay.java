@@ -116,14 +116,14 @@ final class CarPlay {
 
     static synchronized void configure(Context c, boolean enable) {
         stop();
-        if (enable && Build.VERSION.SDK_INT >= 36 && BluetoothLink.supported(c)) {
+        if (enable && !Device.olderIOS(c) && Build.VERSION.SDK_INT >= 36 && BluetoothLink.supported(c)) {
             CarPlay next = new CarPlay(c);
             if (next.cm != null) current = next;
         }
     }
 
     static boolean enabled(Context context) {
-        return current != null && Device.current(context) == Device.PHONE;
+        return current != null && Device.current(context) == Device.PHONE && !Device.olderIOS(context);
     }
 
     static synchronized void stop() {

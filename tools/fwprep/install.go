@@ -253,6 +253,12 @@ func install(args []string) error {
 	version := fl.String("version", "", "an older system of the device's (iPhone14,7: 18.6.2, the same as -build 22G100)")
 	host := optionFlags(fl)
 	fl.Parse(args)
+	if *version != "" {
+		if *version != phone18Version || (*build != "" && *build != phone18Build) {
+			return fmt.Errorf("no firmware known for %s@%s (build %q)", *device, *version, *build)
+		}
+		*build = phone18Build
+	}
 	releases, phone := phoneProfiles[*device]
 	if *version != "" {
 		if *version != phone18Version || (*build != "" && *build != phone18Build) {

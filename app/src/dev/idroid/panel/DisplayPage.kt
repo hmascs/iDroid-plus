@@ -143,7 +143,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         fun points(n: Int) = text(R.string.phone_points_short, n)
         add(Section(
             header = text(R.string.phone_display),
-            items = listOf(
+            items = listOfNotNull(
                 ChoiceItem(
                     text(R.string.phone_zoom),
                     when (now.requestedWidth) {
@@ -155,7 +155,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                     widths.indexOf(now.requestedWidth),
                     note = text(R.string.phone_zoom_detail),
                     keywords = "zoom points display size resolution 缩放 显示大小 分辨率",
-                ) { prefs.edit().putInt(PhoneDisplay.WIDTH, widths[it]).apply(); a.changed() },
+                ) { prefs.edit().putInt(PhoneDisplay.WIDTH, widths[it]).apply(); a.changed() }.takeIf { !Device.olderIOS(a) },
                 ChoiceItem(
                     text(R.string.phone_quality),
                     if (now.quality == PhoneDisplay.AUTO) "$auto · ${now.scale}×" else "${now.scale}×",
@@ -177,7 +177,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                         text(R.string.settings_dynamic_island), names[at], { names.map { Option(it) } }, at,
                         keywords = "dynamic island notch cutout live activity 灵动岛 刘海 遮挡 实时活动",
                     ) { panel.edit().putString(Kernel.DYNAMIC_ISLAND, islands[it]).apply(); a.changed() }
-                },
+                }.takeIf { !Device.olderIOS(a) },
             ),
         ))
         fun switch(title: Int, footer: Int, store: SharedPreferences, key: String, keywords: String) = add(Section(
@@ -189,7 +189,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         ))
         offersImmersive = offersImmersive || Device.offersImmersive(a)
         // The iPhone 14's own size stays as it is.
-        if (offersImmersive && now.requestedWidth != PhoneDisplay.IPHONE_14) switch(
+        if (offersImmersive && now.requestedWidth != PhoneDisplay.IPHONE_14 && !Device.olderIOS(a)) switch(
             R.string.phone_immersive, R.string.phone_immersive_detail, prefs, PhoneDisplay.IMMERSIVE,
             "tall screen immersive aspect black bars 全屏 黑边",
         )

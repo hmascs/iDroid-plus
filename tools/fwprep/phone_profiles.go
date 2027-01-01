@@ -28,6 +28,11 @@ const (
 	phone14Pro273CacheUUID    = "9a6c5fc6a1163dceb82ed8e3f62471ac"
 	phone14ProMax272CacheUUID = "c1e57989673e3dd387464e4af5aa8f06"
 	phone14ProMax273CacheUUID = "d9255924305f35ddb9c519dc5605e825"
+
+	phone13ProMax18CacheUUID = "e62e079c8c2535b096f805ddbfee7e0e"
+	phoneSE318CacheUUID      = "938f9be94b9c3e9888f4e852c788361c"
+	phone14Pro18CacheUUID    = "f4396c5037793662affa0d6fa3e22fd5"
+	phone14ProMax18CacheUUID = "f4396c5037793662affa0d6fa3e22fd5"
 )
 
 // Allow only the inspected customer restore combinations. The tree and the
@@ -36,6 +41,12 @@ const (
 var phoneProfiles = map[string]map[string]phoneRelease{
 	phoneDevice: phoneReleases,
 	phonePlusDevice: {
+		phone18Build: {phone18Version, phone18CacheUUID, firmwareSet{
+			ipswSize: 9177265316, systemImage: "043-19423-102.dmg.aea", systemSize: 6979321856,
+			cryptexImage: "043-19182-102.dmg.aea", cryptexSize: 1677721600,
+			appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d28ap.im4p", deviceTreeSize: 48757,
+		}},
 		phone272Build: {phone272Version, phonePlus272CacheUUID, firmwareSet{
 			ipswSize: 11434857900, systemImage: "141-10147-223.dmg.aea", systemSize: 8388608000,
 			cryptexImage: "141-10943-234.dmg.aea", cryptexSize: 2415919104,
@@ -50,6 +61,12 @@ var phoneProfiles = map[string]map[string]phoneRelease{
 		}},
 	},
 	phone13ProMaxDevice: {
+		phone18Build: {phone18Version, phone13ProMax18CacheUUID, firmwareSet{
+			ipswSize: 9224154822, systemImage: "043-19235-102.dmg.aea", systemSize: 7046430720,
+			cryptexImage: "043-19315-102.dmg.aea", cryptexSize: 1677721600,
+			appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d64ap.im4p", deviceTreeSize: 48301,
+		}},
 		phone272Build: {phone272Version, phone13ProMax272CacheUUID, firmwareSet{
 			ipswSize: 11548936426, systemImage: "141-09734-223.dmg.aea", systemSize: 8522825728,
 			cryptexImage: "141-10360-236.dmg.aea", cryptexSize: 2415919104,
@@ -64,6 +81,12 @@ var phoneProfiles = map[string]map[string]phoneRelease{
 		}},
 	},
 	phoneSE3Device: {
+		phone18Build: {phone18Version, phoneSE318CacheUUID, firmwareSet{
+			ipswSize: 8847873997, systemImage: "043-19022-102.dmg.aea", systemSize: 6710886400,
+			cryptexImage: "043-19575-102.dmg.aea", cryptexSize: 1677721600,
+			appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d49ap.im4p", deviceTreeSize: 47684,
+		}},
 		phone272Build: {phone272Version, phoneSE3272CacheUUID, firmwareSet{
 			ipswSize: 11104859103, systemImage: "141-08816-224.dmg.aea", systemSize: 8120172544,
 			cryptexImage: "141-09479-234.dmg.aea", cryptexSize: 2415919104,
@@ -78,6 +101,12 @@ var phoneProfiles = map[string]map[string]phoneRelease{
 		}},
 	},
 	phone14ProDevice: {
+		phone18Build: {phone18Version, phone14Pro18CacheUUID, firmwareSet{
+			ipswSize: 9335078348, systemImage: "043-18532-102.dmg.aea", systemSize: 7113539584,
+			cryptexImage: "043-18771-102.dmg.aea", cryptexSize: 1677721600,
+			appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d73ap.im4p", deviceTreeSize: 50046,
+		}},
 		phone272Build: {phone272Version, phone14Pro272CacheUUID, firmwareSet{
 			ipswSize: 11595753374, systemImage: "141-10354-223.dmg.aea", systemSize: 8522825728,
 			cryptexImage: "141-09733-235.dmg.aea", cryptexSize: 2415919104,
@@ -92,6 +121,12 @@ var phoneProfiles = map[string]map[string]phoneRelease{
 		}},
 	},
 	phone14ProMaxDevice: {
+		phone18Build: {phone18Version, phone14ProMax18CacheUUID, firmwareSet{
+			ipswSize: 9312270690, systemImage: "043-19426-102.dmg.aea", systemSize: 7113539584,
+			cryptexImage: "043-19185-102.dmg.aea", cryptexSize: 1677721600,
+			appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d74ap.im4p", deviceTreeSize: 51570,
+		}},
 		phone272Build: {phone272Version, phone14ProMax272CacheUUID, firmwareSet{
 			ipswSize: 11569906998, systemImage: "141-09780-223.dmg.aea", systemSize: 8522825728,
 			cryptexImage: "141-10350-235.dmg.aea", cryptexSize: 2415919104,
@@ -111,6 +146,10 @@ var phoneProfiles = map[string]map[string]phoneRelease{
 // 14 layout, with the few data references and relocated sites recorded below.
 func cacheLayout(id string) string {
 	switch id {
+	case phone13ProMax18CacheUUID, phoneSE318CacheUUID, phone18CacheUUID:
+		return phone18CacheUUID
+	case phone14Pro18CacheUUID:
+		return phone14Pro18CacheUUID
 	case phoneCacheUUID, "9216d71d64583b30b77bb73678dda7e3", "d0201b0c89bd3868b80b8c628d0e9554",
 		"151c628e9a733f69bd303fa1faf475d8", "c1e57989673e3dd387464e4af5aa8f06",
 		phonePlus272CacheUUID:

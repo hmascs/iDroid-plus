@@ -161,7 +161,7 @@ final class Kernel {
                         "firmware cleanup").start();
             }
         }
-        if (Device.current(c) == Device.PHONE) GuestAirDrop.start(c);
+        if (Device.current(c) == Device.PHONE && !Device.olderIOS(c)) GuestAirDrop.start(c);
         if (process != null && process.isAlive()) {
             if (Device.current(c).wifiBridge()) WifiLink.start(c);
             return State.RUNNING;
@@ -232,7 +232,7 @@ final class Kernel {
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
         // Let iOS own its Bluetooth switch even before Android grants radio access.
-        boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
+        boolean bluetooth = BluetoothLink.guest(c) && !safe && BluetoothLink.supported(c);
         boolean regularPhone = bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
         CarPlay.configure(c, regularPhone && carPlay == BootStats.CarPlayMode.DISPLAY);
         if (bluetooth) {
@@ -259,7 +259,7 @@ final class Kernel {
         // installation (postinst /bin/sh scripts and in-session terminal spawns) works without
         // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
         // stays gated separately below on an installed bootstrap + explicit opt-in.
-        boolean packages = !safe && (device.ios() || device == Device.TV);
+        boolean packages = !safe && (device.ios() || device == Device.TV) && !Device.olderIOS(c);
         PhoneDisplay display = null, lighter = null;
         boolean autoQuality = false;
         String macPanelSpec = null;
@@ -285,8 +285,9 @@ final class Kernel {
             macPanelSpec = effectiveMacPanelSpec(c, extra);
             saveMacPanelSpec(c, macPanelSpec);
         }
-        String islandOverride = device == Device.PHONE ? BootStats.dynamicIslandOverride(extra) : null;
-        String islandMode = device == Device.PHONE
+        boolean olderPhone = device == Device.PHONE && Device.olderIOS(c);
+        String islandOverride = device == Device.PHONE && !olderPhone ? BootStats.dynamicIslandOverride(extra) : null;
+        String islandMode = device == Device.PHONE && !olderPhone
                 ? BootStats.resolveDynamicIslandMode(panelPrefs.getString(DYNAMIC_ISLAND, "off"), extra)
                 : "off";
         boolean islandFill = "always".equals(islandMode);
@@ -299,7 +300,7 @@ final class Kernel {
                     && panelPrefs.getBoolean(LockScreen.LOCK_PREF, false);
             if (device != Device.VISION)
                 GuestFiles.install(c, root, camera, packages, islandFill, lockScreen,
-                        device == Device.PHONE && !"off".equals(islandMode));
+                        device == Device.PHONE && !olderPhone && !"off".equals(islandMode));
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
             boot.guestFilesReady(android.os.SystemClock.elapsedRealtime());
@@ -490,7 +491,7 @@ final class Kernel {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
-            if (device == Device.PHONE && !safe && program.isEmpty() && !customArgs
+            if (device == Device.PHONE && !olderPhone && !safe && program.isEmpty() && !customArgs
                     && panelPrefs.getBoolean(WatchActivity.AUTO_FLOAT, false) && Device.WATCH.installed(c))
                 floatWatchBoot = thisBoot;
             if (enableIap) carPlayBluetoothBoot = thisBoot;
@@ -752,7 +753,7 @@ final class Kernel {
             }
             if (d == Device.current(c)) {
                 switchLocked(c, d);
-            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
+            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE && !Device.olderIOS(c)) {
                 WatchActivity.retire(c);
                 killAll(false, true);
             }
@@ -873,7 +874,7 @@ final class Kernel {
             if (d == Device.current(c)) {
                 WifiLink.stop();
                 switchLocked(c, d);
-            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
+            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE && !Device.olderIOS(c)) {
                 WatchActivity.retire(c);
                 killAll(false, true);
             }
@@ -1475,10 +1476,11 @@ final class Kernel {
             if (stamp.exists() && !stamp.delete()) Log.w(TAG, "cannot clear " + stamp);
         }
         android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        boolean olderPhone = expected == Device.PHONE && Device.olderIOS(c);
         boolean camera = expected != Device.PHONE || prefs.getBoolean(CameraLink.ENABLED, true);
-        boolean packages = expected.ios() || expected == Device.TV;
+        boolean packages = (expected.ios() || expected == Device.TV) && !Device.olderIOS(c);
         boolean lockScreen = expected == Device.PHONE && prefs.getBoolean(LockScreen.LOCK_PREF, false);
-        String islandMode = expected == Device.PHONE ? BootStats.resolveDynamicIslandMode(
+        String islandMode = expected == Device.PHONE && !olderPhone ? BootStats.resolveDynamicIslandMode(
                 prefs.getString(DYNAMIC_ISLAND, "off"),
                 lines(new File(expected.home(c), "ikernel.args"))) : "off";
         boolean islandFill = "always".equals(islandMode);
@@ -1486,7 +1488,7 @@ final class Kernel {
             if (!GuestFiles.prepareVision(c, root)) throw new IOException("Cannot prepare visionOS");
         } else {
             GuestFiles.install(c, root, camera, packages, islandFill, lockScreen,
-                    expected == Device.PHONE && !"off".equals(islandMode));
+                    expected == Device.PHONE && !olderPhone && !"off".equals(islandMode));
         }
         if (expected.ios()) Locales.apply(c, root);
     }
@@ -1728,7 +1730,7 @@ final class Kernel {
     }
 
     static boolean companionRunning(Context c) {
-        return Device.current(c) == Device.PHONE && Device.WATCH.installed(c)
+        return Device.current(c) == Device.PHONE && !Device.olderIOS(c) && Device.WATCH.installed(c)
                 && panelAnswers(new File(Device.WATCH.home(c), "panel.sock"));
     }
 

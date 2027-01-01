@@ -351,8 +351,18 @@ enum Device {
         }
     }
 
+    /** Whether the active iPhone system is one of the older iOS 18 firmware releases. */
+    static boolean olderIOS(Context c) {
+        if (current(c) != PHONE) return false;
+        String version = PHONE.installedVersion(c);
+        return version != null && version.startsWith("18.");
+    }
+
     /** Resolve the same physical panel for the settings preview and both guest renderers. */
     static PhoneDisplay phoneDisplay(Context c, int points, int quality) {
+        // iOS 18's UIKit marks a size no iPhone has, and its apps do not fill one: fwprep's
+        // patches for them are of iOS 27.
+        if (olderIOS(c)) points = PhoneDisplay.IPHONE_14;
         android.hardware.display.DisplayManager dm = c.getSystemService(android.hardware.display.DisplayManager.class);
         android.view.Display d = dm.getDisplay(android.view.Display.DEFAULT_DISPLAY);
         android.view.Display.Mode mode = d == null ? null : d.getMode();

@@ -427,11 +427,14 @@ class SetupActivity : ScreenActivity() {
     }
 
     private fun phoneReleases(s: Seen) = Section(
-        items = listOf(FirmwareRelease.IOS_272.build, FirmwareRelease.IOS_273.build)
+        items = listOf(FirmwareRelease.IOS_18.build, FirmwareRelease.IOS_272.build, FirmwareRelease.IOS_273.build)
             .mapNotNull { s.profile.release(it) }.map { release ->
+            val experimental = release.build == FirmwareRelease.IOS_18.build
             RowItem(
-                "iOS ${release.version}",
-                "${release.build} · ${Setup.bytes(release.downloadTotal())}",
+                if (experimental) getString(R.string.welcome_phone_firmware_ios18, release.version)
+                else "iOS ${release.version}",
+                "${release.build} · ${Setup.bytes(release.downloadTotal())}" +
+                    if (experimental) " · " + getString(R.string.welcome_phone_firmware_experimental) else "",
                 selected = release == s.firmware,
                 enabled = !s.running && !s.cleaning,
             ) {

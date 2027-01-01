@@ -32,6 +32,7 @@ final class PhoneSystems {
     /** The system the picker is choosing a local IPSW for, until its result arrives. */
     private static volatile String pickingBuild;
     private static volatile String pickingName;
+    private static volatile boolean discardingSlot;
 
     private PhoneSystems() { }
 
@@ -113,7 +114,15 @@ final class PhoneSystems {
     /** The target of an install under way into a new slot, or null. */
     static String pendingInstall(Context c) {
         String build = prefs(c).getString(key(c, INSTALL), null);
-        return validKey(build) && !build.isEmpty() ? build : null;
+        if (!validKey(build) || build.isEmpty()) return null;
+        // The app may end after the root is in place but before finishedInstall: the slot is
+        // installed then, so the request has served and must not hold the main page or a
+        // later download in the pending state.
+        if (installedAt(slotHome(c, build))) {
+            prefs(c).edit().remove(key(c, INSTALL)).apply();
+            return null;
+        }
+        return build;
     }
 
     /** Where a download or install writes: the pending new slot, or the active system. */
@@ -154,10 +163,60 @@ final class PhoneSystems {
         if (build != null && build.equals(pendingInstall(c))) prefs(c).edit().remove(key(c, INSTALL)).apply();
     }
 
+    /** Whether a cancelled slot's partial download is being removed (call off the UI thread). */
+    static boolean discarding() { return discardingSlot; }
+
+    /** Cancels a pending install and, in the background, removes its unfinished slot and downloads. */
+    static void cancelAndDiscard(Context c, String build) {
+        if (!validKey(build) || build.isEmpty()) return;
+        cancelInstall(c, build);
+        PhoneProfile profile = PhoneProfiles.current(c);
+        if (profile.release(build) == null) return;
+        File slot = slotHome(c, build);
+        if (installedAt(slot) || slot.equals(activeHome(c))) return;
+        // Set before returning so the main page cannot start another install during cleanup.
+        discardingSlot = true;
+        final Context app = c.getApplicationContext();
+        new Thread(() -> {
+            try {
+                FirmwareInstall.deleteTree(slot);
+                prune(app);
+            } finally {
+                discardingSlot = false;
+            }
+        }, "discard install slot").start();
+    }
+
     /** The root of {@code build} is in place: the pending request is done, the user picks it on the main page. */
     static void finishedInstall(Context c, String build) {
         if (build == null) return;
         if (build.equals(pendingInstall(c))) prefs(c).edit().remove(key(c, INSTALL)).commit();
+    }
+
+    /**
+     * After an in-place upgrade of an extra slot, rename its directory to the new build so
+     * the old build key no longer hides a reinstall of that system. The original root keeps
+     * the empty key. Runs after the upgraded root is published and cleaned up.
+     */
+    static void afterUpgrade(Context c, File oldHome, String newBuild) {
+        if (!validKey(newBuild) || newBuild.isEmpty()) return;
+        String active = activeKey(c);
+        if (active.isEmpty()) return;
+        File base = base(c);
+        File current = slotIn(base, active);
+        if (!current.equals(oldHome) || !installedAt(current)) return;
+        String target = newBuild;
+        File dest = slotIn(base, target);
+        for (int n = 2; dest.exists(); n++) {
+            target = newBuild + "-" + n;
+            dest = slotIn(base, target);
+        }
+        if (!current.renameTo(dest)) return;
+        if (!prefs(c).edit().putString(key(c, ACTIVE), target).commit()) {
+            // Keep the files reachable even if the preference could not be written.
+            if (dest.renameTo(current)) return;
+            prefs(c).edit().putString(key(c, ACTIVE), target).apply();
+        }
     }
 
     /** Makes another installed system the one that boots next. Caller stops the guest first. */
@@ -281,6 +340,12 @@ final class PhoneSystems {
         }
         if (!beginInstall(a, build)) {
             Notices.show(a, R.string.settings_system_install_unavailable);
+            return;
+        }
+        if (!Setup.slotStorageOk(a, true)) {
+            cancelInstall(a, build);
+            Notices.show(a, a.getString(R.string.settings_system_install_no_space,
+                    Setup.bytes(Setup.slotStorageNeeded(a, true))));
             return;
         }
         if (!DownloadService.startLocal(a, uri)) {

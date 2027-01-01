@@ -77,3 +77,4 @@ Order-reads-of-private-IOSurface-copies-after-write-.patch
 Keep-bounded-draws-when-no-draw-uses-a-scissor-array.patch
 Android-report-device-loss-on-the-next-surface-prese.patch
 graphics-probe-hardware-sRGB-views-before-taking-dis.patch
+bundle-name-the-tensors-error-domain-by-its-string.patch

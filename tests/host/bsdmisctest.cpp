@@ -59,6 +59,7 @@ bool mac() { return false; }
 bool ios() { return g_ios; }
 bool tv() { return false; }
 bool watch() { return false; }
+bool older() { return true; }
 }  // namespace identity
 }  // namespace idroid
 

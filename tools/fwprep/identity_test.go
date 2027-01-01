@@ -229,3 +229,43 @@ func TestWriteIdentityPropertyStrings(t *testing.T) {
 		t.Errorf("identity %q, want %q", lines, want)
 	}
 }
+
+func TestWriteIdentityIOS18KernelVersion(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "System/Library/Caches/idroid")
+	coreServices := filepath.Join(root, "System/Library/CoreServices")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(coreServices, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict><key>ProductVersion</key><string>18.6.2</string>
+<key>ProductBuildVersion</key><string>22G100</string></dict>
+</plist>
+`
+	if err := os.WriteFile(filepath.Join(coreServices, "SystemVersion.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dt := identityTree(map[string]string{
+		"model": "iPhone15,3", "compatible": "D74AP", "target-type": "D74",
+	})
+	if err := writeIdentity(dir, dt); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, identityFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"os_version=18.6.2", "os_build=22G100",
+		"kern_version=Darwin Kernel Version 24.6.0: Tue Jul 15 21:54:59 PDT 2025; root:xnu-11417.140.69~16/RELEASE_ARM64_T8110",
+		"panel_width=1290", "panel_height=2796", "panel_ppi=460",
+	} {
+		if !strings.Contains(string(b), line+"\n") {
+			t.Errorf("identity %q lacks %q", b, line)
+		}
+	}
+}

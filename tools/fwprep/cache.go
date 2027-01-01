@@ -1619,13 +1619,20 @@ var watchCodePatches = []codePatch{
 	{addr: 0x1C3C03CFC, expect: []uint32{0xD503237F}, words: []uint32{0xD65F03C0}},
 }
 
-// iOS 18.6.2 (22G100, iPhone14,7): the window server's two, for a boot without a GPU, as the
-// watch's above. None of codePatches' others has been looked for in this cache.
+// iOS 18.6.2 (22G100): the window server's two, for a boot without a GPU, as the
+// watch's above. Every iPhone cache of this build has the same QuartzCore layout;
+// none of codePatches' others has been looked for in these caches.
 const phone18CacheUUID = "e8c275c2b8ac307592b611fa15d0b5c3"
 
 var phone18CodePatches = []codePatch{
 	{addr: 0x18476B7C4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18476B7C4, 0x1849CF1A0)}},
 	{addr: 0x18488CFE4, words: []uint32{0xD2800000, 0xD65F03C0}},
+}
+
+// iPhone 15,2 and 15,3 (A16) put the same two functions 0x4000 further on.
+var phone18ProCodePatches = []codePatch{
+	{addr: 0x18476F7C4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18476F7C4, 0x1849D31A0)}},
+	{addr: 0x184890FE4, words: []uint32{0xD2800000, 0xD65F03C0}},
 }
 
 // macOS 27.2.1 (26B131, MacBookAir10,1).
@@ -1729,6 +1736,9 @@ var patchesByCache = map[string][]codePatch{
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	macCacheUUID:                       macCodePatches,
 	phone18CacheUUID:                   phone18CodePatches,
+	phone13ProMax18CacheUUID:           phone18CodePatches,
+	phoneSE318CacheUUID:                phone18CodePatches,
+	phone14Pro18CacheUUID:              phone18ProCodePatches,
 }
 
 // Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
@@ -1736,6 +1746,9 @@ var patchesByCache = map[string][]codePatch{
 var restoreForGPUByCache = map[string]bool{
 	"5d2c3c24243038ad87c8de1e45cab89c": true,
 	phone18CacheUUID:                   true,
+	phone13ProMax18CacheUUID:           true,
+	phoneSE318CacheUUID:                true,
+	phone14Pro18CacheUUID:              true,
 }
 
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.

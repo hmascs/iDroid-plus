@@ -63,6 +63,7 @@ public final class DownloadService extends Service {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
     }
     private final Handler main = new Handler(Looper.getMainLooper());
+    private volatile boolean addingSystem;
     private PowerManager.WakeLock wake;
     private WifiManager.WifiLock wifi;
 
@@ -78,7 +79,8 @@ public final class DownloadService extends Service {
         Device device = Device.current(c);
         FirmwareRelease release = device.downloadFirmware(c);
         // An installed phone may still add another system (PhoneSystems.pendingInstall): its
-        // release is the pending build and its home the new slot. iOS 18 is picked locally.
+        // release is the pending build and its home the new slot. iOS 18 can download from
+        // Apple or install from a locally picked IPSW.
         boolean localPick = intent.getData() != null;
         if (!localPick && !release.downloadable()) return false;
         if (device.installed(c) && !(device.iphone() && PhoneSystems.pendingInstall(c) != null)) return false;
@@ -102,7 +104,8 @@ public final class DownloadService extends Service {
 
     static boolean running() {
         return running != null || SystemMaintenance.active != null
-                || android.os.SystemClock.uptimeMillis() < requestedUntil;
+                || android.os.SystemClock.uptimeMillis() < requestedUntil
+                || PhoneSystems.discarding();
     }
 
     static boolean installing() {
@@ -145,8 +148,10 @@ public final class DownloadService extends Service {
         if (START.equals(action)) {
             requestedUntil = 0;
             boolean adding = device.iphone() && PhoneSystems.pendingInstall(this) != null;
+            addingSystem = adding;
             if ((device.installed(this) && !adding) || !device.model(this).equals(intent.getStringExtra("model"))
                     || !release.build.equals(intent.getStringExtra("build"))) {
+                addingSystem = false;
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
@@ -204,6 +209,7 @@ public final class DownloadService extends Service {
                     if (job != null) SystemMaintenance.active = null;
                     installing = null;
                     localRun = false;
+                    addingSystem = false;
                     cleaning = false;
                     if (wake.isHeld()) wake.release();
                     if (wifi.isHeld()) wifi.release();
@@ -300,8 +306,13 @@ public final class DownloadService extends Service {
                 text += " · " + getString(R.string.firmware_speed, Setup.bytes((long) s.speed),
                         Setup.duration(this, (long) ((FirmwareDownload.total(this) - s.done) / s.speed)));
         }
-        PendingIntent open = PendingIntent.getActivity(this, job == null ? 0 : 2, new Intent(this, job == null ? SetupActivity.class : MaintenanceActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        // A download that adds a system beside an installed phone returns to Settings, where its
+        // progress and retry/cancel live; a first installation returns to the guide.
+        boolean adding = addingSystem && Device.current(this).installed(this);
+        Class<?> screen = job != null ? MaintenanceActivity.class
+                : adding ? SettingsActivity.class : SetupActivity.class;
+        PendingIntent open = PendingIntent.getActivity(this, job == null ? 0 : 2,
+                new Intent(this, screen).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE);
         PendingIntent pause = PendingIntent.getService(this, 1,
                 new Intent(this, DownloadService.class).setAction(PAUSE), PendingIntent.FLAG_IMMUTABLE);

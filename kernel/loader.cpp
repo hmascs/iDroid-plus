@@ -1346,7 +1346,7 @@ void map_shared_cache(const char* guest_dir) {
     // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
     if (identity::ios() && !identity::older()) restore_metal_compositor();
     else if (!identity::mac())
-      apply_cache_words(host, gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
+      apply_cache_words(host, gpu::kept_from("backboardd") && !identity::ios() ? "idroid-restore-apps" : "idroid-restore");
   }
   // Even GPU-backed extensions send their snapshots to the CPU window server.
   if (identity::ios() && (!gpu::present() || gpu::kept_from("backboardd"))) {

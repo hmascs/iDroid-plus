@@ -78,7 +78,7 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
             header = text(R.string.settings_advanced),
             footer = text(R.string.nav_home_cores_detail),
         ))
-        if (Device.WATCH.installed(a)) {
+        if (device == Device.PHONE && !Device.olderIOS(a) && Device.WATCH.installed(a)) {
             if (pip) add(alone(
                 switch(R.string.companion_auto_float, WatchActivity.AUTO_FLOAT), R.string.companion_auto_float_detail,
             ))

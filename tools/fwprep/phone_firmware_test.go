@@ -155,6 +155,87 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 	}
 }
 
+func TestPhone18InstallTargets(t *testing.T) {
+	for _, tc := range []struct {
+		device, tree, system, cryptex string
+		size                          int64
+		treeSize                      uint64
+		uuid                          string
+	}{
+		{phoneDevice, "DeviceTree.d27ap.im4p", "043-19442-102.dmg.aea", "043-19195-102.dmg.aea", 9178153651, 50862, phone18CacheUUID},
+		{phonePlusDevice, "DeviceTree.d28ap.im4p", "043-19423-102.dmg.aea", "043-19182-102.dmg.aea", 9177265316, 48757, phone18CacheUUID},
+		{phone13ProMaxDevice, "DeviceTree.d64ap.im4p", "043-19235-102.dmg.aea", "043-19315-102.dmg.aea", 9224154822, 48301, phone13ProMax18CacheUUID},
+		{phoneSE3Device, "DeviceTree.d49ap.im4p", "043-19022-102.dmg.aea", "043-19575-102.dmg.aea", 8847873997, 47684, phoneSE318CacheUUID},
+		{phone14ProDevice, "DeviceTree.d73ap.im4p", "043-18532-102.dmg.aea", "043-18771-102.dmg.aea", 9335078348, 50046, phone14Pro18CacheUUID},
+		{phone14ProMaxDevice, "DeviceTree.d74ap.im4p", "043-19426-102.dmg.aea", "043-19185-102.dmg.aea", 9312270690, 51570, phone14ProMax18CacheUUID},
+	} {
+		fw, err := installFirmware(tc.device, phone18Build, false)
+		if err != nil || fw.ipswSize != tc.size || fw.deviceTree != tc.tree || fw.deviceTreeSize != tc.treeSize ||
+			fw.systemImage != tc.system || fw.cryptexImage != tc.cryptex || fw.appCryptexImage != "043-18958-102.dmg" {
+			t.Fatalf("%s 22G100: firmware = %+v, err = %v", tc.device, fw, err)
+		}
+		if got := phoneProfiles[tc.device][phone18Build].uuid; got != tc.uuid {
+			t.Fatalf("%s 22G100 cache UUID = %s, want %s", tc.device, got, tc.uuid)
+		}
+		if _, err := installFirmware(tc.device, phone18Build, true); err == nil {
+			t.Fatalf("%s accepted an upgrade to 22G100", tc.device)
+		}
+	}
+	// iPhone 15,2 and 15,3 share the same 18.6.2 main cache; the other models do not.
+	if phone14Pro18CacheUUID != phone14ProMax18CacheUUID || phone13ProMax18CacheUUID == phoneSE318CacheUUID {
+		t.Fatal("unexpected iOS 18 cache UUID relationships")
+	}
+}
+
+func TestPhone18CacheSelection(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	for _, tc := range []struct {
+		device, uuid string
+		patches      []codePatch
+	}{
+		{phoneDevice, phone18CacheUUID, phone18CodePatches},
+		{phonePlusDevice, phone18CacheUUID, phone18CodePatches},
+		{phone13ProMaxDevice, phone13ProMax18CacheUUID, phone18CodePatches},
+		{phoneSE3Device, phoneSE318CacheUUID, phone18CodePatches},
+		{phone14ProDevice, phone14Pro18CacheUUID, phone18ProCodePatches},
+		{phone14ProMaxDevice, phone14ProMax18CacheUUID, phone18ProCodePatches},
+	} {
+		raw, err := hex.DecodeString(tc.uuid)
+		if err != nil || len(raw) != 16 {
+			t.Fatal("invalid iOS 18 cache UUID")
+		}
+		if err := os.WriteFile(main, append(make([]byte, 0x58), raw...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkPhoneCache(dir, tc.device, phone18Build); err != nil {
+			t.Fatalf("%s 18.6.2 cache rejected: %v", tc.device, err)
+		}
+		for _, other := range []string{phoneDevice, phonePlusDevice, phone13ProMaxDevice, phoneSE3Device,
+			phone14ProDevice, phone14ProMaxDevice} {
+			same := tc.uuid == phoneProfiles[other][phone18Build].uuid
+			if err := checkPhoneCache(dir, other, phone18Build); (err == nil) != same {
+				t.Fatalf("%s cache checked as %s: %v", tc.device, other, err)
+			}
+		}
+		if err := checkPhoneCache(dir, tc.device, phoneBuild); err == nil {
+			t.Fatalf("%s 18.6.2 cache accepted as 27.3.1", tc.device)
+		}
+		selectCodePatches(dir)
+		if len(activePatches) != len(tc.patches) {
+			t.Fatalf("%s: selected %d sites, want %d", tc.device, len(activePatches), len(tc.patches))
+		}
+		for i := range tc.patches {
+			if activePatches[i].addr != tc.patches[i].addr || !reflect.DeepEqual(activePatches[i].words, tc.patches[i].words) {
+				t.Fatalf("%s: patch %d = %+v, want %+v", tc.device, i, activePatches[i], tc.patches[i])
+			}
+		}
+		if !restoreForGPUByCache[tc.uuid] {
+			t.Fatalf("%s: iOS 18 cache lacks GPU restore", tc.device)
+		}
+	}
+}
+
 func TestPhonePlusInstallTargets(t *testing.T) {
 	for _, tc := range []struct {
 		build, system, cryptex, app string
