@@ -349,7 +349,7 @@ func install(args []string) error {
 		systemCache = iosCacheDir
 	}
 	if fw.ota != "" {
-		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptions(*root), progressBytes)
+		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptions(*root, *host), progressBytes)
 	} else {
 		err = extract(im, "", *root, installOptions(*root, true, systemCache, *host), progressBytes)
 	}
@@ -453,7 +453,7 @@ func install(args []string) error {
 	if err := patchCache(cacheDir); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
 	}
-	if HostOptions().NoLse {
+	if host.NoLse {
 		if err := rewriteLse(cacheDir); err != nil {
 			return fmt.Errorf("shared cache: %w", err)
 		}

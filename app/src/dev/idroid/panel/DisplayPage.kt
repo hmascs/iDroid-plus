@@ -238,14 +238,14 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
 
     private fun brightness(device: Device) = Section(
         header = text(R.string.panel_brightness),
-        footer = text(R.string.panel_guest_detail).takeIf { device == Device.PHONE },
+        footer = text(R.string.panel_guest_detail).takeIf { device.iphone() },
         items = buildList {
             add(SwitchItem(text(R.string.panel_brightness_follow), WindowBrightness.follows(a), "auto screen 自动亮度 屏幕") {
                 WindowBrightness.follow(a, it)
                 a.changed()
             })
             add(CustomItem(text(R.string.panel_brightness), "brightness screen 亮度 屏幕") { Brightness() })
-            if (device == Device.PHONE)
+            if (device.iphone())
                 add(switch(R.string.panel_guest, WindowBrightness.GUEST, keywords = "guest brightness dim 调光") {
                     MainActivity.refreshBrightnessFromPrefs()
                 })
@@ -317,7 +317,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         if (offersCpu) add(Section(
             // What it takes on an iPhone: 2x (Kernel.boot) and Reduce Transparency
             // (Locales.reduceTransparency); the quality above stays the GPU's.
-            footer = if (device == Device.PHONE) text(R.string.settings_cpu_rendering_lighter)
+            footer = if (device.iphone()) text(R.string.settings_cpu_rendering_lighter)
                 else words(R.string.settings_cpu_rendering_detail),
             items = listOf(
                 SwitchItem(text(R.string.settings_cpu_rendering), cpu, "cpu software gpu 软件 渲染 显卡") {

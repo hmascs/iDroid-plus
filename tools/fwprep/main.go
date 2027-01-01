@@ -124,7 +124,7 @@ func usage() {
        fwprep mac-apps HOME NAME.dmg
        fwprep mac-password -root DIR
        fwprep decrypt IMAGE.aea OUT
-       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR
+       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] [-nolse] DIR
        fwprep camera ROOT PROVIDER CAPABILITIES.json [-microphone]
        fwprep registry DEVICETREE OUT.bin
        fwprep registry -root DIR [DEVICETREE]

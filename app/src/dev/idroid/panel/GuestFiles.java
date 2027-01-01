@@ -89,11 +89,11 @@ final class GuestFiles {
             registry(c, root);
             return;
         }
-        if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
+        if (device.iphone()) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location", "idroid-cellular");
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             // SpringBoard keeps previously published status bar overrides over a restart;
             // idroid-daemon republishes fresh data when cellular is enabled, and clearing
             // here ensures turning cellular off removes stale overrides.

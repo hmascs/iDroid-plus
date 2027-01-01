@@ -100,6 +100,7 @@ PANEL_STUBS = {
         public static Device current(android.content.Context c) { return PHONE; }
         public boolean installed(android.content.Context c) { return false; }
         public boolean ios() { return true; }
+        public boolean iphone() { return this == PHONE; }
         public boolean tvos() { return false; }
         public String build = "24C101";
         public String installedBuild(android.content.Context c) { return build; }

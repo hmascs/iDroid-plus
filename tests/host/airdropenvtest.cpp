@@ -127,7 +127,6 @@ int main() {
   g_is_older = false;
 
   // Phone + other executables: not injected.
-  g_is_phone = true;
   const char* others[] = {
       "/System/Library/PrivateFrameworks/Sharing.framework/PlugIns/AirDrop.appex/AirDrop2",
       "/usr/bin/AirDrop",

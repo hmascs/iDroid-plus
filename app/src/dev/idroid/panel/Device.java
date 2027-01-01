@@ -12,15 +12,34 @@ import java.nio.file.Files;
 
 /**
  * Each device has its own firmware. tools/fwprep/install.go lists the downloadable ones.
- * The iPhone uses files/ itself. Apple Watch, iPad, Mac, Apple TV, HomeView and Vision Pro use
- * files/watch/, files/pad/, files/mac/, files/tv/, files/homeview/ and files/vision/. The welcome screen or
- * Settings selects one device at a time and records its model in files/device, absent for the
- * phone.
+ * The iPhone uses files/ itself. The iPhone with iOS 18, Apple Watch, iPad, Mac, Apple TV,
+ * HomeView and Vision Pro use files/phone18/, files/watch/, files/pad/, files/mac/, files/tv/,
+ * files/homeview/ and files/vision/. The welcome screen or Settings selects one device at a
+ * time and records its {@link #key} in files/device, absent for the phone.
  */
 enum Device {
     PHONE("iPhone14,7", "iPhone 14", "iPhone", "iOS", null, FirmwareRelease.IOS_273,
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L, 1170f / 2532f, 1170),
+    /**
+     * The same iPhone with iOS 18, beside {@link #PHONE} and its data. What iDroid does inside
+     * iOS 27's own programs (CarPlay, the watch's link, packages, other screen sizes) is not
+     * offered here: {@link #latest} tells the two apart, {@link #iphone} takes both.
+     */
+    PHONE_18("iPhone14,7", "iPhone 14", "iPhone", "iOS", "18.6.2", "22G100", "phone18",
+            "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/"
+                    + "iPhone14,7_18.6.2_22G100_Restore.ipsw",
+            9178153651L,
+            new String[] {
+                    "Firmware/all_flash/DeviceTree.d27ap.im4p",
+                    "043-18958-102.dmg",
+                    "043-19195-102.dmg.aea",
+                    "043-19442-102.dmg.aea"
+            },
+            // The App cryptex (043-18958-102.dmg) inflates to 16777216 bytes.
+            new long[] {50882L, 8216807L, 1677721600L, 6979321856L},
+            new long[] {11_800_000_000L, 4_350_000_000L, 10_000_000L, 10_000_000L, 300_000_000L},
+            39_000_000_000L, 1170f / 2532f, 1170),
     /** Vision Pro (N301AP). The single guest display is a 2x landscape viewport. */
     VISION("RealityDevice14,1", "Apple Vision Pro", "Apple Vision Pro", "visionOS", "27.2.1", "24N124", "vision",
             "https://updates.cdn-apple.com/2026FallFCS/6dde6100-c105-462d-81cc-99bdbd84de8b/"
@@ -233,17 +252,32 @@ enum Device {
         return iphone() ? PhoneProfiles.current(c).release(installedBuild(c)) : firmware;
     }
 
+    /** Stable name for files/device and kept settings; older versions wrote the model. */
+    String key() {
+        return this == PHONE_18 ? model + "@" + version : model;
+    }
+
     /**
      * Whether the device's system is iOS, a phone's or an iPad's: with SpringBoard, the apps
      * of the App Store's kind, and room for iDroid's own daemons, which are built for it.
      */
     boolean ios() {
-        return this == PHONE || this == PAD;
+        return iphone() || this == PAD;
     }
 
     /** Whether the device is an iPhone: the phone's own controls (quick actions, picture in picture). */
     boolean iphone() {
-        return this == PHONE;
+        return this == PHONE || this == PHONE_18;
+    }
+
+    /** Whether the system is of the release all of iDroid's features are made for. */
+    boolean latest() {
+        return this != PHONE_18;
+    }
+
+    /** What the device is called beside the others: two are the same iPhone. */
+    String title() {
+        return latest() ? name : name + " (" + system + " " + version + ")";
     }
 
     /** Whether the device runs tvOS, as an Apple TV and a HomeView do. */
@@ -290,7 +324,8 @@ enum Device {
 
     /**
      * The devices in the order the guide and Settings list them: the phone, then the others
-     * from the nearest to it to the furthest.
+     * from the nearest to it to the furthest. The older iOS comes after the devices the guide
+     * shows at first (SetupActivity.FIRST).
      */
     static Device[] listed() {
         return new Device[] {PHONE, PAD, MAC, WATCH, TV, HOMEVIEW, VISION};
@@ -571,7 +606,7 @@ enum Device {
      * and it instead (styles kept), and an OTA update where that is what its firmware is.
      */
     CharSequence words(CharSequence text) {
-        if (this == PHONE || text == null) return text;
+        if (iphone() || text == null) return text;
         android.text.SpannableStringBuilder b = new android.text.SpannableStringBuilder(text);
         String[][] swaps = {{PHONE.name, name}, {PHONE.kind, kind}, {PHONE.system, system}, {"IPSW", ota() ? "OTA" : "IPSW"}};
         for (String[] swap : swaps)
@@ -599,7 +634,7 @@ enum Device {
         Device d = PHONE;
         try {
             String name = new String(Files.readAllBytes(choice(c).toPath()), StandardCharsets.UTF_8).trim();
-            for (Device x : values()) if (x.model.equals(name)) d = x;
+            for (Device x : values()) if (x.key().equals(name)) d = x;
         } catch (IOException e) {
             // no choice made: the phone
         }
@@ -610,7 +645,7 @@ enum Device {
     static void select(Context c, Device d) {
         try {
             if (d == PHONE) Files.deleteIfExists(choice(c).toPath());
-            else Files.write(choice(c).toPath(), d.model.getBytes(StandardCharsets.UTF_8));
+            else Files.write(choice(c).toPath(), d.key().getBytes(StandardCharsets.UTF_8));
         } catch (IOException e) {
             android.util.Log.w("iDroid", "cannot keep the choice of device", e);
             return;

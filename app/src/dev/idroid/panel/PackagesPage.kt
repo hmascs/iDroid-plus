@@ -84,7 +84,7 @@ internal class PackagesPage(a: SettingsActivity) : SettingsPage(a) {
     }
 
     private fun completed(now: DaemonClient.BootstrapInfo): List<Section> {
-        val tweaks = DaemonClient.TWEAKS_ENABLED + device.model
+        val tweaks = DaemonClient.TWEAKS_ENABLED + device.key()
         val pending = BootstrapAccounts.pending(root) && !BootstrapAccounts.usesDefaultPassword(root)
         return listOf(
             Section(

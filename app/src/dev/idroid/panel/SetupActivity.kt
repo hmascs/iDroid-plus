@@ -391,7 +391,9 @@ class SetupActivity : ScreenActivity() {
             ) { if (d != chosen) choose(d) }
         }
         val more = RowItem(
-            getString(R.string.welcome_more), all.drop(shown.size).joinToString(" · ") { it.system },
+            getString(R.string.welcome_more), all.drop(shown.size).joinToString(" · ") {
+                if (it.latest()) it.system else "${it.system} ${it.version}"
+            },
             icon = Tile(Signs.More, Hue.Grey), mark = Mark.NEXT,
         ) { allSystems = true }
         val note = getString(R.string.welcome_note)
@@ -566,7 +568,7 @@ class SetupActivity : ScreenActivity() {
             ).takeIf { hardware },
             storage(true).takeIf { !unsupported },
         )
-        val noCamera = s.device == Device.PHONE && hardware && s.cpuAllowed && !asking &&
+        val noCamera = s.device.iphone() && hardware && s.cpuAllowed && !asking &&
             verdict?.cpuRendering() != false && verdict != Gpu.Probe.SERVICES
         val again = {
             if (verdict == Gpu.Probe.FAILED) gpu = null
@@ -672,7 +674,7 @@ class SetupActivity : ScreenActivity() {
         val total = Setup.totalMemory(this)
         val sold = DeviceTier.soldMemoryGb(total)
         val size = "$sold GB"
-        val phone = sold == 6 && seen.device == Device.PHONE
+        val phone = sold == 6 && seen.device.iphone()
         val supported = DeviceTier.memorySupported(total)
         return RowItem(
             getString(R.string.device_memory),

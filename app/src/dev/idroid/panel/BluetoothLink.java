@@ -44,7 +44,7 @@ final class BluetoothLink {
     private final BluetoothDiscovery offers = new BluetoothDiscovery();
 
     static File path(Context c) {
-        return new File(Device.PHONE.home(c), "discovery.sock");
+        return new File(Device.current(c).home(c), "discovery.sock");
     }
 
     static boolean supported(Context c) {

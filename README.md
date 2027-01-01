@@ -39,12 +39,27 @@ iDroid+ 在 Android 手机上以普通应用的方式原生运行未修改的 iO
 
 本轮已用测试数据验证迁移、损坏备份拒绝和回退。完整 27.3.1 固件的首次启动和真实用户数据升级仍需真机验证，请保留独立备份。
 
+
+| System | Device | Status | Download | Free storage |
+| --- | --- | --- | --- | --- |
+| **iOS 27.2.1** | iPhone 14 | Default, the most complete | 11 GB | 50 GB |
+| **iOS 18.6.2** | iPhone 14 / 14 Plus 等六款已适配机型 | Supported, without some features (below) | 9 GB | 39 GB |
+| **iPadOS 27.2.1** | iPad mini (6th generation) | Supported | 10.5 GB | 50 GB |
+| **macOS 27.2.1** | MacBook Air (M1) | Experimental | 14 GB | 65 GB |
+| **watchOS 27.2** | Apple Watch Series 9 | Experimental | 5 GB | 24 GB |
+| **tvOS 27.3** ([guide](docs/tvos.md)) | Apple TV 4K | Experimental | 5 GB | 26 GB |
+| **HomeView Software 27.3** ([guide](docs/homeview.md)) | Apple HomeView | Experimental | 7.4 GB | 29 GB |
+| **visionOS 27.2.1** ([guide](docs/visionos.md)) | Apple Vision Pro | Experimental, single display | 12.3 GB | 45 GB |
+
 ## 系统维护与版本
 
 - “设置 → 设备”提供“重新解析系统”和“重启系统”，手机、iPad、Watch 与 Mac 四种系统均可使用。重新解析会保留应用和数据，重新生成启动项、缓存补丁与 IOKit 注册表，以便旧固件根应用最新补丁。
 - iPhone 的灵动岛由客系统原生渲染：启动前 `fwprep island` 会设置 MobileGestalt 的灵动岛能力位与 iPhone 14 Pro 布局值，点击展开、实时活动、计时器、音乐与充电等由 iOS 自己处理；Android 面板不再额外叠加深色胶囊或刘海遮挡。首次安装、修改显示设置或序列号会清空 MobileGestalt 缓存，若第一次启动未立即出现，再重启一次系统即可。
 - 相机镜头可在硬件设置中选择。同一逻辑相机连续变焦会复用预览会话。需要重新打开物理摄像头时，切换延迟仍取决于 Android 相机驱动。Siri 语音唤醒依赖 iOS 原生语音资源及 Android 麦克风授权，请在 iOS 中完成语音设置。
 - 合入 [Eason206 的 Mali-G610 适配](https://github.com/Eason206/idroid-gpu-fix-for-Mali-G610) 中适用的相机、语音与图形改动，保留上游新版相机视频和变焦功能。
+
+iOS 18.6.2 是安装在首套系统旁的第二套 iPhone 系统；蓝牙、CarPlay、Apple Watch 联动、AirDrop 到 Quick Share、插件包与越狱调整、灵动岛以及 iPhone 14 以外的屏幕尺寸等功能面向 iOS 27.2.1，在 iOS 18.6.2 中不提供。
+
 
 ## 蓝牙与外部设备（实验性）
 

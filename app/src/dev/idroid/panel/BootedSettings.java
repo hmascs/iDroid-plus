@@ -22,7 +22,7 @@ final class BootedSettings {
         Map<String, String> now = new TreeMap<>();
         SharedPreferences panel = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
         Device device = Device.current(c);
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             SharedPreferences display = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int width = display.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH);
             if (!Device.olderIOS(c)) now.put("width", "" + width);

@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import java.io.FileDescriptor;
+import java.util.Collections;
 import java.util.UUID;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
@@ -146,6 +147,7 @@ final class FirmwareInstall {
                 b.command().add("-build");
                 b.command().add(release.build);
             }
+            if (!device.latest()) Collections.addAll(b.command(), "-version", device.version);
             if (upgrade != null) b.command().add("-upgrade");
             if (fd != null) {
                 try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }

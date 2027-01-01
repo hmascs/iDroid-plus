@@ -1876,7 +1876,7 @@ final class CameraLink implements Closeable {
         CameraManager manager = activity.getSystemService(CameraManager.class);
         if (manager == null) return 1.0f;
         try {
-            boolean preferWide = Device.current(activity) == Device.PHONE
+            boolean preferWide = Device.current(activity).iphone()
                     && activity.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(PREFER_WIDE, false);
             Request req = (owner != null && !owner.front && owner.wide) ? Request.WIDE
                     : preferWide ? Request.PREFER_WIDE : Request.BACK;
