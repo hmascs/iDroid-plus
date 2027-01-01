@@ -530,6 +530,14 @@ func phone273CodePatches() []codePatch {
 		// Vision foreground masks on the CPU.
 		{addr: 0x1A633E240, sum: "c88d15ecb8a625f5ccea3962513deed1d2392fbfe09e69c03a2d215659d2a902",
 			words: []uint32{branch(0x1A633E240, 0x1A62D0EC4) | 0x80000000}},
+		// FileProviderDaemon: with an Apple Account signed in, iCloud Drive's
+		// domain cannot start on the write generation counts ikernel does not
+		// advertise and fileproviderd retries it in a tight loop. Same method
+		// and same word as 24B156, moved into .23: its cbz for the domain goes
+		// to the mov w0, #1 before the epilogue instead of past it, so a
+		// domain that cannot start stays off.
+		{addr: 0x1DA759954, sum: "374e02cecb3dbb63f0d12ee1f8dcdee3cb950884bd9b75a5f0db587f2cbc8ecf",
+			words: []uint32{branch(0x1DA759954, 0x1DA75992C)}},
 	}
 }
 
@@ -2736,8 +2744,8 @@ var syncCache = func(dir string) error {
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-16-plus1\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: a FileProvider domain that cannot start stays off; plus1: camera zoom and video formats
+	watchCachePatchVersion = "2\n"              // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-17-plus1\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: a FileProvider domain that cannot start stays off; 17: the same FileProvider fix in 24C101; plus1: camera zoom and video formats
 )
 
 func refreshCachePatches(root string) error {

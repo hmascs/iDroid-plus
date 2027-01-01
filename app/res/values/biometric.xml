@@ -3,8 +3,6 @@
     <string name="settings_touch_id">Touch ID (fingerprint)</string>
     <string name="settings_touch_id_prompt">Confirm your fingerprint to enable Touch ID for iOS</string>
     <string name="settings_touch_id_detail">iOS uses this phone’s fingerprint through Android’s system prompt. Takes effect after iOS restarts.</string>
-    <string name="settings_touch_id_detail_plugin">The guest Mesa fingerprint service is off: iOS knows Touch ID exists but cannot prompt Android for a fingerprint yet. If enabling it makes text disappear or apps open blank, turn it off and restart iOS.</string>
-    <string name="settings_touch_id_mesa">Mesa fingerprint service (experimental)</string>
     <string name="settings_touch_id_unavailable">No fingerprint is available on this phone, so Touch ID cannot be turned on.</string>
     <string name="settings_touch_id_not_enrolled">Add a fingerprint in Android settings, then return here to turn on Touch ID.</string>
     <string name="settings_touch_id_ask">Turning this on asks Android for fingerprint access and then for your fingerprint.</string>

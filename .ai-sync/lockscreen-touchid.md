@@ -170,3 +170,11 @@
   - `MobileKeyBag`: `_convertAKSErrorToMKB`、`__MKBVerifyPasswordWithContext`、`_MKBKeyBagChangeSecretWithACM`、`_MKBVerifyACMPasswordWithContext` **逐指令一致**，错误码映射（`0xe00002ce`→密码错误、`0xe007c008`→DeviceIsBlocked、`0xe007c015` 特判）在 27.3.1 保持相同。
 - 结论：本轮所有 AKS/ACM 密码与 Touch ID 修复（type 5/7/13 密码凭据、selector 9/15/42/105、ACM 0x0d/0x10/0x35、错误码契约）均为跨 27.2.1/27.3.1 通用的协议层修复，不依赖 27.2.1 私有布局；无需按版本拆分逻辑。Android 侧仍默认 27.2.1，设置中保留带“功能未完全对齐 27.2.1”警告的 27.3.1 可选升级。
 - 同时修复上一提交引入的一处本地测试回归：`CredentialVault::get` 恢复按类型精确匹配，密码别名只在 `get_passcode`（读密码）中按 5→7→13 顺序回退，保证 ACM `Contains(type=7)` 不会在只写入 type=5 时误报存在（`tests/host/iokittest.cpp` 既有断言恢复通过）。
+
+## 2027-01-01 Touch ID 主开关统一 + 27.3 补丁对齐（未真机验证）
+
+- Android 侧：删除默认关闭的二次开关 `guestTouchIdMesa`（`BiometricLink.KEY_MESA`/`mesaPluginEnabled`/`setMesaPluginEnabled`、`HardwarePage` 第二个实验开关、`settings_touch_id_mesa`/`settings_touch_id_detail_plugin` 文案）。`nativePluginEnabled(c)` 等价 `enabled(c)`：只开 Touch ID 主开关即同时传 `--touch-id`、装 `/usr/lib/libBKDM1.dylib` 并写 `touch-id.enabled`，fwprep 随之改为 `com.apple.biometrickitd.mesa` 作业；此前只开主开关会弹“iOS 能识别 Touch ID 但不会弹 Android 指纹验证”，插件从未部署。
+- 27.3 对齐：删除维护页/版本选择对话框/欢迎页的“27.3.1 尚未对齐/如非必要请用 27.2.1”警告与文案，`Device.java`/`SystemMaintenance.java`/`README.md` 说明改为与 27.2.1 功能对齐；默认 27.2.1、设置内显式升级、启动不提示的策略不变。
+- 27.3 补丁表逐项对照 27.2 后补上 `FileProviderDaemon -[FPDDomain shouldDisconnectWithStartupError]`（`0x1DA759954` → b `0x1DA75992C`，原字 `0xB4FFFEE0`，sum 与 24B156 相同 `374e02ce…`；`.23` 子缓存）；27.2 的 3 条 PosterBoard contentsURL 补丁在 27.3 由系统自身检查覆盖，快照绘制由 `posterSnapshotAt(poster273)` 保留；`phoneCachePatchVersion` 升 `phone-17-plus1`。
+- 真缓存审计：新增 `tools/fwprep/cache_audit_test.go`（env `IDROID_CACHE_DIR`，未设跳过），按 fwprep 的 expect/sum 语义核对每条静态补丁及 7 组相机 inventory 变体。24B156 iPhone14,7（UUID `2031cc2c…`，重新完整下载 24B156 OS cryptex + 解密 + 提取 `com.apple.dyld`）：`AUDIT total=55 ok=55 bad=0`、相机 7 组全过；24C101 iPhone14,7（`00bb6247…`）：`AUDIT total=52 ok=52 bad=0`、相机 7 组全过。`./with-apfs.sh test ./...` 全通过（`TestPhoneCacheBuildIsolation` 27.3 静态数 50→51）。
+- 文档：`docs/touch-id.md` 补主开关统一说明和 27.2.1/27.3.1 对齐/审计结果。仍未真机验证，未构建 APK（无 Android SDK/Xcode）。

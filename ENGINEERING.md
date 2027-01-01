@@ -156,3 +156,9 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - 本地：NDK `30.0.16248370` 下 `scripts/build.sh`、`build-fwprep.sh android/host`、`scripts/gpu-sources.sh` + `build-gpu.sh lib host`（上游 6 个 metal2vulkan 补丁与本地 Mali 补丁叠加编译成功）、`tools/fwprep` Go 测试、`build-apk.sh` 全部通过；解压 CI `ios` 产物覆盖 `build/` 后打 `0.14.1 (2499)`：123,238,131 字节，sha256 `279573ca2d8a9a961e4e78cdb8563fea430e2284803dc60f9b26fb57ada5b641`；`apksigner` V3 `72d727d4…`、`zipalign -P 16` PASS；APK 内 7 个 `assets/daemons/` 组件与 CI 产物哈希一致，`libikernel.so` 含商店钩子熔断日志字符串，`libgpuhost.so`/`libreims_vgpu.so` 与 Metal bundle 为合并上游后的新构建。交付 `/workspace/iDroid-plus-0.14.1-2499-signed.apk` 与 `.sha256`。
 - 待真机验证：开机成功率、布局切换不闪退、App Store 登录；若商店注入仍导致异常，内核最多 4 次崩溃后本 boot 停止注入；如需诊断内联钩子可创建 `/private/var/idroid/sapd/inline_hooks.txt`（不推荐日常使用）。
 - 同步合并：并入最新综合同步分支 `ai-sync/rust-backend-perf`（`44626256`，无冲突）：含 `gpu/host/display_out.hpp` 的 `image_available()` 有界等待/归还最老帧修复（原为 ANR 时永久阻塞冻结画面）、`scripts/ai-sync-check.py`、站点 CI 构建修复与 Rust web panel 后端；重编 `gpu-host` 后最终 2499 为 123,238,131 字节，sha256 `279573ca2d8a9a961e4e78cdb8563fea430e2284803dc60f9b26fb57ada5b641`；`apksigner` V3 `72d727d4…`、`zipalign -P 16` PASS，APK 内 `libgpuhost.so` 与本地新构建一致。
+
+### 2027-01-01 Touch ID 桥接开关统一与 iOS 27.3.1 补丁全面对齐
+
+- 指纹：去掉 Mesa 插件默认关闭的第二个开关，Touch ID 主开关直接决定 `--touch-id`、`libBKDM1.dylib` 部署和 `biometrickitd -module 1` 作业，链路为 Android `BiometricPrompt` → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` → keybag `BioUnlocked`。
+- 27.3.1 对齐：移除维护页/欢迎页/版本对话框的未对齐警告与降级提示；对照 27.2.1 补齐 27.3.1 的 FileProviderDaemon `shouldDisconnectWithStartupError` 补丁（`0x1DA759954`，sum 同 24B156），其余补丁逐项对应，PosterBoard 缺失 contentsURL 的 3 条在 27.3 系统已修复不再需要；缓存补丁版本升 `phone-17-plus1`。
+- 验证：新增 env-gated 真缓存审计测试 `tools/fwprep/cache_audit_test.go`；24B156 iPhone14,7 缓存 55/55 通过、24C101 iPhone14,7 缓存 52/52 通过，相机 7 组 inventory 变体双向全过；`tools/fwprep` 全量 `go test` 通过。尚无真机验证与 APK 构建。

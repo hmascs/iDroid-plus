@@ -100,11 +100,10 @@ final class GuestFiles {
             new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
-        // The Mesa Touch ID plugin (scripts/build-touchid.sh), loaded by biometrickitd -module 1
-        // once fwprep installs its job. Stage it only while both Touch ID and the Mesa plugin
-        // compatibility switch are on: the K90 plugin was built for 23G90 and an incompatible
-        // daemon must not be planted in a guest it breaks. fwprep uses the marker to rebuild
-        // the firmware's own pearl job when the plugin is not staged.
+        // The Mesa Touch ID bridge (scripts/build-touchid.sh), loaded by biometrickitd
+        // -module 1 once fwprep installs its job. It forwards BiometricKit requests to
+        // /dev/annibale-fp and android's BiometricPrompt, so it is staged whenever Touch ID is
+        // on. fwprep uses the marker to rebuild the firmware's own pearl job when it is off.
         File touchIdMarker = new File(root, "private/var/db/idroid/touch-id.enabled");
         File touchIdLib = new File(root, "usr/lib/libBKDM1.dylib");
         if (BiometricLink.nativePluginEnabled(c)) {

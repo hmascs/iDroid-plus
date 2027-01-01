@@ -171,9 +171,9 @@ enum Device {
                 .getString(profile.key(PHONE_RELEASE), null);
         FirmwareRelease selected = profile.release(saved);
         if (selected != null) return selected;
-        // A new phone installation starts on 27.2.1 even if a 27.3 download was left behind:
-        // 27.3.1 is opt-in from Settings or the version picker because parts of it do not yet
-        // match 27.2.1.
+        // A new phone installation starts on 27.2.1 even if a 27.3 download was left behind;
+        // 27.3.1 is chosen explicitly from Settings or the version picker. Both releases are
+        // aligned feature-for-feature.
         return profile.release(FirmwareRelease.IOS_272.build);
     }
 

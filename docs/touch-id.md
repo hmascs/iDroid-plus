@@ -19,6 +19,7 @@
 - 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。
 - `BiometricLink.available(c)` 要求 `Device.current(c) == Device.PHONE` 且状态为 `OK`；`enabled(c)` 为 `optedIn(c) && available(c)`。进入页面时若已开启但当前不可用，`HardwarePage.shown()` 会清除旧选择，避免带着无效授权启动。
 - `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`。
+- 同一个 Touch ID 主开关同时控制客体侧插件：`GuestFiles` 仅在 `BiometricLink.enabled(c)` 时把 `assets/touchid/` 装进 guest `/usr/lib` 并写 `touch-id.enabled` 标记，`fwprep` 据此切换到 `biometrickitd -module 1` 的 Mesa 作业；不再有单独的 Mesa 插件/实验开关，开启 Touch ID 即走完整的 Android 指纹服务 → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` 链路。
 - `BiometricHost.java`：开启状态下随 `MainActivity` 的 `onStart`/`onStop` 启停，在 `<device.home>/biometric.sock`（与 `haptic.sock` 同目录，guest 侧即 `<root>/../biometric.sock`）监听。每一行请求为 `AUTH <enroll|match> <timeout-ms>\n`；收到后在 UI 线程调用 `BiometricLink.authenticateCancellable(activity, done)` 弹出系统指纹框（复用现有标题/副标题字符串，不请求权限、不改文案），回 `1\n` 或 `0\n`；验收连接 peer uid 必须等于应用自身 uid。连接断开（guest 的 `kIocCancel`）或超过 timeout（上限 30s）会 `CancellationSignal.cancel()` 并回 `0\n`。一次只服务一个 BiometricPrompt（`askLock` 串行化），回调只完成一次。
 
 ## 内核与客体侧
@@ -42,7 +43,7 @@
 ## 已知边界与未验证风险
 
 - **未在真机/模拟器上验证**：本分支的全部改动尚未经过真机启动。锁屏指纹解锁依赖 SpringBoard/coreauthd 消费 keybag `BioUnlocked` 状态与 `AppleKeyStore` 的 `kMiniAKSLockStateEvent`（`AppleKeyStore` 是否确实以 `IOServiceAddInterestNotification(IOGeneralInterest)` 注册、负载布局是否被 SpringBoard 接受，未核实）。
-- **私有 ABI 差异**：插件按 K90（约 iOS 23G90）的 BiometricKit 私有表面编写，目标 iOS 27.2 的 `BiometricKit` / `BiometricSupport` 类与方法可能不同；插件通过 K90 的 `.tbd` 桩在链接期绑定私有类，运行时若 iOS 27.2 无对应类/方法则 `BKDMInitialize` 可能失败或崩溃，需要真机日志确认。
+- **私有 ABI 差异**：插件按 K90（约 iOS 23G90）的 BiometricKit 私有表面编写，目标 iOS 27.2 / 27.3 的 `BiometricKit` / `BiometricSupport` 类与方法可能不同（已用 27.2.1 与 27.3.1 的共享缓存对账，见下节）；插件通过 K90 的 `.tbd` 桩在链接期绑定私有类，运行时若 iOS 27.2 无对应类/方法则 `BKDMInitialize` 可能失败或崩溃，需要真机日志确认。
 - **biometrickitd 路径与沙盒**：假设 guest 中 `biometrickitd` 位于 `/usr/libexec/biometrickitd`；它能否打开 `/dev/annibale-fp`、能否以读写权限访问 `/private/var/annibale` 等未核实（驱动只放行 `biometrickitd` 可执行路径）。
 - **启动项**：iOS 27.2 固件的 `biometrickitd` 作业名/布局可能与 23G90 不同；当前做法是凡存在 `libBKDM1.dylib` 即替换为 `-module 1` 作业（未带 `_LimitLoadToDeviceTree`），Touch ID 关闭时插件返回 ENODEV（按 K90 注释 biometrickitd 将其视为无硬件）。`fwprep` 只在 host 测试验证了 plist 改写逻辑，未在真实 `launchd.plist` 二进制上跑过。
 - **Android 侧编译与运行**：`BiometricHost`/`BiometricLink` 尚未在本机编译（无 Android SDK）；`BiometricPrompt` 在 PiP 或快速 onStop/onStart 切换时的行为、系统弹框与 Activity 生命周期竞争仅在代码层做了取消/once 保护，未真机验证。
@@ -57,3 +58,12 @@
   - APK run `53031230453`：`ios` ✅（Xcode 27.2 编译 `guest/touchid/libBKDM1.dylib`、`nm -gU` 检查 `_BKDMInitialize`/`_BKDMTerminate`、打包 `guest-touchid` 进 ios artifact）、`build` ✅（NDK/JDK 编译 `BiometricHost.java`/`BiometricLink.java`/`MainActivity.java`/`GuestFiles.java`，打包 APK；证书指纹 `72:D7:27:…:30:A7`）。
   - Test run `53031230500`：`plan` ✅、`build-host` ✅、`build-ikernel` ✅、`fwprep` ✅（含 `TestMesaBiometricJob`）、`local` ✅；`checks`/`guest` 仍是 main 既有红（`FAILED persona` 等）。
 - 首次 APK 在 `41ba54de` 的 ios 作业因 iOS 拒绝 shared-cache eligible dylib 的 `-undefined dynamic_lookup` 失败，改用 `guest/touchid/stubs` 的 K90 `.tbd` 桩后通过。
+
+## iOS 27.2.1 / 27.3.1 对齐
+
+- 系统补丁表、相机补丁表与 fwprep `firmwareSet` 同时含 24B156（27.2.1）与 24C101（27.3.1）；默认仍为 27.2.1，设置页可显式升级到 27.3.1，启动不弹升级提示，维护页不再附加「27.3 尚未对齐」警告。
+- 共享缓存审计（`tools/fwprep/cache_audit_test.go`，设 `IDROID_CACHE_DIR` 指向提取的 `com.apple.dyld` 时运行）：
+  - 24B156（27.2.1，iPhone14,7，UUID `2031cc2c…`）：静态补丁 54 条 + 生成相机补丁，共 55 项全部匹配原始字节摘要；相机 7 组 inventory 变体（无配置/仅广角/超广+长焦/4K30 等）全部通过且无重复地址。
+  - 24C101（27.3.1，iPhone14,7，UUID `00bb6247…`）：静态补丁 51 条 + 生成相机补丁，共 52 项全部通过；相机 7 组变体同样全部通过且无重复地址。
+- 27.3 与 27.2 的补丁表逐项对照：27.2 的 54 条静态补丁中，27.3 合并了 PosterBoard 快照（27.2 的 3 条 contentsURL 补丁在 27.3 已由系统自身检查缺失而不再需要，快照绘制仍由 `posterSnapshotAt(poster273)` 覆盖），其余功能一一对应；并补上 27.3 的 FileProviderDaemon `-[FPDDomain shouldDisconnectWithStartupError]` 补丁（`0x1DA759954`，与 24B156 同字节摘要，防止 iCloud 云盘域在无 write generation counts 时反复重启）。缓存补丁版本随之升为 `phone-17-plus1`。
+- 指纹相关 ABI 对账（24C101 对比 24B156，`ipsw class-dump --diff`）：`BiometricKit` 仅新增 3 个无关 convenience 类、0 方法变更；`BiometricSupport` 无变化；`libBKDM2.dylib` 仅 3 个新增方法；插件依赖的 `BiometricMatchOperation` / `BiometricOperation` 属性与 `BiometricKitXPCServer` 被覆盖选择器在 27.3 均存在。`MobileKeyBag` 的 `MKBUnlockDevice` 空密码路径与 ACM 相关符号/调用约定同 27.2.1（`_MKBKeyBagUnlockWithACM` 等）。

@@ -24,6 +24,5 @@
     <string name="maintenance_clear_data">Delete the inactive data volume</string>
     <string name="maintenance_clear_temp">Delete unfinished preparation files</string>
     <string name="maintenance_delete">Permanently delete the selected files? This cannot be undone. The active installation will be kept.</string>
-    <string name="maintenance_ios273_warning">Notice: iOS 27.3.1 is optional and has not yet been aligned with iOS 27.2.1 in every feature (some devices may see missing fonts, blank app content or a broken Home Screen). Keep using 27.2.1 unless you need 27.3.1. If you already upgraded and see missing fonts or blank apps, choose “Switch systems with their saved data” below to return to the retained iOS 27.2.1 system.</string>
     <string name="maintenance_recovery">Switching preserves both copies. Verify the current copy before deleting the other one to make room for another update or import.</string>
 </resources>
