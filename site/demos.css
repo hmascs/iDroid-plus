@@ -98,7 +98,7 @@
 .pg-photos { padding: 0; display: grid; grid-template-columns: repeat(var(--cols, 3), 1fr); gap: 2px; background: #fff; align-content: start; }
 .pg-photos i { aspect-ratio: 1; }
 .pg-music { display: grid; justify-items: center; align-content: center; gap: .3em; background: linear-gradient(#5a2140, #14060e); color: #fff; text-align: center; }
-.pg-music .art { width: 6.2em; height: 6.2em; border-radius: 1em; margin-bottom: .5em; background: #0b1f14 url("/idroid-logo.svg") center / cover; box-shadow: 0 .6em 2em rgba(0, 0, 0, .4); transition: scale .35s var(--glide); }
+.pg-music .art { width: 6.2em; height: 6.2em; border-radius: 1em; margin-bottom: .5em; background: #0b1f14 url("idroid-logo.svg") center / cover; box-shadow: 0 .6em 2em rgba(0, 0, 0, .4); transition: scale .35s var(--glide); }
 .pg-music:not(.play) .art { scale: .88; }
 .pg-music small { opacity: .7; }
 .pg-music div { display: flex; gap: 1.6em; margin-top: .6em; }

@@ -3,21 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>iDroid+ — Open an app. You're in iOS.</title>
-<meta name="description" content="Run iOS on your Android phone without flashing: iDroid+ is an ordinary app that boots iOS in under a minute, at native speed and up to 120 FPS.">
+<title><span class="en">iDroid+ — Open an app. You're in iOS.</span><span class="zh">iDroid+ — 打开 App，就是 iOS</span></title>
+<meta name="description" content="Run iOS on your Android phone without flashing: iDroid+ is an ordinary app that boots iOS in under a minute, at native speed and up to 120 FPS." data-zh-content="在安卓手机上免刷机运行 iOS：iDroid+ 是普通应用，不到一分钟启动 iOS，原生速度，最高 120 FPS。">
 <meta name="theme-color" content="#000000">
-<link rel="icon" href="idroid-logo.svg" type="image/svg+xml">
-<link rel="canonical" href="https://hmascs.github.io/iDroid-plus/">
+<!--#lang-redirect-->
+<link rel="icon" href="/idroid-logo.svg" type="image/svg+xml">
+<link rel="canonical" href="{{page_url}}">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://hmascs.github.io/iDroid-plus/">
-<meta property="og:title" content="iDroid+ — iOS, running natively on Android">
-<meta property="og:description" content="No flashing, keep your Android. Open the app and you are in iOS: native speed, up to 120 FPS.">
+<meta property="og:url" content="{{page_url}}">
+<meta property="og:title" content="iDroid+ — iOS, running natively on Android" data-zh-content="iDroid+ — 在安卓上原生运行 iOS">
+<meta property="og:description" content="No flashing, keep your Android. Open the app and you are in iOS: native speed, up to 120 FPS." data-zh-content="不刷机，保留你的安卓。打开应用就进入 iOS：原生速度，最高 120 FPS。">
 <meta property="og:site_name" content="iDroid+">
-<meta property="og:locale" content="en_US">
-<meta property="og:locale:alternate" content="zh_CN">
+<meta property="og:locale" content="{{og_locale}}">
+<meta property="og:locale:alternate" content="{{og_locale_alt}}">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="iDroid+ — iOS, running natively on Android">
-<meta name="twitter:description" content="No flashing, keep your Android. Open the app and you are in iOS: native speed, up to 120 FPS.">
+<meta name="twitter:title" content="iDroid+ — iOS, running natively on Android" data-zh-content="iDroid+ — 在安卓上原生运行 iOS">
+<meta name="twitter:description" content="No flashing, keep your Android. Open the app and you are in iOS: native speed, up to 120 FPS." data-zh-content="不刷机，保留你的安卓。打开应用就进入 iOS：原生速度，最高 120 FPS。">
 <meta name="robots" content="index, follow, max-snippet:-1">
 <link rel="alternate" type="text/plain" href="https://hmascs.github.io/iDroid-plus/llms.txt" title="iDroid+ for language models (llms.txt)">
 <!-- The FAQ below is the page's own English FAQ: change the two together. -->
@@ -141,8 +142,8 @@
  ]
 }
 </script>
-<link rel="stylesheet" href="phone.css">
-<script src="phone.js" defer></script>
+<link rel="stylesheet" href="/phone.css">
+<script src="/phone.js" defer></script>
 <style>
 :root {
   --bg: #050605;
@@ -197,6 +198,7 @@ nav .links a:hover { color: var(--text); text-decoration: none; }
 .lang {
   border: 1px solid var(--line); background: transparent; color: var(--text);
   border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 14px; cursor: pointer;
+  text-decoration: none; display: inline-block; line-height: 1.4;
 }
 .lang:hover { border-color: var(--green-dim); }
 
@@ -393,7 +395,7 @@ footer p { margin: 6px 0; max-width: 60em; }
 
 <nav>
   <div class="wrap">
-    <a class="brand" href="#"><img src="idroid-logo.svg" alt="">iDroid+</a>
+    <a class="brand" href="#"><img src="/idroid-logo.svg" alt="">iDroid+</a>
     <div class="links">
       <a href="#highlights"><span class="en">Why iDroid+</span><span class="zh">亮点</span></a>
       <a href="#how"><span class="en">How it works</span><span class="zh">原理</span></a>
@@ -402,7 +404,7 @@ footer p { margin: 6px 0; max-width: 60em; }
       <a href="#faq">FAQ</a>
       <a class="keep" href="https://github.com/hmascs/iDroid-plus"><svg class="ghi" viewBox="0 0 16 16" aria-hidden="true"><use href="#gh-mark"/></svg>GitHub</a>
     </div>
-    <button class="lang" id="lang" type="button" aria-label="Switch language"><span class="en">中文</span><span class="zh">English</span></button>
+    <!--#lang-switch-->
   </div>
 </nav>
 
@@ -436,7 +438,7 @@ footer p { margin: 6px 0; max-width: 60em; }
     </div>
     <div class="stage">
       <div class="phone" role="group" aria-label="A demo of iOS inside iDroid+">
-        <div class="screen"><img src="idroid-boot.svg" alt=""></div>
+        <div class="screen"><img src="/idroid-boot.svg" alt=""></div>
       </div>
       <p class="demo-note">
         <span class="en">iDroid+'s boot animation, then iOS. Tap and swipe the phone, try its side buttons: it's a demo of what the app gives you.</span>
@@ -682,21 +684,21 @@ footer p { margin: 6px 0; max-width: 60em; }
     <p class="sub reveal"><span class="en">Systems that run where they were never meant to.</span><span class="zh">让系统跑在它本不该出现的地方。</span></p>
     <div class="works">
       <a class="work reveal" href="https://twoyi.app/" data-zh-href="https://twoyi.app/zh/">
-        <img src="more/twoyi.svg" alt="">
+        <img src="/more/twoyi.svg" alt="">
         <h3><span class="en">Twoyi</span><span class="zh">两仪 Twoyi</span></h3>
         <div class="tag"><span class="en">A full Android, inside one app</span><span class="zh">一部完整的 Android，装进一个 App</span></div>
         <p><span class="en">A separate Android system on your iPhone, iPad or Android phone, with its own home screen, apps and data. Opens in under two seconds, no jailbreak or root.</span><span class="zh">在 iPhone、iPad 或 Android 手机上运行一个独立的 Android 系统，有自己的桌面、应用和数据。不到 2 秒打开，不越狱也不 root。</span></p>
         <span class="go">twoyi.app →</span>
       </a>
       <a class="work reveal" href="https://silike.app/" data-zh-href="https://silike.app/zh/">
-        <img src="more/silike.png" alt="">
+        <img src="/more/silike.png" alt="">
         <h3><span class="en">silike</span><span class="zh">四象 silike</span></h3>
         <div class="tag"><span class="en">iOS apps, anywhere</span><span class="zh">随处运行 iOS 应用</span></div>
         <p><span class="en">Run iOS apps in your browser, and soon on Android: what Wine is to Windows software. No iPhone, no Apple account.</span><span class="zh">在浏览器里运行 iOS 应用，Android 版即将推出，就像 Wine 之于 Windows 软件。不需要 iPhone，也不需要 Apple 账号。</span></p>
         <span class="go">silike.app →</span>
       </a>
       <a class="work reveal" href="https://kernelsu.org/" data-zh-href="https://kernelsu.org/zh_CN/">
-        <img src="more/kernelsu.png" alt="">
+        <img src="/more/kernelsu.png" alt="">
         <h3>KernelSU</h3>
         <div class="tag"><span class="en">A kernel-based root solution for Android</span><span class="zh">Android 上的内核级 root 方案</span></div>
         <p><span class="en">Root that lives in the kernel: only the apps you allow can use or even see it, and modules change /system without touching the partition. Open source.</span><span class="zh">运行在内核里的 root：只有你允许的应用能使用、甚至看见它；模块修改 /system 而不动系统分区。开源。</span></p>
@@ -709,7 +711,7 @@ footer p { margin: 6px 0; max-width: 60em; }
 <footer>
   <div class="wrap">
     <div class="top">
-      <a class="brand" href="#"><img src="idroid-logo.svg" alt="">iDroid+</a>
+      <a class="brand" href="#"><img src="/idroid-logo.svg" alt="">iDroid+</a>
       <span><span class="en">Maintained by</span><span class="zh">维护者</span> <a href="https://github.com/hmascs">hmascs</a> · <a href="https://github.com/hmascs/iDroid-plus"><svg class="ghi" viewBox="0 0 16 16" aria-hidden="true"><use href="#gh-mark"/></svg><span class="en">Source code</span><span class="zh">源代码</span></a></span>
     </div>
     <p><span class="en"><b>Upstream project:</b> iDroid+ is an optimized, lightly modified fork of the upstream iDroid project. Upstream website: <a href="https://idroid.run/">idroid.run</a> · upstream source: <a href="https://github.com/tiann/iDroid">github.com/tiann/iDroid</a> (author: <a href="https://github.com/tiann">weishu</a>).</span><span class="zh"><b>上游项目：</b>iDroid+ 是基于上游 iDroid 的优化与轻量修改版本。上游网站：<a href="https://idroid.run/">idroid.run</a> · 上游源代码：<a href="https://github.com/tiann/iDroid">github.com/tiann/iDroid</a>（作者：<a href="https://github.com/tiann">weishu</a>）。</span></p>
@@ -720,23 +722,10 @@ footer p { margin: 6px 0; max-width: 60em; }
 
 <script>
 (function () {
-  var root = document.documentElement;
-  function set(l) {
-    root.setAttribute('data-lang', l);
-    root.setAttribute('lang', l === 'zh' ? 'zh-CN' : 'en');
-    document.querySelectorAll('[data-zh-href]').forEach(function (a) {
-      if (!a.dataset.enHref) a.dataset.enHref = a.getAttribute('href');
-      a.setAttribute('href', l === 'zh' ? a.dataset.zhHref : a.dataset.enHref);
+  document.querySelectorAll('.lang[data-lang-to]').forEach(function (a) {
+    a.addEventListener('click', function () {
+      try { localStorage.setItem('lang', a.getAttribute('data-lang-to')); } catch (e) {}
     });
-    document.title = l === 'zh' ? 'iDroid+ — 打开 App，就是 iOS' : "iDroid+ — Open an app. You're in iOS.";
-  }
-  var saved = null;
-  try { saved = localStorage.getItem('lang'); } catch (e) {}
-  set(saved || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en'));
-  document.getElementById('lang').addEventListener('click', function () {
-    var l = root.getAttribute('data-lang') === 'zh' ? 'en' : 'zh';
-    set(l);
-    try { localStorage.setItem('lang', l); } catch (e) {}
   });
 
   var els = document.querySelectorAll('.reveal');

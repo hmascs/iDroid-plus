@@ -58,7 +58,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "site"
-BASE = "https://idroid.run"
+BASE = "https://hmascs.github.io/iDroid-plus"
+BASE_PATH = "/iDroid-plus"  # where GitHub Pages serves the site (project pages live under the repository name)
 ADSENSE = "pub-2610070972052494"  # the AdSense account whose ads the site shows
 REPO = "tiann/iDroid"
 
@@ -305,6 +306,27 @@ def git_date(*paths):
 
 # ---------- what every page shares ----------
 
+def public(path, lang):
+    """The address of a site path as the browser asks for it, under the Pages base path."""
+    return BASE_PATH + local(path, lang)
+
+
+def lang_redirect(page, lang):
+    """Send a reader whose saved or browser language is another of the page's languages there."""
+    others = [other for other in page["langs"] if other != lang]
+    if not others:
+        return ""
+    # A reader comes to the page in their language: the one they chose here before, else the
+    # browser's. Only the English page moves a reader by the browser's language, so a crawler
+    # (which keeps nothing and reads English) stays where it was sent.
+    there = json.dumps({other: public(page["path"], other) for other in others})
+    browser = "  to = to || (navigator.language || '').slice(0, 2).toLowerCase();\n" if lang == "en" else ""
+    return ("<script>\n(function () {\n  var to = null, there = " + there + ";\n"
+            "  try { to = localStorage.getItem('lang'); } catch (e) {}\n" + browser +
+            "  if (there[to]) location.replace(there[to] + location.search + location.hash);\n"
+            "})();\n</script>\n")
+
+
 def head(page, lang, title, description):
     url = address(page["path"], lang)
     others = [other for other in page["langs"] if other != lang]
@@ -312,8 +334,8 @@ def head(page, lang, title, description):
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         '<meta name="theme-color" content="#000000">',
-        '<link rel="icon" href="/idroid-logo.svg" type="image/svg+xml">',
-        '<link rel="stylesheet" href="/site.css">',
+        f'<link rel="icon" href="{BASE_PATH}/idroid-logo.svg" type="image/svg+xml">',
+        f'<link rel="stylesheet" href="{BASE_PATH}/site.css">',
         f'<link rel="canonical" href="{url}">',
     ]
     if others:
@@ -340,22 +362,14 @@ def head(page, lang, title, description):
         f'<meta name="twitter:description" content="{d}">',
         f'<meta name="twitter:image" content="{image}">',
         '<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">',
-        '<link rel="alternate" type="text/plain" href="https://idroid.run/llms.txt" title="iDroid for language models (llms.txt)">',
+        f'<link rel="alternate" type="text/plain" href="{BASE}/llms.txt" title="iDroid for language models (llms.txt)">',
     ]
     # Google AdSense, on every page: where ads go is set in AdSense (Auto ads), and so is the
     # consent message. The account is one of the sellers in site/ads.txt.
     h.append('<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'
              f'?client=ca-{ADSENSE}" crossorigin="anonymous"></script>')
     if others:
-        # A reader comes to the page in their language: the one they chose here before, else the
-        # browser's. Only the English page moves a reader by the browser's language, so a crawler
-        # (which keeps nothing and reads English) stays where it was sent.
-        there = json.dumps({other: local(page["path"], other) for other in others})
-        browser = "  to = to || (navigator.language || '').slice(0, 2).toLowerCase();\n" if lang == "en" else ""
-        h.append("<script>\n(function () {\n  var to = null, there = " + there + ";\n"
-                 "  try { to = localStorage.getItem('lang'); } catch (e) {}\n" + browser +
-                 "  if (there[to]) location.replace(there[to] + location.search + location.hash);\n"
-                 "})();\n</script>")
+        h.append(lang_redirect(page, lang).rstrip("\n"))
     return "\n".join(h) + "\n"
 
 
@@ -365,9 +379,22 @@ def langs_html(page, lang):
     for to, name in NAMES.items():
         same, tag = to in page["langs"], HTML_LANG[to]
         marks = (" data-same" if same else "") + (' aria-current="true"' if to == lang else "")
-        links.append(f'<a href="{local(page["path"] if same else "/", to)}" hreflang="{tag}" lang="{tag}" '
+        links.append(f'<a href="{public(page["path"] if same else "/", to)}" hreflang="{tag}" lang="{tag}" '
                      f'data-lang-to="{to}"{marks}>{name}</a>')
     return "".join(links)
+
+
+def lang_switch_html(page, lang):
+    """The landing page's single button to the page's other language."""
+    if lang in OTHER and OTHER[lang] in page["langs"]:
+        to = OTHER[lang]
+    else:
+        to = "en" if lang != "en" else "zh"
+    target = page["path"] if to in page["langs"] else "/"
+    label = NAMES[to]
+    tag = HTML_LANG[to]
+    return (f'<a class="lang" id="lang" href="{public(target, to)}" hreflang="{tag}" lang="{tag}" '
+            f'data-lang-to="{to}" aria-label="Switch language">{label}</a>')
 
 
 def modified(page, lang):
@@ -440,9 +467,39 @@ def html_tag(attrs, lang):
     return f'<html{rest} lang="{HTML_LANG[lang]}" data-lang="{lang}">'
 
 
+def add_base_path(text):
+    """Root-relative links and resources stay inside the GitHub Pages base path."""
+    def attr(m):
+        name, url = m.group(1), m.group(2)
+        if url.startswith("//") or url == BASE_PATH or url.startswith(BASE_PATH + "/"):
+            return m.group(0)
+        return f'{name}="{BASE_PATH}{url}"'
+
+    def rewrite(s):
+        return re.sub(r'\b(href|src)="(/[^"]*)"', attr, s)
+
+    # Keep script/style bodies untouched, but rewrite their opening tags' src/href attributes.
+    parts, pos = [], 0
+    for m in re.finditer(r"<(script|style)\b[^>]*>.*?</\1>", text, re.S | re.I):
+        parts.append(rewrite(text[pos:m.start()]))
+        block = m.group(0)
+        tag_end = block.find(">") + 1
+        parts.append(rewrite(block[:tag_end]) + block[tag_end:])
+        pos = m.end()
+    parts.append(rewrite(text[pos:]))
+    return "".join(parts)
+
+
 def render(source, lang, page, context, paths, catalogs):
+    context = {**context,
+               "page_url": address(page["path"], lang),
+               "page_image": BASE + OG_IMAGE[lang],
+               "html_lang": HTML_LANG[lang],
+               "og_locale": OG_LOCALE[lang],
+               "og_locale_alt": OG_LOCALE["en" if lang not in OTHER else OTHER[lang]]}
     t = (source.replace("<!--#nav-->", PARTIALS["nav"]).replace("<!--#footer-->", PARTIALS["footer"])
          .replace("<!--#crumbs-->", crumbs_html(page, lang))
+         .replace("<!--#lang-redirect-->", lang_redirect(page, lang))
          .replace("<!--#docs-->", PARTIALS["docs"].replace(f'href="{page["path"]}"', f'href="{page["path"]}" aria-current="page"')))
     t = localized(t, lang, catalogs)
 
@@ -451,7 +508,8 @@ def render(source, lang, page, context, paths, catalogs):
             fail(f"{page['path']}: no value for {{{{{m.group(1)}}}}}")
         return context[m.group(1)]
     t = re.sub(r"\{\{(\w+)\}\}", value, t)
-    t = own_links(t, lang, paths[lang]).replace("<!--#langs-->", langs_html(page, lang))
+    t = own_links(t, lang, paths[lang]).replace("<!--#langs-->", langs_html(page, lang)) \
+        .replace("<!--#lang-switch-->", lang_switch_html(page, lang))
     t, n = HTML_TAG.subn(lambda m: html_tag(m.group(1), lang), t, count=1)
     if not n:
         fail(f'{page["path"]}: no <html> tag')
@@ -464,6 +522,7 @@ def render(source, lang, page, context, paths, catalogs):
     elif ADSENSE not in t:
         # A page that writes its own head still has to carry the site's AdSense account.
         t = t.replace("</head>", f"{ADSENSE_SNIPPET}\n</head>", 1)
+    t = add_base_path(t)
     return structured(t, page, lang, title, description)
 
 
@@ -777,8 +836,12 @@ def check(out):
             if not (out / image.lstrip("/")).is_file():
                 bad.append(f"{where}: its picture {image} is not on the site")
         for link in re.findall(r'(?:href|src)="(/[^"#?]*)', body):
-            target = out / link.lstrip("/")
-            if not (target / "index.html" if link.endswith("/") else target).is_file():
+            if not (link == BASE_PATH or link.startswith(BASE_PATH + "/")):
+                bad.append(f"{where}: {link} escapes the base path {BASE_PATH}")
+                continue
+            local_link = link[len(BASE_PATH):]
+            target = out / local_link.lstrip("/")
+            if not (target / "index.html" if local_link.endswith("/") else target).is_file():
                 bad.append(f"{where}: {link} is not on the site")
     ads = out / "ads.txt"
     if not re.search(rf"^google\.com, {ADSENSE}, DIRECT,", ads.read_text() if ads.is_file() else "", re.M):
