@@ -7,7 +7,7 @@
 - 「设备卡片」以设备为首页，在设备和设置之间切换。窄屏和大字体下，设备卡片自动变为单列。
 - 设置 → 显示与图形 → 液态玻璃可关闭效果或调整 0% 至 100% 强度。0% 使用纯色，强度越高，玻璃越通透。两种布局共用外观设置。
 
-默认构建含 Compose 与 Glasmio 0.1.8，使用 `glasmio-ui`、`glasmio-scaffold`、`glasmio-glass` 和 `glasmio-icons`。Android 13 及以上支持玻璃折射，Android 12 自动使用无折射的模糊。Android 的省电、低内存和禁用模糊设置也会触发纯色降级。兼容构建使用同一套布局和业务逻辑，支持 API 26 起的设备。
+默认构建要求 API 33 及以上，使用 Compose 与 Glasmio 0.1.8，使用 `glasmio-ui`、`glasmio-scaffold`、`glasmio-glass` 和 `glasmio-icons`。默认构建支持玻璃折射。兼容构建使用同一套布局和业务逻辑，API 31 及以上只做模糊，API 26–30 使用纯色。省电模式、低内存设备和系统禁用模糊都会触发纯色降级。
 
 ## 源码
 
@@ -15,12 +15,23 @@
 | --- | --- |
 | 完整构建配置和依赖 | [app/build.gradle.kts](../app/build.gradle.kts) |
 | 全局主题与两级背景采样 | [LiquidTheme.kt](../app/liquid/dev/idroid/panel/ui/LiquidTheme.kt)、[LiquidPage.kt](../app/liquid/dev/idroid/panel/ui/LiquidPage.kt) |
+| 标签、搜索与页面转场 | [SettingsActivity.kt](../app/src/dev/idroid/panel/SettingsActivity.kt)、[Page.kt](../app/src/dev/idroid/panel/ui/Page.kt) |
+| 操作菜单与弹窗 | [Modal.kt](../app/src/dev/idroid/panel/ui/Modal.kt)、[PlatformDialog.kt](../app/src/dev/idroid/panel/PlatformDialog.kt) |
+| 布局与交互回归 | [GlassScreenTest.kt](../app/ui-tests/dev/idroid/panel/GlassScreenTest.kt) |
 | 外观参数和卡片网格 | [AppAppearance.kt](../app/src/dev/idroid/panel/ui/AppAppearance.kt)、[DeviceCards.kt](../app/src/dev/idroid/panel/ui/DeviceCards.kt) |
 | 首次设置、设备、显示与图形 | [SetupActivity.kt](../app/src/dev/idroid/panel/SetupActivity.kt)、[DevicePage.kt](../app/src/dev/idroid/panel/DevicePage.kt)、[DisplayPage.kt](../app/src/dev/idroid/panel/DisplayPage.kt) |
 | 下载、升级和用户数据操作状态 | [DownloadService.java](../app/src/dev/idroid/panel/DownloadService.java)、[MaintenanceActivity.kt](../app/src/dev/idroid/panel/MaintenanceActivity.kt) |
 | 启动视频的尺寸与生命周期 | [BootMovie.java](../app/src/dev/idroid/panel/BootMovie.java) |
 
-Glasmio 0.1.8 的采样容器使用 `sampledContent` 和 `overlayContent` 两个内容参数。外层让控件采样页面壁纸，内层让导航与浮层采样下方内容。关闭效果后，通过 `GlassAppearance` 使用纯色表面。
+浅色主题使用纯白背景，深色主题保留用户选择。外层 `GlasmioBackdropHost` 用 `sampledColor` 采样纯色。内层用 `sampledContent` 绘制页面，`overlayContent` 绘制导航与浮层。独立窗口的弹窗按窗口坐标采样。
+
+搜索词随设置窗口保存。切换分组和卡片时，页面身份跟随标签，动画方向跟随标签位置。切换布局、切到其他标签后返回、窗口重建都应保留搜索词。
+
+## iOS 主屏缺字或应用白屏
+
+先记录版本、驱动和发生时间。若正在使用 Turnip，可在安卓侧的「显示与图形」中只将「GPU 驱动」切换至「系统驱动」，重启客体。待桌面稳定后，打开系统设置并上滑返回，分别记录图标名称、时钟指针和应用内容是否正常。若驱动不兼容，恢复原选项。若仅自适应屏幕出现排版异常，可单独比较「界面大小」中的 iPhone 14 固定尺寸。对照期间保留原数据和固件。
+
+导出诊断后，`device.txt` 记录磁盘上的客体版本、导出时的 Turnip 偏好与本次启动的帧采样。时间从本次启动开始计算。`last_frame_sample_ms` 表示最近一次采样发现帧计数增长的时间，`fps_sample_ms` 表示最近一次计算帧率的时间。静态桌面的帧率可能为零，画面持续提交也无法证明内容正确。实际驱动应结合当次启动的 `logcat.txt` 和 `gpu-host.log` 核对。
 
 ## 构建
 

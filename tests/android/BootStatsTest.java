@@ -151,7 +151,7 @@ public class BootStatsTest {
         b.guestFilesReady(130);
         b.gpuProbeFinished(160);
         if (!b.timings().equals("guest_files_ms=30 gpu_probe_ms=60 kernel_started_ms=- panel_connected_ms=-"
-                + " first_frame_sample_ms=- home_ready_ms=-")) throw new AssertionError(b.timings());
+                + " first_frame_sample_ms=- home_ready_ms=- last_frame_sample_ms=- fps_sample_ms=- sampled_fps=-")) throw new AssertionError(b.timings());
         if (b.ended()) throw new AssertionError();
         BootStats failure = new BootStats(100, 0);
         failure.failed = true;
@@ -167,7 +167,12 @@ public class BootStatsTest {
         b.connection(3300);
         if (b.last != 2100 || b.fps != 0 || b.ready != 1400 || b.connected != 1200)
             throw new AssertionError();
+        // A stationary image is still sampled. Do not report that as a new frame.
+        if (!b.timings().endsWith("last_frame_sample_ms=2000 fps_sample_ms=3000 sampled_fps=0"))
+            throw new AssertionError(b.timings());
         b.resume(9000, 20);
+        if (!b.timings().endsWith("last_frame_sample_ms=2000 fps_sample_ms=- sampled_fps=-"))
+            throw new AssertionError(b.timings());
         b.sample(9100, 20, 60);
         if (b.sampled != -1 || b.fps != -1 || b.displayHz != 0 || b.last != 2100)
             throw new AssertionError("stale sample after resume");

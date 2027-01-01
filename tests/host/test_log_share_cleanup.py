@@ -157,6 +157,7 @@ enum Device {
     final String system;
     Device(String s) { this.system = s; }
     static Device current(Context c) { return PHONE; }
+    static String installedVersion(File home) { return home == null ? null : home.getName(); }
     boolean ios() { return true; }
     File home(Context c) { return new File("."); }
 }
@@ -173,6 +174,10 @@ package dev.idroid.panel;
 import android.content.Context;
 import java.io.File;
 class Gpu {
+    enum TurnipMode {
+        SAFE;
+        static TurnipMode current(Context c) { return SAFE; }
+    }
     static String driverSummary(Context c, File h) { return ""; }
 }
 """,
@@ -448,6 +453,9 @@ public class LogShareCleanupTest {
     }
 
     public static void main(String[] args) throws Exception {
+        check("27.2.1".equals(LogShare.guestVersion(new java.io.File("27.2.1"))), "guest version");
+        check("unknown".equals(LogShare.guestVersion(null)), "no firmware");
+        check("unknown".equals(LogShare.guestVersion(new java.io.File("27.2.1\\nextra"))), "invalid version");
         testNormalExit();
         testZipWriteFailureEscalates();
         testInterruptedCallerRestoresFlag();

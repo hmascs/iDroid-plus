@@ -92,7 +92,9 @@ final class LogShare {
                     + ThermalSnapshot.describe(new File("/sys"), thermalStatus(c)) + "\n"
                     + "- Saved IPv4 default route: " + NetworkSummary.ipv4(new File(home, "network-v4"))
                     + (boot == null ? "" : "\n- Boot timings: " + boot.timings())
+                    + "\n- Guest on disk: " + guest.system + " " + guestVersion(home)
                     + "\n- GPU driver: " + Gpu.driverSummary(c, home)
+                    + "\n- Turnip preference at export: " + Gpu.TurnipMode.current(c).name()
                     + ExitReport.archiveDetail(c, guest.system)
                     + "\n\n" + listing(home));
             String checks = full && guest.ios() ? NetworkCheck.lastReport(c, guest) : "";
@@ -115,6 +117,13 @@ final class LogShare {
             }
             if (full) for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
+    }
+
+    // Use the root selected for this archive, even if the user switched profiles meanwhile.
+    // Only include a version number from imported firmware, never arbitrary identity text.
+    static String guestVersion(File home) {
+        String version = Device.installedVersion(home);
+        return version != null && version.matches("[0-9]{1,3}([.][0-9]{1,3}){0,3}") ? version : "unknown";
     }
 
     /** This device and app, as a Markdown list: the logs' device.txt. */

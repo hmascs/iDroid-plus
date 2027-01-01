@@ -252,7 +252,9 @@ final class BootStats {
     synchronized String timings() {
         return "guest_files_ms=" + elapsed(guestFilesReady) + " gpu_probe_ms=" + elapsed(gpuProbeFinished)
                 + " kernel_started_ms=" + elapsed(launched) + " panel_connected_ms=" + elapsed(connected)
-                + " first_frame_sample_ms=" + elapsed(first) + " home_ready_ms=" + elapsed(ready);
+                + " first_frame_sample_ms=" + elapsed(first) + " home_ready_ms=" + elapsed(ready)
+                + " last_frame_sample_ms=" + elapsed(last) + " fps_sample_ms=" + elapsed(sampled)
+                + " sampled_fps=" + (fps < 0 ? "-" : Long.toString(fps));
     }
 
     private String elapsed(long time) {
