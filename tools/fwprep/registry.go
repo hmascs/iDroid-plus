@@ -242,6 +242,17 @@ var phoneAdded = map[string][]kv{
 		{"effective-security-mode-ap", vData(u32(1))},
 		{"effective-security-mode-sep", vData(u32(1))},
 	},
+	// iDroid's serial and ECID are random (device_identity.go), so the device can never pass
+	// online activation with Apple; it must "hactivate" (skip activation) the way a
+	// production-fused-demoted device does, or SpringBoard stays in Setup. The demoted chosen
+	// fuse state above is enough for 27.2.1's mobileactivationd, but 18.6.2's reads
+	// should_hactivate = 0 from the same fuses. mobileactivationd's -[DeviceType init] also
+	// reads IODeviceTree:/product allow-hactivation as an unconditional override that forces
+	// should_hactivate = 1; setting it hactivates every supported version (redundant on 27,
+	// required on 18). Key name and effect observed in mobileactivationd, not copied from it.
+	"product": {
+		{"allow-hactivation", vData(u32(1))},
+	},
 }
 
 // What differs on a watch (Watch7,1: S9, board 8): the chip, and a panel at @2x. Set by
