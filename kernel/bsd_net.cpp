@@ -6684,15 +6684,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
       if (!e && dst.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(dst);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Other clients must be able to try their own UDP path.
-      if (!e && dst.storage.ss_family == AF_INET && port_443(dst) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
-        int type;
-        socklen_t length = sizeof type;
-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
-          e = d::err(ENETUNREACH);
-      }
+      // iOS apps and daemons (WebKit, cloudd, nsurlsessiond, AppStore, amsengagementd) stall
+      // or hit ENOPROTOOPT on UDP 443 QUIC without NECP flow registrations or functional
+      // HTTP/3 paths. Refuse non-loopback UDP 443 connects so TCP candidates win immediately.
+      if (!e && quic_udp443_blocked(fd, &dst)) e = d::err(ENETUNREACH);
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
         if (!e && src.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(src);
@@ -6728,6 +6723,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       else {
         bool done = false;
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);
+        else if (n != B_bind && quic_udp443_blocked(fd, &addr)) *out = Sys::fail(d::err(ENETUNREACH));
         else if (done) *out = Sys::ok();
         else if (n == B_bind) *out = bind_guest(fd, addr);
         else *out = lo_connected(fd, addr, connect_socket(fd, addr));
