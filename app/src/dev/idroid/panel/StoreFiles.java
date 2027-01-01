@@ -20,7 +20,8 @@ final class StoreFiles {
                 "idroid-fphooks.dylib", "idroid-fpdec", "idroid-ldid")
                 & remove(root, "private/var/idroid/sapd", "anisette_url.txt", "nac_manual.txt",
                         "apple_account_hooks.txt", "inline_hooks.txt", "inline_hooks_off.txt",
-                        ".anisette_url.txt.tmp", ".nac_manual.txt.tmp")
+                        ".anisette_url.txt.tmp", ".apple_account_hooks.txt.tmp",
+                        ".nac_manual.txt.tmp")
                 & remove(root, "private/var/tmp", "akd_gsa_body.plist",
                         "idroid-nac-request.json", "idroid-nac-signature.json");
     }
