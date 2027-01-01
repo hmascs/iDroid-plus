@@ -336,11 +336,19 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         val advanced = buildList {
             if (bundled) {
                 val drivers = Gpu.driverModes(a)
-                val driver = drivers.indexOf(Gpu.DriverMode.current(a)).coerceAtLeast(0)
+                val preferred = Gpu.DriverMode.current(a)
+                val driver = drivers.indexOf(preferred).coerceAtLeast(0)
                 add(ChoiceItem(
                     text(R.string.settings_gpu_driver), text(drivers[driver].label),
-                    { drivers.map { Option(text(it.label)) } }, driver,
-                    keywords = "gpu driver vulkan adreno mali mesa turnip panvk 骁龙 显卡 驱动",
+                    { drivers.map { mode ->
+                        val detail = when (mode) {
+                            Gpu.DriverMode.SYSTEM -> text(R.string.graphics_system_detail)
+                            Gpu.DriverMode.AUTO -> text(R.string.graphics_auto_detail)
+                            else -> null
+                        }
+                        Option(text(mode.label), detail)
+                    } }, driver,
+                    keywords = "gpu driver vulkan adreno mali mesa turnip panvk white screen missing labels 骁龙 显卡 驱动 白屏 缺字 图标文字",
                 ) { drivers[it].save(a); a.changed() })
             }
             if (turnipCapable) {
@@ -355,7 +363,11 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         add(Section(
             advanced,
             header = text(R.string.settings_advanced_graphics),
-            footer = if (turnipCapable) text(R.string.settings_turnip_help) else null,
+            footer = if (turnipCapable) {
+                if (bundled && Gpu.DriverMode.current(a) == Gpu.DriverMode.TURNIP)
+                    text(R.string.graphics_white_screen_help) + "\n\n" + text(R.string.settings_turnip_help)
+                else text(R.string.settings_turnip_help)
+            } else null,
         ))
     }
 

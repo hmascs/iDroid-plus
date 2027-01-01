@@ -160,6 +160,37 @@ class GlassScreenTest {
         }
     }
 
+    @Test fun whiteScreenHelpFollowsDriverChoice() {
+        val app = RuntimeEnvironment.getApplication()
+        val lib = File(app.applicationInfo.nativeLibraryDir)
+        // Only availability is probed. The window never loads either file.
+        val bundled = listOf(File(lib, "libidroid_vulkan.so"), File(lib, Gpu.TURNIP))
+        val previous = Gpu.DriverMode.current(app)
+        val mode = Gpu.TurnipMode.current(app)
+        try {
+            bundled.forEach { assertTrue(it.createNewFile()) }
+            Gpu.DriverMode.TURNIP.save(app)
+            val intent = Intent(app, SettingsActivity::class.java).putExtra("page", "DISPLAY")
+            Robolectric.buildActivity(SettingsActivity::class.java, intent).setup().use { controller ->
+                val activity = controller.get()
+                val display = DisplayPage(activity)
+                val hint = activity.getString(R.string.graphics_white_screen_help)
+                val group = display.sections().single { it.footer?.contains(hint) == true }
+                val driver = group.items.filterIsInstance<dev.idroid.panel.ui.ChoiceItem>().single { it.title == activity.getString(R.string.settings_gpu_driver) }
+                val system = driver.options().indexOfFirst { it.label == activity.getString(R.string.settings_gpu_driver_system) }
+                assertTrue(system >= 0)
+                driver.onPick(system)
+                settle()
+                assertEquals(Gpu.DriverMode.SYSTEM, Gpu.DriverMode.current(activity))
+                assertTrue(display.sections().none { it.footer?.contains(hint) == true })
+                assertEquals(mode, Gpu.TurnipMode.current(activity))
+            }
+        } finally {
+            previous.save(app)
+            bundled.forEach { it.delete() }
+        }
+    }
+
     @Test fun displayLayoutChoice() {
         val app = RuntimeEnvironment.getApplication()
         val intent = Intent(app, SettingsActivity::class.java).putExtra("page", "DISPLAY")

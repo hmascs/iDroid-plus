@@ -30,4 +30,7 @@
     <string name="ui_restarting">Restarting the system…</string>
     <string name="history_unreadable">Could not load installation history.</string>
     <string name="setup_check_failed">Could not read the setup status.</string>
+    <string name="graphics_white_screen_help">If labels disappear or apps open to a white screen, try System driver and restart the guest. You can switch back to Turnip here.</string>
+    <string name="graphics_system_detail">Try the built-in driver first. A bundled driver may take over if startup fails.</string>
+    <string name="graphics_auto_detail">iDroid can reuse a driver that worked on an earlier start.</string>
 </resources>

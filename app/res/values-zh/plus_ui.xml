@@ -30,4 +30,7 @@
     <string name="ui_restarting">正在重新启动系统…</string>
     <string name="history_unreadable">无法读取安装记录。</string>
     <string name="setup_check_failed">无法读取设置进度。</string>
+    <string name="graphics_white_screen_help">如果图标名称消失或打开应用后白屏，可选择“系统驱动”并重启客体。需要时可在这里切回 Turnip。</string>
+    <string name="graphics_system_detail">优先使用手机自带的驱动。启动失败时可能回退到内置驱动。</string>
+    <string name="graphics_auto_detail">可复用上次启动成功的驱动。</string>
 </resources>
