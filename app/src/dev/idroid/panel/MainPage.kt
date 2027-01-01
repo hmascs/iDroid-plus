@@ -70,25 +70,60 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
         }.toMutableList()
         val pending = PhoneSystems.pendingInstall(a)
         if (pending != null) {
-            val version = profile.release(pending)?.version ?: pending
+            val release = profile.release(pending)
+            val version = release?.version ?: pending
+            val total = release?.downloadTotal() ?: 0L
             val status = FirmwareInstall.status
-            val detail = when (status.phase) {
-                FirmwareInstall.Phase.RUNNING -> FirmwareInstall.stepText(a, status.step)
-                FirmwareInstall.Phase.FAILED -> status.error ?: a.getString(R.string.install_failed, pending)
+            val download = FirmwareDownload.status
+            val running = DownloadService.running() || DownloadService.installing()
+            val detail = when {
+                status.phase == FirmwareInstall.Phase.RUNNING -> FirmwareInstall.stepText(a, status.step)
+                status.phase == FirmwareInstall.Phase.FAILED -> status.error ?: a.getString(R.string.install_failed, pending)
+                DownloadService.installing() -> FirmwareInstall.stepText(a, status.step)
+                download.phase == FirmwareDownload.Phase.DOWNLOADING && total > 0 ->
+                    a.getString(R.string.firmware_progress, Setup.bytes(download.done), Setup.bytes(total)) +
+                        if (download.speed > 0) " · " + a.getString(R.string.firmware_speed,
+                            Setup.bytes(download.speed.toLong()),
+                            Setup.duration(a, ((total - download.done).coerceAtLeast(0) / download.speed).toLong()))
+                        else ""
+                download.phase == FirmwareDownload.Phase.WAITING && download.metered ->
+                    a.getString(R.string.firmware_waiting_wifi, a.getString(R.string.firmware_resume))
+                download.phase == FirmwareDownload.Phase.WAITING -> a.getString(R.string.firmware_waiting, download.retryIn)
+                download.phase == FirmwareDownload.Phase.VERIFYING -> a.getString(R.string.firmware_verifying)
+                download.phase == FirmwareDownload.Phase.PAUSED -> a.getString(R.string.firmware_paused)
+                download.phase == FirmwareDownload.Phase.FAILED ->
+                    a.getString(R.string.firmware_error,
+                        if (download.noSpace) a.getString(R.string.firmware_no_space) else download.error ?: "")
+                download.phase == FirmwareDownload.Phase.DONE -> a.getString(R.string.firmware_downloaded)
+                running -> a.getString(R.string.firmware_connecting)
                 else -> a.getString(R.string.settings_system_pending_waiting)
             }
+            val failed = status.phase == FirmwareInstall.Phase.FAILED ||
+                (download.phase == FirmwareDownload.Phase.FAILED && !running)
             rows += RowItem(
                 a.getString(R.string.settings_system_pending, version), detail,
-                mark = if (status.phase == FirmwareInstall.Phase.FAILED) Mark.FAILED
-                    else if (status.phase == FirmwareInstall.Phase.RUNNING) Mark.BUSY else Mark.NEXT,
+                mark = when {
+                    failed -> Mark.FAILED
+                    status.phase == FirmwareInstall.Phase.RUNNING || running -> Mark.BUSY
+                    else -> Mark.NEXT
+                },
                 enabled = !DownloadService.running(),
                 keywords = "system install pending 安装 取消",
             ) {
                 if (!DownloadService.running()) {
-                    PhoneSystems.cancelInstall(a, pending)
-                    FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
-                    FirmwareInstall.status.error = null
-                    a.changed()
+                    Dialogs.builder(a)
+                        .setTitle(a.getString(R.string.settings_system_pending_title, version))
+                        .setMessage(detail)
+                        .setNegativeButton(R.string.settings_system_pending_cancel) { _, _ ->
+                            PhoneSystems.cancelInstall(a, pending)
+                            FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
+                            FirmwareInstall.status.error = null
+                            a.changed()
+                        }
+                        .setPositiveButton(R.string.firmware_resume) { _, _ ->
+                            if (release != null) a.resumeIos18(release)
+                        }
+                        .show()
                 }
             }
         } else {

@@ -366,12 +366,22 @@ internal fun SettingsActivity.installIos18(release: FirmwareRelease) {
         .setNegativeButton(android.R.string.cancel, null).show()
 }
 
+internal fun SettingsActivity.resumeIos18(release: FirmwareRelease) {
+    startIos18Download(release)
+}
+
 private fun SettingsActivity.startIos18Download(release: FirmwareRelease) {
     fun begin(anyNetwork: Boolean) {
         if (DownloadService.running() || DownloadService.cleaning() || systemBusy) return
         val app = applicationContext
         if (!PhoneSystems.beginInstall(app, release.build)) {
             Notices.show(this, R.string.settings_system_install_unavailable)
+            return
+        }
+        if (!Setup.slotStorageOk(app, false)) {
+            PhoneSystems.cancelInstall(app, release.build)
+            Notices.show(this, getString(R.string.settings_system_install_no_space,
+                Setup.bytes(Setup.slotStorageNeeded(app, false))))
             return
         }
         FirmwareDownload.resetStatus()

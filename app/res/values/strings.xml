@@ -222,6 +222,9 @@
     <string name="settings_system_install_18_local">Choose local IPSW</string>
     <string name="settings_system_install_18_local_detail">Pick a downloaded iPhone 14 / 14 Plus 18.6.2 (22G100) IPSW</string>
     <string name="settings_system_install_18_metered">This is a metered connection. Download iOS 18.6.2 (%1$s) anyway?</string>
+    <string name="settings_system_install_no_space">Not enough free storage to add another system. About %1$s is needed; free some space and try again.</string>
+    <string name="settings_system_pending_title">Install iOS %1$s</string>
+    <string name="settings_system_pending_cancel">Cancel install</string>
     <string name="settings_system_install_18_started">Downloading iOS %1$s. Choose it on the main page once installed.</string>
 <string name="settings_search_hint">Search settings</string>
 <string name="settings_search_empty">No matching settings</string>

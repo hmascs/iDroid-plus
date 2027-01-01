@@ -113,7 +113,15 @@ final class PhoneSystems {
     /** The target of an install under way into a new slot, or null. */
     static String pendingInstall(Context c) {
         String build = prefs(c).getString(key(c, INSTALL), null);
-        return validKey(build) && !build.isEmpty() ? build : null;
+        if (!validKey(build) || build.isEmpty()) return null;
+        // The app may end after the root is in place but before finishedInstall: the slot is
+        // installed then, so the request has served and must not hold the main page or a
+        // later download in the pending state.
+        if (installedAt(slotHome(c, build))) {
+            prefs(c).edit().remove(key(c, INSTALL)).apply();
+            return null;
+        }
+        return build;
     }
 
     /** Where a download or install writes: the pending new slot, or the active system. */
@@ -281,6 +289,12 @@ final class PhoneSystems {
         }
         if (!beginInstall(a, build)) {
             Notices.show(a, R.string.settings_system_install_unavailable);
+            return;
+        }
+        if (!Setup.slotStorageOk(a, true)) {
+            cancelInstall(a, build);
+            Notices.show(a, a.getString(R.string.settings_system_install_no_space,
+                    Setup.bytes(Setup.slotStorageNeeded(a, true))));
             return;
         }
         if (!DownloadService.startLocal(a, uri)) {
