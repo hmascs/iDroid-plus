@@ -3352,6 +3352,11 @@ static void test_keystore() {
     expect("AppleKeyStore selector 8 per-user handle aliases same keybag", r, 0);
     expect("AppleKeyStore selector 9 unlock after per-user lock",
            call(9, 0, &p), 0);
+    // keybagd 走 selector 12/13（unlock_bag/lock_bag），不是 selector 9；两者必须操作同一份 keybag。
+    expect("AppleKeyStore selector 13 lock bag",
+           call_method(conn, 13, {1}, nullptr, 0, 0).ret, 0);
+    expect("AppleKeyStore selector 12 unlock bag empty passcode",
+           call_method(conn, 12, {1, 0, 0, 0, 0}, nullptr, 0, 0).ret, 0);
   }
   // selector 7 lock state (no passcode: 2|4) and selector 42 verify on a passcode-less device.
   {
@@ -3783,6 +3788,22 @@ static void test_acm_vault_across_processes() {
     return v;
   };
   expect("ACM vault: keybag shows passcode set", bits(), 4u);
+
+  // keybagd 锁屏/解锁走 selector 13/12（lock_bag/unlock_bag）：锁后 keybag 必须真正进入
+  // 锁定态并落盘，随后用原始密码经 selector 12 解锁恢复 unlocked_since_boot 位。
+  expect("ACM vault: lock bag with selector 13",
+         call_method(aks, 13, {1}, nullptr, 0, 0).ret, 0);
+  expect("ACM vault: selector 13 locked keybag", bits(), 5u);
+  void* pwmem = alloc_guest_ool(64);
+  if (pwmem) {
+    memcpy(pwmem, "654321", 6);
+    expect("ACM vault: selector 12 unlock bag with passcode",
+           call_method(aks, 12, {1, reinterpret_cast<uint64_t>(pwmem), 6, 0, 0}, nullptr, 0, 0)
+               .ret,
+           0);
+    expect("ACM vault: selector 12 unlocked keybag", bits(), 4u);
+    munmap(pwmem, 64);
+  }
 
   // selector 42 带 ACM 句柄校验密码 → 上下文在 300 秒窗口内被标记为已验证。
   auto acm_command = [](uint8_t id) {

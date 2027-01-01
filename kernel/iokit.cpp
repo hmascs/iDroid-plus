@@ -999,6 +999,76 @@ static bool sep_guest_read(uint64_t addr, uint64_t len, std::vector<uint8_t>& ou
   return trap::copy_in(out.data(), addr, static_cast<size_t>(len));
 }
 
+void aks_publish_lock_state();
+
+// 从一次 AKS unlock 的密码参数解析明文密码。is_acm 时 ptr 指向 16 字节 ACM 上下文句柄，
+// 需要从软件凭据库取出此前由 ACMContextSetData 写入的密码；查不到时返回
+// acm_unresolved=true，由调用方在有密码设备上 fail-closed。
+static bool aks_read_unlock_secret(uint64_t ptr, uint64_t len, bool is_acm,
+                                   std::vector<uint8_t>& pwd, bool& acm_unresolved) {
+  pwd.clear();
+  acm_unresolved = false;
+  if (!len) return true;
+  if (!ptr) return false;
+  if (is_acm) {
+    if (len != sep::kCredentialIdSize) {
+      acm_unresolved = true;
+      return true;
+    }
+    std::vector<uint8_t> handle;
+    if (!sep_guest_read(ptr, len, handle, sep::kCredentialIdSize)) return false;
+    if (!sep_scrd_get_passcode(handle.data(), pwd)) acm_unresolved = true;
+    return true;
+  }
+  if (len > sep::kMaxPasscode) return false;
+  return sep_guest_read(ptr, len, pwd, sep::kMaxPasscode);
+}
+
+// selector 9（unlock_device）与 selector 12（unlock_bag）共用：校验密码并解锁同一份
+// 单用户 keybag，成功清除失败计数并广播锁状态；失败按退避阶梯落盘。
+static int32_t aks_unlock_keybag_with_secret(std::vector<uint8_t> pwd, bool acm_unresolved) {
+  if (acm_unresolved) {
+    bool has_passcode = false;
+    {
+      shm::Hold hold(g_sep->keybag_lock);
+      has_passcode = sep_keybag().passcode_set();
+    }
+    if (has_passcode) return aks::kReturnNotPermitted;
+    pwd.clear();  // 无密码设备：无效 ACM 句柄按空密码处理
+  }
+  int32_t ret = 0;
+  {
+    shm::Hold hold(g_sep->keybag_lock);
+    const uint64_t now = sep_now_seconds();
+    const bool blocked_before = sep_keybag().backoff_seconds(now) > 0;
+    ret = sep_keybag().unlock(sep_device_root(), pwd.data(), pwd.size(), now);
+    ret = aks_map_keybag_result(ret, blocked_before);
+    sep_keybag_save_locked();  // 成功清计数、失败记退避，两者都要跨重启保留
+  }
+  if (!ret) aks_publish_lock_state();
+  return ret;
+}
+
+// selector 8/32（lock_device）与 selector 13（lock_bag）共用：锁 keybag、落盘、
+// 广播锁状态并清掉此前由 SEP 验证过的 ACM 密码上下文。
+static int32_t aks_lock_keybag(uint64_t handle) {
+  int32_t ret = 0;
+  {
+    shm::Hold hold(g_sep->keybag_lock);
+    ret = sep_keybag().lock(handle);
+    if (!ret) sep_keybag_save_locked();
+  }
+  if (!ret) {
+    aks_publish_lock_state();
+    std::vector<uint8_t> scrd_out;
+    sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
+  }
+  return ret;
+}
+
+
+
+
 
 int add_node(const Value& v, int parent) {
   int idx = static_cast<int>(g_nodes.size());
@@ -8779,17 +8849,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       } else if (cls == "AppleKeyStore" && (selector == 8 || selector == 32)) {
         // aks_lock_device(device)/aks_lock_device_now：无密码设备只记录 latch，不影响解封。
         if (scalars.size() != 1 || scalar_out != 0) { out.ret = kIOReturnBadArgument; return true; }
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          out.ret = sep_keybag().lock(scalars[0]);
-          if (!out.ret) sep_keybag_save_locked();
-        }
-        if (!out.ret) aks_publish_lock_state();
-        if (!out.ret) {
-          // 锁屏后先前由 SEP 验证过的 ACM 密码上下文不再复用，调用方须重新校验。
-          std::vector<uint8_t> scrd_out;
-          sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
-        }
+        out.ret = aks_lock_keybag(scalars[0]);
+        if (out.ret) return true;
+      } else if (cls == "AppleKeyStore" && selector == 13) {
+        // aks_lock_bag(handle)：keybagd 锁屏/卸载会话时调用，和 lock_device 操作同一份
+        // 单用户 keybag，避免前面只处理 selector 8/32 时锁屏不落盘、不广播状态。
+        if (scalars.size() != 1) { out.ret = kIOReturnBadArgument; return true; }
+        out.ret = aks_lock_keybag(scalars[0]);
+        scalar_out = 0;
         if (out.ret) return true;
       } else if (cls == "AppleKeyStore" && selector == 9) {
         // aks_unlock_device(handle, passcode, passcode_len, isACM)：密码可由标量给出 guest
@@ -8799,55 +8866,43 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         std::vector<uint8_t> pwd;
         bool read_ok = true;
         bool acm_unresolved = false;
-        if (scalars.size() >= 3 && scalars[1]) {
-          const uint64_t ptr = scalars[1], len = scalars[2];
-          const bool is_acm = scalars.size() >= 4 && scalars[3] != 0;
-          if (!len) {
-            pwd.clear();
-          } else if (is_acm) {
-            if (len == sep::kCredentialIdSize) {
-              std::vector<uint8_t> handle;
-              if (!sep_guest_read(ptr, len, handle, sep::kCredentialIdSize)) {
-                read_ok = false;
-              } else if (!sep_scrd_get_passcode(handle.data(), pwd)) {
-                acm_unresolved = true;
-              }
-            } else {
-              acm_unresolved = true;
-            }
-          } else {
-            read_ok = sep_guest_read(ptr, len, pwd);
-          }
+        if (scalars.size() >= 3 && (scalars[1] || scalars[2])) {
+          read_ok = aks_read_unlock_secret(scalars[1], scalars[2],
+                                           scalars.size() >= 4 && scalars[3] != 0, pwd,
+                                           acm_unresolved);
         } else if (!inband.empty()) {
           if (inband.size() <= sep::kMaxPasscode)
             pwd.assign(inband.begin(), inband.end());
           else
             read_ok = false;
         }
+        scalar_out = 0;
         if (!read_ok) { out.ret = kIOReturnBadArgument; return true; }
-        if (acm_unresolved) {
-          bool has_passcode = false;
-          {
-            shm::Hold hold(g_sep->keybag_lock);
-            has_passcode = sep_keybag().passcode_set();
-          }
-          if (has_passcode) {
-            out.ret = aks::kReturnNotPermitted;
-            return true;
-          }
-          pwd.clear();  // 无密码设备：无效 ACM 句柄按空密码处理
-        }
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          const uint64_t now = sep_now_seconds();
-          const bool blocked_before = sep_keybag().backoff_seconds(now) > 0;
-          out.ret = sep_keybag().unlock(sep_device_root(), pwd.data(), pwd.size(), now);
-          out.ret = aks_map_keybag_result(out.ret, blocked_before);
-          sep_keybag_save_locked();  // 成功清计数、失败记退避，两者都要跨重启保留
+        out.ret = aks_unlock_keybag_with_secret(std::move(pwd), acm_unresolved);
+        if (out.ret) return true;
+      } else if (cls == "AppleKeyStore" && selector == 12) {
+        // aks_unlock_bag(handle, secret, len, isACM[, opts])：keybagd/MobileKeyBag 的
+        // MKBKeyBagUnlockWithACM 走这个 selector（不是 selector 9）。旧实现未处理它，
+        // 落到通配零返回：keybagd 以为解锁成功，软件 keybag 却仍停在锁定态，导致
+        // 设置密码/密码解锁/指纹空口令消费全部失败。与 unlock_device 共用密码校验。
+        std::vector<uint8_t> pwd;
+        bool read_ok = true;
+        bool acm_unresolved = false;
+        if (scalars.size() < 3) { out.ret = kIOReturnBadArgument; return true; }
+        const bool is_acm = (scalars.size() >= 4 && scalars[3] != 0) ||
+                            (scalars.size() >= 5 && (scalars[4] & 1u) != 0);
+        if (scalars[1] || scalars[2]) {
+          read_ok = aks_read_unlock_secret(scalars[1], scalars[2], is_acm, pwd, acm_unresolved);
+        } else if (!inband.empty()) {
+          if (inband.size() <= sep::kMaxPasscode)
+            pwd.assign(inband.begin(), inband.end());
+          else
+            read_ok = false;
         }
         scalar_out = 0;
+        if (!read_ok) { out.ret = kIOReturnBadArgument; return true; }
+        out.ret = aks_unlock_keybag_with_secret(std::move(pwd), acm_unresolved);
         if (out.ret) return true;
-        aks_publish_lock_state();
       } else if (cls == "AppleKeyStore" && selector == 15) {
         // aks_change_secret / set passcode：7..12 个标量（真实 libaks 会要求 1 个标量输出）
         //   handle, s1, s2, old(ptr,len), new(ptr,len), [blob(ptr,len)], [pair4(ptr,len)],

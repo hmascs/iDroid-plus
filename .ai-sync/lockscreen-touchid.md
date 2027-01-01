@@ -178,3 +178,9 @@
 - 27.3 补丁表逐项对照 27.2 后补上 `FileProviderDaemon -[FPDDomain shouldDisconnectWithStartupError]`（`0x1DA759954` → b `0x1DA75992C`，原字 `0xB4FFFEE0`，sum 与 24B156 相同 `374e02ce…`；`.23` 子缓存）；27.2 的 3 条 PosterBoard contentsURL 补丁在 27.3 由系统自身检查覆盖，快照绘制由 `posterSnapshotAt(poster273)` 保留；`phoneCachePatchVersion` 升 `phone-17-plus1`。
 - 真缓存审计：新增 `tools/fwprep/cache_audit_test.go`（env `IDROID_CACHE_DIR`，未设跳过），按 fwprep 的 expect/sum 语义核对每条静态补丁及 7 组相机 inventory 变体。24B156 iPhone14,7（UUID `2031cc2c…`，重新完整下载 24B156 OS cryptex + 解密 + 提取 `com.apple.dyld`）：`AUDIT total=55 ok=55 bad=0`、相机 7 组全过；24C101 iPhone14,7（`00bb6247…`）：`AUDIT total=52 ok=52 bad=0`、相机 7 组全过。`./with-apfs.sh test ./...` 全通过（`TestPhoneCacheBuildIsolation` 27.3 静态数 50→51）。
 - 文档：`docs/touch-id.md` 补主开关统一说明和 27.2.1/27.3.1 对齐/审计结果。仍未真机验证，未构建 APK（无 Android SDK/Xcode）。
+
+## 2027-01-01 继续修复指纹/锁屏密码：补 selector 12/13（lock_bag / unlock_bag）
+
+- 根因：对照 24B156 `AppleKeyStore`/`MobileKeyBag` 反汇编，`keybagd` 的 `MKBKeyBagUnlockWithACM` 调 `_aks_unlock_bag_with_acm` → AppleKeyStore selector 12（5 标量 `handle, secret, len, isACM, opts`），锁屏调 `_aks_lock_bag` → selector 13。内核此前只有 selector 8/32 lock_device 与 selector 9 unlock_device，selector 12/13 被通配兜底当成成功、无任何 keybag 状态变化：keybagd 认为已解锁/已锁定，而软件 keybag 仍保持旧状态，导致设置密码后无法解锁、密码解锁失败、指纹 `BioUnlocked` 领空口令也无效。
+- 修复（`kernel/iokit.cpp`）：抽 `aks_read_unlock_secret`/`aks_unlock_keybag_with_secret`/`aks_lock_keybag`，selector 9/12 共用密码/ACM 句柄解析与解锁落盘通知，selector 8/32/13 共用锁定落盘通知与清除 ACM 验证态；selector 12 兼容 4/5 标量（`opts` 最低位也可表示 isACM）。
+- 测试：`tests/host/iokittest.cpp` 增加 selector 13→12 无密码往返与 ACM 设密后 13 锁（bits=5）→12 原始密码解锁（bits=4）断言；`ANDROID_NDK=/home/user/ndk/android-ndk-r29 scripts/test-host.sh build` 编译全通过（x86 本机无法运行 arm64 二进制，未真机验证；未构建/推送 APK）。
