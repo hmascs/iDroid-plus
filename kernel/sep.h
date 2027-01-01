@@ -765,9 +765,7 @@ class CredentialVault {
     const int idx = find(id);
     if (idx < 0) return false;
     const CredentialContext& c = ctxs_[idx];
-    const bool same = c.type == type;
-    const bool pass_alias = is_passcode_cred_type(c.type) && is_passcode_cred_type(type);
-    if (c.len == 0 || !(same || pass_alias) || c.len > out_cap || !out) return false;
+    if (c.len == 0 || c.type != type || c.len > out_cap || !out) return false;
     memcpy(out, c.data, c.len);
     out_len = c.len;
     return true;

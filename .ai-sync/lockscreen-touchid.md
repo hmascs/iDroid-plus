@@ -162,3 +162,11 @@
 - 兼容性处理：selector 42 仍保留旧 inband-only（标量数 < 5）的 slot0 空+slot1 句柄兼容，但真实 5 标量 ABI 只把 slot1 当验证后挂载密码的 ACM 上下文；selector 42 非 ACM 验证成功后仍按 slot1 写回 type 5 并 `MarkVerified`。
 - 补齐 27.2.1 ACM 客户端可能用到的命令：`0x0d ContainsPassphraseCredentialWithPurpose`、`0x10 RemovePassphraseCredentialsByPurposeAndScope`、`0x35 LibCall_ACMContextCopyData`（keybagd 改密时复制凭据），并让 `0x28 ContextSetData` 的 dataType 与 GetData 一致地取低 16 位。
 - 本地验证：`akstest`、`septest`、`acmtest`、`biometrictest` 均通过（`SEP_TESTS_DONE failures=0` 等）；`kernel/iokit.cpp` 通过 g++ 语法检查；`tests/host/iokittest.cpp` 中旧错误码断言更新为 `0xe00002ce`。
+
+### 27.3.1（24C101）兼容性核对（同一轮）
+
+- 从 27.3.1 iPhone14,7 IPSW 的 `141-81792-113.dmg.aea` 内提取 `com.apple.dyld` 共享缓存，再抽出 27.3.1 的 `AppleKeyStore`（902,344 B）与 `MobileKeyBag`（272,136 B），与 27.2.1（24B156）逐函数归一化反汇编对比：
+  - `AppleKeyStore`: `_aks_change_secret_with_kek`（selector 15、12 标量）、`_aks_unlock_device_with_acm`（selector 9、4 标量）、`__aks_change_secret_epilogue`（selector 105、4 标量）**逐指令一致**；`__aks_verify_password` 仅有一条字符串地址引用不同（selector 42、5 标量，其余一致）。
+  - `MobileKeyBag`: `_convertAKSErrorToMKB`、`__MKBVerifyPasswordWithContext`、`_MKBKeyBagChangeSecretWithACM`、`_MKBVerifyACMPasswordWithContext` **逐指令一致**，错误码映射（`0xe00002ce`→密码错误、`0xe007c008`→DeviceIsBlocked、`0xe007c015` 特判）在 27.3.1 保持相同。
+- 结论：本轮所有 AKS/ACM 密码与 Touch ID 修复（type 5/7/13 密码凭据、selector 9/15/42/105、ACM 0x0d/0x10/0x35、错误码契约）均为跨 27.2.1/27.3.1 通用的协议层修复，不依赖 27.2.1 私有布局；无需按版本拆分逻辑。Android 侧仍默认 27.2.1，设置中保留带“功能未完全对齐 27.2.1”警告的 27.3.1 可选升级。
+- 同时修复上一提交引入的一处本地测试回归：`CredentialVault::get` 恢复按类型精确匹配，密码别名只在 `get_passcode`（读密码）中按 5→7→13 顺序回退，保证 ACM `Contains(type=7)` 不会在只写入 type=5 时误报存在（`tests/host/iokittest.cpp` 既有断言恢复通过）。
