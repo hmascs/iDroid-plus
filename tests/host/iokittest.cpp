@@ -525,6 +525,7 @@ void copy(const iosurface::Props&, const uint8_t*, Rect, const iosurface::Props&
 
 namespace ipc {
 uint64_t io_interest_create(uint32_t, uint64_t) { abort(); }
+uint64_t io_interest_create_connect(uint32_t, uint64_t) { abort(); }
 uint64_t io_matching_create(uint32_t, uint32_t) { abort(); }
 bool io_interest_alive(uint64_t) { abort(); }
 bool io_interest_notify(uint64_t, uint32_t, const void*, uint32_t) { abort(); }

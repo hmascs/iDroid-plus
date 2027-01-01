@@ -291,6 +291,9 @@ uint64_t kernel_send(uint32_t dest_name, uint32_t dest_disposition, const uint8_
 // Create the initial notifier right in the kernel. kernel_send transfers it with
 // the registration reply. The watcher holds a weak key.
 uint64_t io_interest_create(uint32_t wake_port, uint64_t service_node);
+// The same for a registration made on an IOConnect (user-client) port: the callback's
+// service argument is a send right to that connection, not to the provider service.
+uint64_t io_interest_create_connect(uint32_t wake_port, uint64_t connect);
 // Matching notifications carry the iterator itself, without a provider descriptor.
 uint64_t io_matching_create(uint32_t wake_port, uint32_t iterator);
 void io_interest_cancel(uint64_t key);

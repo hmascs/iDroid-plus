@@ -7233,16 +7233,26 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
       }
-      if (node >= 0 && g_nodes[node].cls == "AppleKeyStore" && type == "IOGeneralInterest") {
+      // SBFMobileKeyBag (via libaks' AKSEventsRegister) asks for this interest on the
+      // AppleKeyStore service object or on an AppleKeyStore user-client connection; in
+      // the latter case IOKitLib sends the request to the IOConnect port, where serve()
+      // has node == -1 and conn->node names the provider. Accept both forms.
+      const int interest_node = node >= 0 ? node :
+          (kind == Kobj::kIoConnect && conn && conn->node >= 0 &&
+           conn->node < static_cast<int>(g_nodes.size())) ? conn->node : -1;
+      if (interest_node >= 0 && g_nodes[interest_node].cls == "AppleKeyStore" &&
+          type == "IOGeneralInterest") {
         // SBFMobileKeyBag holds one of these to hear kMiniAKSLockStateEvent (0xe3ffd00d)
         // when the keybag moves to BioUnlocked (sls=7) or back; aks_notify_lock_state()
         // delivers it to every registered client.
         std::lock_guard<std::mutex> hold(g_iter_lock);
-        out.reply_notifier = ipc::io_interest_create(rq.ports[0], rq.kobj_data);
+        out.reply_notifier = kind == Kobj::kIoConnect
+            ? ipc::io_interest_create_connect(rq.ports[0], rq.kobj_data)
+            : ipc::io_interest_create(rq.ports[0], rq.kobj_data);
         if (!out.reply_notifier) { out.ret = kIOReturnBadArgument; return true; }
         const uint32_t keybag_seen =
             g_sep ? g_sep->lock_generation.load(std::memory_order_acquire) : 0;
-        Interest c{out.reply_notifier, node, {12, 160, {}}};
+        Interest c{out.reply_notifier, interest_node, {12, 160, {}}};
         memcpy(c.header.refs, refs, sizeof refs);
         g_interest.push_back(c);
         out.ports.push_back(0);
