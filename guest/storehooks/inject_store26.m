@@ -4055,8 +4055,12 @@ rw_sapd_session(void)
 
 	dispatch_once(&onceToken, ^{
 		NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-		cfg.timeoutIntervalForRequest = 16.0;
-		cfg.timeoutIntervalForResource = 20.0;
+		/* Local redwood_anisetted provisions ADI lazily on the first GET / and can take
+		 * tens of seconds on a slow mobile link (GSA lookup + start + finish). Do not
+		 * cut that first request off at 16/20s: a timeout makes the caller fall back to
+		 * native SEP ADI (which fails without SEP) and aborts Apple Account sign-in. */
+		cfg.timeoutIntervalForRequest = 60.0;
+		cfg.timeoutIntervalForResource = 75.0;
 		cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
 		cfg.HTTPShouldUsePipelining = NO;
 		cfg.HTTPShouldSetCookies = NO;
@@ -6873,7 +6877,7 @@ rw_fetch_anisette_headers_ex(bool include_gsa_meta)
 	NSData *respData = nil;
 	for (int attempt = 0; ; attempt++) {
 		status = 0;
-		respData = rw_sync_http_request(rw_sapd_session(), req, 18, 65536u, &status, NULL);
+		respData = rw_sync_http_request(rw_sapd_session(), req, 60, 65536u, &status, NULL);
 		if (!rw_anisette_should_retry_connect(is_loopback, status, attempt)) {
 			break;
 		}
@@ -8142,7 +8146,7 @@ rw_fetch_store_amd_headers(void)
 	NSData *respData = nil;
 	for (int attempt = 0; ; attempt++) {
 		status = 0;
-		respData = rw_sync_http_request(rw_sapd_session(), req, 18, 65536u, &status, NULL);
+		respData = rw_sync_http_request(rw_sapd_session(), req, 60, 65536u, &status, NULL);
 		if (!rw_anisette_should_retry_connect(is_loopback, status, attempt)) {
 			break;
 		}
@@ -8244,7 +8248,7 @@ rw_anisette_loopback_req(NSString *method, NSString *pathSuffix, NSString *conte
 	}
 
 	long respStatus = 0;
-	NSData *respData = rw_sync_http_request(rw_sapd_session(), req, 18, 65536u, &respStatus, NULL);
+	NSData *respData = rw_sync_http_request(rw_sapd_session(), req, 60, 65536u, &respStatus, NULL);
 	t_in_anisette_fetch--;
 
 	if (respStatus == 0 || respStatus == 503) {

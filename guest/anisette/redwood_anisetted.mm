@@ -1147,7 +1147,7 @@ mark_bad_ip(struct in_addr a)
 	}
 	(void)found;
 	g_bad_ips[slot].addr = a.s_addr;
-	g_bad_ips[slot].until_ms = now_ms + 600000LL;
+	g_bad_ips[slot].until_ms = now_ms + 120000LL;
 	pthread_mutex_unlock(&g_bad_ip_mu);
 }
 
@@ -1278,16 +1278,27 @@ https_apple_ipv4(NSString *method, NSString *urlStr, NSDictionary *hdrs, NSData 
 		if (good >= 2u) break;
 	}
 	if (g_stop) return nil;
-	if (ips.empty()) {
+	/* Always supplement (and prefer) the guest's system resolver: netd / Private DNS
+	 * returns Apple edge IPs that are actually routable from the active Android network,
+	 * while raw queries to a router or public DNS can return dead or geo-mismatched edges.
+	 * Keep the UDP answers as fallback candidates. */
+	{
+		std::vector<struct in_addr> sys_ips;
 		struct addrinfo hints, *res = NULL;
 		memset(&hints, 0, sizeof(hints));
 		hints.ai_family = AF_INET;
 		hints.ai_socktype = SOCK_STREAM;
 		if (getaddrinfo(host.UTF8String, "443", &hints, &res) == 0 && res) {
 			for (struct addrinfo *p = res; p; p = p->ai_next) {
-				push_unique_ip(ips, ((struct sockaddr_in *)p->ai_addr)->sin_addr);
+				push_unique_ip(sys_ips, ((struct sockaddr_in *)p->ai_addr)->sin_addr);
 			}
 			freeaddrinfo(res);
+		}
+		if (!sys_ips.empty()) {
+			std::vector<struct in_addr> merged;
+			for (const auto &ip : sys_ips) push_unique_ip(merged, ip);
+			for (const auto &ip : ips) push_unique_ip(merged, ip);
+			ips.swap(merged);
 		}
 	}
 
@@ -1299,11 +1310,11 @@ https_apple_ipv4(NSString *method, NSString *urlStr, NSDictionary *hdrs, NSData 
 	 * Pass 2: fallback to blacklisted IPs if all failed. */
 	for (int pass = 0; pass < 2 && ssl == NULL && !g_stop; pass++) {
 		for (const auto &ip : ips) {
-			if (g_stop || tls_attempts >= 4) break;
+			if (g_stop || tls_attempts >= 8) break;
 			bool bad = is_bad_ip(ip);
 			if ((pass == 0 && bad) || (pass == 1 && !bad)) continue;
 			inet_ntop(AF_INET, &ip, ipbuf, sizeof(ipbuf));
-			int cand_fd = connect_nonblock_ms(ip, 443, 1800);
+			int cand_fd = connect_nonblock_ms(ip, 443, 3500);
 			if (cand_fd < 0) {
 				if (pass == 0) mark_bad_ip(ip);
 				continue;
@@ -1356,7 +1367,7 @@ https_apple_ipv4(NSString *method, NSString *urlStr, NSDictionary *hdrs, NSData 
 
 	NSMutableData *raw = [NSMutableData data];
 	uint8_t buf[4096];
-	int64_t read_deadline = rw_ani_monotonic_ms() + 20000LL;
+	int64_t read_deadline = rw_ani_monotonic_ms() + 30000LL;
 	for (;;) {
 		if (g_stop || rw_ani_monotonic_ms() >= read_deadline) {
 			break;
