@@ -532,6 +532,13 @@ var launchdWholeJobLabels = map[string]bool{
 	"com.apple.corespeechd": true,
 }
 
+// The App Store / Apple Account chain depends on apsd's push connection being up from
+// boot. Keep the firmware's eager RunAtLoad/KeepAlive definition on iPhone/iPad instead
+// of turning it into a purely on-demand job; watchOS still disables account services.
+var launchdStoreKeepLabels = map[string]bool{
+	"com.apple.apsd": true,
+}
+
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
 // RunAtLoad/KeepAlive/LaunchEvents preserved). Includes hardware-adjacent daemons whose
 // clients spin-loop or stall backboardd if disabled or deferred.
@@ -925,7 +932,7 @@ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
 					continue
 				}
 			}
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && (label == "com.apple.PineBoard" || label == "com.apple.BreadBoard")) {
+			if launchdCoreKeepLabels[label] || (!watch && launchdStoreKeepLabels[label]) || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && (label == "com.apple.PineBoard" || label == "com.apple.BreadBoard")) {
 				continue
 			}
 			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) {
