@@ -15,6 +15,7 @@ public class Context {
     private final File home;
     public Context(File home) { this.home = home; }
     public File getFilesDir() { return home; }
+    public Context getApplicationContext() { return this; }
     public String getString(int id) { return "busy"; }
 }
 """
@@ -73,6 +74,7 @@ class FirmwareInstall {
     enum Phase { IDLE, FAILED }
     Phase phase = Phase.FAILED;
     String error = "old";
+    static boolean deleteTree(File f) { return true; }
 }
 
 public class TestPhones {
@@ -155,6 +157,15 @@ public class TestPhones {
         assert !plus.latest().matches(0, 49454L, 0xc3efb3ccL);
         assert !plus.latest().matches(0, 51588L, 0x01bce8f1L);
         assert plus.latest().members[0].endsWith("/DeviceTree.d28ap.im4p");
+        FirmwareRelease ios18 = base.release("22G100"), plus18 = plus.release("22G100");
+        assert ios18 != null && ios18.downloadable() && plus18 != null && plus18.downloadable();
+        assert ios18.version.equals("18.6.2") && ios18.ipswUrl.endsWith("iPhone14,7_18.6.2_22G100_Restore.ipsw");
+        assert plus18.ipswUrl.endsWith("iPhone14,8_18.6.2_22G100_Restore.ipsw");
+        assert ios18.matches(0, 50882L, 0x797f3f58L) && ios18.matches(3, 6979321856L, 0x16b671daL);
+        assert plus18.matches(0, 48772L, 0x39227137L) && plus18.matches(3, 6979321856L, 0xa97c9d14L);
+        assert plus18.members[0].endsWith("/DeviceTree.d28ap.im4p");
+        assert !plus18.matches(0, 50882L, 0x797f3f58L);
+        assert ios18.downloadTotal() == 8665311145L && plus18.downloadTotal() == 8665309035L;
         for (int k = 1; k <= 3; ++k) { DownloadService.task = k; busy(c); }
         DownloadService.task = 0;
         Kernel.booted = true; busy(c); Kernel.booted = false;

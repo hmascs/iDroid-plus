@@ -98,7 +98,7 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 			}
 		}
 		selectCodePatches(dir)
-		if activeCacheUUID != tc.uuid || len(activePatches) != tc.static+21 {
+		if activeCacheUUID != tc.uuid || len(activePatches) != tc.static+31 {
 			t.Fatalf("%s: selected %d sites for %s", tc.build, len(activePatches), activeCacheUUID)
 		}
 		used := map[uint64]codePatch{}
@@ -125,6 +125,20 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		}
 		if !used[tc.layout.slot.addr].camera || used[tc.other.slot.addr].camera {
 			t.Fatal("wrong CameraUI layout")
+		}
+		for _, site := range []uint64{
+			tc.layout.superWideSupported.addr, tc.layout.wideDualSupported.addr,
+			tc.layout.dualSupported.addr, tc.layout.tripleCamera.addr,
+		} {
+			if p, ok := used[site]; !ok || !p.camera || len(p.words) != 2 ||
+				p.words[0] != 0x52800020 || p.words[1] != 0xD65F03C0 {
+				t.Fatalf("%s: missing multi-lens capability patch at %#x", tc.build, site)
+			}
+		}
+		for _, site := range []uint64{tc.layout.wideDualSwitch.addr, tc.layout.wideDualStub.addr} {
+			if p, ok := used[site]; !ok || !p.camera {
+				t.Fatalf("%s: missing wide-dual continuous zoom patch at %#x", tc.build, site)
+			}
 		}
 		for _, file := range []string{cpuFile, cpuAppsFile, alwaysFile} {
 			if n := overlay[file]; n < 1 || n > 64 {
@@ -238,17 +252,21 @@ func TestPhone18CacheSelection(t *testing.T) {
 
 func TestPhonePlusInstallTargets(t *testing.T) {
 	for _, tc := range []struct {
-		build, system, cryptex, app string
-		size                        int64
-		treeSize                    uint64
+		build, version, system, cryptex, app string
+		size                                 int64
+		treeSize                             uint64
 	}{
-		{"24B156", "141-10147-223.dmg.aea", "141-10943-234.dmg.aea", "141-08824-252.dmg", 11434857900, 49433},
-		{"24C101", "141-82286-107.dmg.aea", "141-81573-114.dmg.aea", "141-82350-115.dmg", 11564923858, 49434},
+		{"22G100", "18.6.2", "043-19423-102.dmg.aea", "043-19182-102.dmg.aea", "043-18958-102.dmg", 9177265316, 48757},
+		{"24B156", "27.2.1", "141-10147-223.dmg.aea", "141-10943-234.dmg.aea", "141-08824-252.dmg", 11434857900, 49433},
+		{"24C101", "27.3.1", "141-82286-107.dmg.aea", "141-81573-114.dmg.aea", "141-82350-115.dmg", 11564923858, 49434},
 	} {
 		fw, err := installFirmware(phonePlusDevice, tc.build, false)
 		if err != nil || fw.systemImage != tc.system || fw.cryptexImage != tc.cryptex || fw.appCryptexImage != tc.app ||
 			fw.ipswSize != tc.size || fw.deviceTree != "DeviceTree.d28ap.im4p" || fw.deviceTreeSize != tc.treeSize {
 			t.Fatalf("%s: firmware = %+v, err = %v", tc.build, fw, err)
+		}
+		if phoneProfiles[phonePlusDevice][tc.build].version != tc.version {
+			t.Fatalf("%s: version = %s", tc.build, phoneProfiles[phonePlusDevice][tc.build].version)
 		}
 		if _, err = installFirmware(phonePlusDevice, tc.build, true); (err == nil) != (tc.build == phoneBuild) {
 			t.Errorf("upgrade to %s: %v", tc.build, err)

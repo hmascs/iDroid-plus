@@ -81,8 +81,13 @@ int main() {
   assert(!socket_path && daemon("/usr/sbin/bluetoothd") && !daemon("/tmp/bluetoothd"));
   assert(supported("iPhone14,7", "24B156", "/tmp/bt"));
   assert(supported("iPhone14,7", "24C101", "/tmp/bt"));
+  assert(supported("iPhone14,8", "24B156", "/tmp/bt"));
+  assert(supported("iPhone14,8", "24C101", "/tmp/bt"));
+  assert(supported("iPhone18,4", "24B156", "/tmp/bt"));
+  assert(!supported("iPhone18,4", "22G100", "/tmp/bt"));  // 18.6.2 transport not observed yet
   assert(!supported("iPad14,1", "24B156", "/tmp/bt"));
   assert(!supported("iPhone14,7", "other", "/tmp/bt"));
+  assert(!supported("iPhone14,8", "other", "/tmp/bt"));
   assert(!supported("iPhone14,7", "24B156", nullptr));
   assert(!supported("iPhone14,7", "24B156", ""));
   assert(!supported("iPhone14,7", "24B156", "relative"));

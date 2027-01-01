@@ -1243,11 +1243,13 @@ final class CameraLink implements Closeable {
         }
         if (!noUltraWide && cameras.wide != null) {
             JSONObject wide;
+            Float wideDisplay = null;
             if (cameras.wide.zoom != null) {
                 CameraCharacteristics info = cameras.wide.info;
                 Size still = cameras.wide.still;
                 float[] focal = info.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
                 Float zoom = cameras.wide.zoom;
+                wideDisplay = zoom;
                 // The logical camera's stream at its widest zoom: its size, and a focal length
                 // scaled by the ratio. Aperture, pixel size and focus are the ultra wide sensor's
                 // own where Camera2 names it (the widest of the physical cameras), else left out
@@ -1280,7 +1282,11 @@ final class CameraLink implements Closeable {
                 }
             }
             wide.put("opticalZoomMax", CameraSelection.maximum(opticalLenses(manager, cameras.wide)));
-            wide.put("DisplayZoom", "zircon".equals(Build.DEVICE) ? 0.6 : 0.5);
+            // The logical camera's own widest ratio is the real display step; phones that
+            // expose a standalone ultra wide sensor have no ratio to read, so keep the
+            // per-board fallback.
+            wide.put("DisplayZoom", wideDisplay != null && wideDisplay > 0f && wideDisplay < 0.95f
+                    ? wideDisplay : ("zircon".equals(Build.DEVICE) ? 0.6f : 0.5f));
             lenses.put(ULTRA_WIDE, wide);
         }
         if (cameras.tele != null) {
@@ -1290,7 +1296,16 @@ final class CameraLink implements Closeable {
                 Log.w("iDroidCamera", "not exposing " + cameras.tele.id + " as telephoto");
             } else if (zoom == null) {
                 // A dedicated telephoto camera id: its own sensor's geometry and optics.
-                lenses.put(TELEPHOTO, lens(context, cameras.tele, cameras.tele));
+                JSONObject tele = lens(context, cameras.tele, cameras.tele);
+                // CameraUI derives the telephoto zoom stop from the inventory's DisplayZoom.
+                // Without it the firmware's camera capability patches treat the phone as
+                // having no telephoto at all, even though AVFoundation enumerates the lens.
+                float display = relativeDisplayZoom(cameras.tele, cameras.back);
+                if (display > 1.05f && display <= 128f) tele.put("DisplayZoom", display);
+                // There is no longer optical lens behind the telephoto stream. Advertise one
+                // native stop so the provider enables ZoomFactor and crops digitally beyond it.
+                tele.put("opticalZoomMax", 1.0);
+                lenses.put(TELEPHOTO, tele);
             } else {
                 // The logical camera at its telephoto zoom: its size, a focal length scaled
                 // by the ratio, and the longer physical camera's own optics where named.
@@ -1313,6 +1328,8 @@ final class CameraLink implements Closeable {
                         tele.put("LensFNumber", apertures[0]);
                     if (focus != null) tele.put("hasAutoFocus", focus > 0);
                 }
+                tele.put("DisplayZoom", zoom);
+                tele.put("opticalZoomMax", 1.0);
                 lenses.put(TELEPHOTO, tele);
             }
         }
@@ -1329,6 +1346,7 @@ final class CameraLink implements Closeable {
                     CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
             if (focal != null && focal.length > 0) tele.put("FocalLength", focal[0] * 2.0f);
             tele.put("DisplayZoom", 2.0);
+            tele.put("opticalZoomMax", 1.0);
             tele.put("Synthetic", true);
             lenses.put(TELEPHOTO, tele);
         }
@@ -1346,9 +1364,9 @@ final class CameraLink implements Closeable {
     }
 
     /**
-     * The lenses iOS should see: the user's selected set, or every detected lens except the
-     * telephoto when no choice has been made yet. Recover one rear lens when an old
-     * selection no longer exists on this device.
+     * The lenses iOS should see: the user's selected set, or every detected lens when no
+     * choice has been made yet. Recover one rear lens when an old selection no longer
+     * exists on this device.
      */
     static java.util.Set<String> enabledLenses(Context context, java.util.Set<String> detected) {
         android.content.SharedPreferences prefs =
@@ -1357,8 +1375,7 @@ final class CameraLink implements Closeable {
         java.util.Set<String> active = new java.util.LinkedHashSet<>();
         for (String name : LENS_ORDER) {
             if (!detected.contains(name)) continue;
-            if (selected == null ? !name.equals(TELEPHOTO) : selected.contains(name))
-                active.add(name);
+            if (selected == null || selected.contains(name)) active.add(name);
         }
         if (!active.contains(BACK) && !active.contains(ULTRA_WIDE) && !active.contains(TELEPHOTO)) {
             for (String rear : new String[]{BACK, ULTRA_WIDE, TELEPHOTO}) {
@@ -1569,6 +1586,15 @@ final class CameraLink implements Closeable {
         SizeF sensor = info.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);
         return f == null || f.length == 0 || sensor == null ? 0
                 : CameraSelection.relativeField(f[0], sensor.getWidth(), sensor.getHeight());
+    }
+
+    /** Optical magnification of a dedicated lens relative to the wide camera, or 0 if unknown. */
+    private static float relativeDisplayZoom(Source lens, Source reference) {
+        if (lens == null || reference == null) return 0;
+        float l = field(lens.info), r = field(reference.info);
+        if (l > 0 && r > 0) return l / r;
+        float fl = focalOf(lens.info), fr = focalOf(reference.info);
+        return fl > 0 && fr > 0 ? fl / fr : 0;
     }
 
     private static List<Lens> opticalLenses(CameraManager manager, Source source) {

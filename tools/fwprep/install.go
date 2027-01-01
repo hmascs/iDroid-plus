@@ -250,7 +250,7 @@ func install(args []string) error {
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	build := fl.String("build", "", "target iPhone build (24B156, 24C101 or 22G100, defaults to 24C101)")
-	version := fl.String("version", "", "an older system of the device's (iPhone14,7: 18.6.2, the same as -build 22G100)")
+	version := fl.String("version", "", "an older system of the device's (18.6.2, the same as -build 22G100)")
 	host := optionFlags(fl)
 	fl.Parse(args)
 	if *version != "" {

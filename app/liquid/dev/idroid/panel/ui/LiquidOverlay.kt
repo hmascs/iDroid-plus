@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.kyant.capsule.ContinuousRoundedRectangle
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioFlingBehavior
 import io.github.neoruaa.glasmio.ui.GlasmioActionSheet
 import io.github.neoruaa.glasmio.ui.GlasmioActionSheetContent
@@ -38,6 +39,9 @@ import io.github.neoruaa.glasmio.ui.GlasmioEditableText
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertSurface
 import io.github.neoruaa.glasmio.ui.GlasmioSheetSurface
+
+/** Every sheet and alert uses the same continuous corner radius on all four corners. */
+private val ModalShape = ContinuousRoundedRectangle(34.dp)
 
 /** Keep the glass and its corners stationary as long lists scroll. In a short window
  * the title must scroll too, or the keyboard can leave no space for the last action. */
@@ -50,10 +54,12 @@ internal fun ModalSurface(
     val short = maxHeight < 224.dp * font || title.length > 45 || title.contains('\n')
     val body = Modifier.fillMaxWidth().verticalScroll(scroll, flingBehavior = rememberGlasmioFlingBehavior())
     when {
-        sheet && short -> GlasmioSheetSurface {
+        sheet && short -> GlasmioSheetSurface(shape = ModalShape) {
             GlasmioActionSheetContent(title, body, showHandle = cancelable, content = content)
         }
-        sheet -> GlasmioActionSheet(title, showHandle = cancelable) { Column(body, content = content) }
+        sheet -> GlasmioActionSheet(title, shape = ModalShape, showHandle = cancelable) {
+            Column(body, content = content)
+        }
         short || title.isBlank() -> GlasmioAlertSurface(title = title, titleContent = {
             Column(body) {
                 if (title.isNotBlank()) Text(title, Modifier.semantics { heading() }.padding(bottom = 16.dp), Type.alertTitle)

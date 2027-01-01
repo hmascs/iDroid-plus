@@ -25,7 +25,7 @@ internal fun ModalSurface(
     title: String, sheet: Boolean, cancelable: Boolean, scroll: ScrollState,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(32.dp)
+    val shape = RoundedCornerShape(34.dp)
     val surface = if (LocalBackdrop.current != null) Modifier.popping(shape) {} else Modifier.glass(shape, true)
     Column(surface.fillMaxWidth().verticalScroll(scroll).padding(if (sheet) 10.dp else 14.dp)) {
         if (sheet && cancelable) Box(Modifier.align(Alignment.CenterHorizontally)

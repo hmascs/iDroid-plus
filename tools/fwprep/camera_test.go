@@ -727,3 +727,50 @@ func TestCameraBackARKitFormats(t *testing.T) {
 		t.Fatalf("Front High60 preset should stay 30 fps when lens max is 30")
 	}
 }
+
+// iPhone 14 Plus uses CMCapture's D28 board profile. Prepare it there, and copy the
+// same profile to the D27 path the guest provider opens on every device.
+func TestCameraPlusD28Profile(t *testing.T) {
+	root := t.TempDir()
+	plusPath := filepath.Join(root, plusCameraProfile)
+	if err := os.MkdirAll(filepath.Dir(plusPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var devices []any
+	for _, name := range []string{"Back Camera", "Front Camera"} {
+		devices = append(devices, map[string]any{"uniqueName": name, "MultiStream": map[string]any{
+			"AVCaptureSessionPresets": map[string]any{"Common": map[string]any{}, "Photo": map[string]any{}, "Video": map[string]any{}}}})
+	}
+	if err := writePlist(plusPath, map[string]any{"AVCaptureDevices": devices}); err != nil {
+		t.Fatal(err)
+	}
+	tree := filepath.Join(t.TempDir(), "DeviceTree")
+	if err := os.WriteFile(tree, tinyTree(), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installRegistry(root, tree); err != nil {
+		t.Fatal(err)
+	}
+	module := filepath.Join(t.TempDir(), "provider")
+	caps := filepath.Join(t.TempDir(), "caps.json")
+	if err := os.WriteFile(module, []byte("provider"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caps, []byte(`{"Back Camera":{"width":4096,"height":3072}}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cameraCmd([]string{root, module, caps}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{plusCameraProfile, cameraProfile} {
+		var got struct{ AVCaptureDevices []map[string]any }
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("missing prepared profile %s: %v", rel, err)
+		}
+		if _, err := plist.Unmarshal(raw, &got); err != nil || len(got.AVCaptureDevices) != 1 ||
+			got.AVCaptureDevices[0]["uniqueName"] != "Back Camera" {
+			t.Fatalf("%s profile = %+v, error %v", rel, got.AVCaptureDevices, err)
+		}
+	}
+}

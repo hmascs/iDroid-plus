@@ -175,7 +175,13 @@ func TestWriteIdentitySystemVersion(t *testing.T) {
 // A phone's identity names the kernel version only for a system older than the one
 // ikernel reports by itself.
 func TestWriteIdentityOlderPhone(t *testing.T) {
-	for build, version := range map[string]string{"22G100": "18.6.2", "24B156": "27.2.1"} {
+	for _, tc := range []struct{ model, board, target, build, version, panel string }{
+		{phoneModel, "D27AP", "D27", "22G100", "18.6.2", ""},
+		{phoneModel, "D27AP", "D27", "24B156", "27.2.1", ""},
+		{"iPhone14,8", "D28AP", "D28", "22G100", "18.6.2",
+			"panel_width=1284\npanel_height=2778\npanel_ppi=458"},
+	} {
+		build, version := tc.build, tc.version
 		root := t.TempDir()
 		dir := filepath.Join(root, registryDir)
 		coreServices := filepath.Join(root, "System/Library/CoreServices")
@@ -189,7 +195,7 @@ func TestWriteIdentityOlderPhone(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(coreServices, "SystemVersion.plist"), []byte(plist), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		dt := identityTree(map[string]string{"model": phoneModel, "compatible": phoneModel, "target-type": phoneModel})
+		dt := identityTree(map[string]string{"model": tc.model, "compatible": tc.board, "target-type": tc.target})
 		if err := writeIdentity(dir, dt); err != nil {
 			t.Fatal(err)
 		}
@@ -197,15 +203,19 @@ func TestWriteIdentityOlderPhone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"os_version=" + version, "os_build=" + build}
+		want := []string{"machine=" + tc.model, "board=" + tc.board, "target_type=" + tc.target,
+			"os_version=" + version, "os_build=" + build}
+		if tc.panel != "" {
+			want = append(want, tc.panel)
+		}
 		if kernel := kernelVersions[build]; kernel != "" {
 			want = append(want, "kern_version="+kernel)
 		} else if strings.Contains(string(b), "kern_version=") {
-			t.Errorf("%s: identity %q names a kernel version for a system ikernel knows", build, b)
+			t.Errorf("%s %s: identity %q names a kernel version for a system ikernel knows", tc.model, build, b)
 		}
 		for _, line := range want {
 			if !strings.Contains(string(b), line+"\n") {
-				t.Errorf("%s: identity %q lacks %q", build, b, line)
+				t.Errorf("%s %s: identity %q lacks %q", tc.model, build, b, line)
 			}
 		}
 	}

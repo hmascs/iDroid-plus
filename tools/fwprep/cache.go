@@ -620,78 +620,99 @@ type cameraSite struct {
 }
 
 type cameraLayout struct {
-	slot, wide, teleSupported, tele, dial, dualSwitch, dualStub     cameraSite
-	video, photo, videoStub, photoStub, mode, modeStub              cameraSite
-	format, formatStub, initial, menu, front4K, frontReno           cameraSite
-	filter, shouldSwitch, fourK                                     cameraSite
-	graph, configuration, epilogue, tripleSupported, videoSupported uint64
-	videoIvar, photoIvar, wideIvar                                  uint32
+	slot, wide, teleSupported, tele, dial, dualSwitch, dualStub        cameraSite
+	video, photo, videoStub, photoStub, mode, modeStub                 cameraSite
+	format, formatStub, initial, menu, front4K, frontReno              cameraSite
+	filter, shouldSwitch, fourK                                        cameraSite
+	front4K24, front4K60, frontReno4K24, frontReno4K60                 cameraSite
+	tripleCamera, superWideSupported, wideDualSupported, dualSupported cameraSite
+	wideDualSwitch, wideDualStub                                       cameraSite
+	graph, configuration, epilogue, tripleSupported, videoSupported    uint64
+	videoIvar, photoIvar                                               uint32
 }
 
 var camera272 = cameraLayout{
-	slot:            cameraSite{0x1BF2AA4DC, "ac6119d9de96283e19e3dd61266b837bc7ec317212b47ed137b8ad415eb8e5bc"},
-	wide:            cameraSite{0x1BF1E27F8, "18d470deca55f53a9f7139b3439516c4834bce1836ef43acfa7c1374f48f1800"},
-	teleSupported:   cameraSite{0x1BF3D1DA0, "8dfbefec539824f6c3360e7d4936644b988246091769912831eaf856d2117733"},
-	tele:            cameraSite{0x1BF3D1DB0, "86bb84e2c986791517474e4c9d66405c59e7d57fb66b00433d2d7792dac9ce55"},
-	dial:            cameraSite{0x1BF2E3868, "53530b415c05ba1c6e565b20977348669ecf8c6d1c4bb525d0e7bdd337244e15"},
-	dualSwitch:      cameraSite{0x1BF3D2140, "7e2b6d40dbb32d40d6f26e2cab9dc5e81728d7fea62e99687f2e519a2224b607"},
-	dualStub:        cameraSite{0x1BF2AA4FC, "d9deeed2ca1d749491f8ab009b5c79adf4fbcd0680e43bb855d8582c3db1b821"},
-	video:           cameraSite{0x1BF3CF278, "ca3369131999d248a6ec757e433afb7cab6122bca763ea66683d38057aded9d5"},
-	photo:           cameraSite{0x1BF3CF220, "ae98fc47dd9836b3381806f89df0bd883b51bcc149afac196eac280716929093"},
-	videoStub:       cameraSite{0x1BF2AA50C, "dda5cba4443e836212765eaf0cbf28136cbfd18c7bf23c7262148e1a3e81b1ac"},
-	photoStub:       cameraSite{0x1BF2AA52C, "4cdacac02b2a2736404f99146e9ba9b3f6062550c306e09aec4e066ed4214fd0"},
-	mode:            cameraSite{0x1BF2B3830, "74f90e19ffa09b86ffbacdde480d65abc8808b40cd187b1048118ced6bc958b5"},
-	modeStub:        cameraSite{0x1BF2AA54C, "20e7df5ffce9a785492b31673fb332b45a9be5db1e05e32b1a175d52b18cf792"},
-	format:          cameraSite{0x1BF2442DC, "6a92e302bf01299aaab7c1af0f02625340bedb918587ba0cc483888a9ffaebfa"},
-	formatStub:      cameraSite{0x1BF2AA560, "0f938c600f8003295c5fbb837cc6d982404713abf2f724c19a6ff2dca362e443"},
-	initial:         cameraSite{0x1BF3CF3D4, "33d616f9f5b8cb9d6a3bf723795ce65945796486185e48b3d8481b6024a710d6"},
-	menu:            cameraSite{0x1BF326BC8, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
-	front4K:         cameraSite{0x1BF3D1AB8, "535bcc2840f4eedca036faaf10134b2a32974230d03200984e2543a2c1fff5fc"},
-	frontReno:       cameraSite{0x1BF3D2404, "5bbeb73b40b72538b21d23daaa42b863e30f486836a30caaf3cec71a33c03530"},
-	filter:          cameraSite{0x1BF2AA580, "fa6300aa1040430cd106e397954ba77086c394cb1de4bcc718240e2d6090dfc9"},
-	shouldSwitch:    cameraSite{0x1BF326D84, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
-	fourK:           cameraSite{0x1BF3CAA3C, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
-	graph:           0x1C00C9F50,
-	configuration:   0x1C00F0780,
-	epilogue:        0x1BF326E18,
-	tripleSupported: 0x1C00E2D30,
-	videoSupported:  0x1C00E2AC0,
-	videoIvar:       0x3A0,
-	photoIvar:       0x390,
-	wideIvar:        0x428,
+	slot:               cameraSite{0x1BF2AA4DC, "ac6119d9de96283e19e3dd61266b837bc7ec317212b47ed137b8ad415eb8e5bc"},
+	wide:               cameraSite{0x1BF1E27F8, "18d470deca55f53a9f7139b3439516c4834bce1836ef43acfa7c1374f48f1800"},
+	teleSupported:      cameraSite{0x1BF3D1DA0, "8dfbefec539824f6c3360e7d4936644b988246091769912831eaf856d2117733"},
+	tele:               cameraSite{0x1BF3D1DB0, "86bb84e2c986791517474e4c9d66405c59e7d57fb66b00433d2d7792dac9ce55"},
+	dial:               cameraSite{0x1BF2E3868, "53530b415c05ba1c6e565b20977348669ecf8c6d1c4bb525d0e7bdd337244e15"},
+	dualSwitch:         cameraSite{0x1BF3D2140, "7e2b6d40dbb32d40d6f26e2cab9dc5e81728d7fea62e99687f2e519a2224b607"},
+	dualStub:           cameraSite{0x1BF2AA4FC, "d9deeed2ca1d749491f8ab009b5c79adf4fbcd0680e43bb855d8582c3db1b821"},
+	video:              cameraSite{0x1BF3CF278, "ca3369131999d248a6ec757e433afb7cab6122bca763ea66683d38057aded9d5"},
+	photo:              cameraSite{0x1BF3CF220, "ae98fc47dd9836b3381806f89df0bd883b51bcc149afac196eac280716929093"},
+	videoStub:          cameraSite{0x1BF2AA50C, "dda5cba4443e836212765eaf0cbf28136cbfd18c7bf23c7262148e1a3e81b1ac"},
+	photoStub:          cameraSite{0x1BF2AA52C, "4cdacac02b2a2736404f99146e9ba9b3f6062550c306e09aec4e066ed4214fd0"},
+	mode:               cameraSite{0x1BF2B3830, "74f90e19ffa09b86ffbacdde480d65abc8808b40cd187b1048118ced6bc958b5"},
+	modeStub:           cameraSite{0x1BF2AA54C, "20e7df5ffce9a785492b31673fb332b45a9be5db1e05e32b1a175d52b18cf792"},
+	format:             cameraSite{0x1BF2442DC, "6a92e302bf01299aaab7c1af0f02625340bedb918587ba0cc483888a9ffaebfa"},
+	formatStub:         cameraSite{0x1BF2AA560, "0f938c600f8003295c5fbb837cc6d982404713abf2f724c19a6ff2dca362e443"},
+	initial:            cameraSite{0x1BF3CF3D4, "33d616f9f5b8cb9d6a3bf723795ce65945796486185e48b3d8481b6024a710d6"},
+	menu:               cameraSite{0x1BF326BC8, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
+	front4K:            cameraSite{0x1BF3D1AB8, "535bcc2840f4eedca036faaf10134b2a32974230d03200984e2543a2c1fff5fc"},
+	frontReno:          cameraSite{0x1BF3D2404, "5bbeb73b40b72538b21d23daaa42b863e30f486836a30caaf3cec71a33c03530"},
+	front4K24:          cameraSite{0x1BF3D1AA8, "32852d465b123509d5b937566c51191e8b3e1d48df3614b4ab8f403a6554cb39"},
+	front4K60:          cameraSite{0x1BF3D1AD0, "6a4f1a962f868613e6936806601aa97f462be4272d6039e73d901c7f9868c768"},
+	frontReno4K24:      cameraSite{0x1BF3D23FC, "99e95b2d624118baf7db5d5e8af7351227463c455833d39b4656589df43e1c0c"},
+	frontReno4K60:      cameraSite{0x1BF3D240C, "3c1d9683ad0327d6ec6b16fd5d87e7ee5613610280c3cc0d70c623fe29971143"},
+	tripleCamera:       cameraSite{0x1BF20D6CC, "8781e9d17d7a7b231cdb336dd1f5dc65caaa66daa4a5445bd1b77c00fa360a5f"},
+	superWideSupported: cameraSite{0x1BF3D1DC8, "39239da5ed3dadfeb53a4f95db75f0edff0e4a158c87beffa6f71e2cd282944b"},
+	wideDualSupported:  cameraSite{0x1BF3D1E00, "91bfc7522b6ab1c012cdc8a27d2e383f8ffa9904970ccce323babaa6ff918b54"},
+	dualSupported:      cameraSite{0x1BF3D1DB8, "7a30d0ef36910ce738925b819393516283456256d62adb8a3557fdc68eecfded"},
+	wideDualSwitch:     cameraSite{0x1BF19EE7C, "7993d28bc505cd2af1a6d444913421372ee62a621914ae3b9446cbdbcdf95c9c"},
+	wideDualStub:       cameraSite{0x1BF2AA610, "536fa2d10b14416a18a8ada66af7ba3dc419931949cd5948e145ba57512ad0a4"},
+	filter:             cameraSite{0x1BF2AA580, "fa6300aa1040430cd106e397954ba77086c394cb1de4bcc718240e2d6090dfc9"},
+	shouldSwitch:       cameraSite{0x1BF326D84, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
+	fourK:              cameraSite{0x1BF3CAA3C, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
+	graph:              0x1C00C9F50,
+	configuration:      0x1C00F0780,
+	epilogue:           0x1BF326E18,
+	tripleSupported:    0x1C00E2D30,
+	videoSupported:     0x1C00E2AC0,
+	videoIvar:          0x3A0,
+	photoIvar:          0x390,
 }
 
 var camera273 = cameraLayout{
-	slot:            cameraSite{0x1C052167C, "ac6119d9de96283e19e3dd61266b837bc7ec317212b47ed137b8ad415eb8e5bc"},
-	wide:            cameraSite{0x1C0455508, "ea52d57cc8582170d9c569bad80d4ce8f63a519ba5e8f825030b3421fe492cd9"},
-	teleSupported:   cameraSite{0x1C0645564, "5e2e80c8520b683e07bc30bff611b439beb582ab7dc27fef2d0067e792976e54"},
-	tele:            cameraSite{0x1C0645574, "2e38a11bbce81240861c19349818d1680c4cdd26c2852c5b4f0e7a259f3ea7ac"},
-	dial:            cameraSite{0x1C055ACE4, "53530b415c05ba1c6e565b20977348669ecf8c6d1c4bb525d0e7bdd337244e15"},
-	dualSwitch:      cameraSite{0x1C0645954, "f1b296abd718a059e39b14ac65a0dc420cd064ab0c7d13ff99cd6dc23174b0a1"},
-	dualStub:        cameraSite{0x1C052169C, "cf327149965adb64dc552bc419ddf5acd7745a124e75f4f58bd38f1a44fc1e60"},
-	video:           cameraSite{0x1C06428A0, "cbec09025384f3638f4768a0ae4d008f3166f379e1c6438ef450a25e28391662"},
-	photo:           cameraSite{0x1C0642848, "260f7f3a5a7a65993ab23ada28c79ddf5a7d60181d787ebbf73b66ed826fa18b"},
-	videoStub:       cameraSite{0x1C05216AC, "db78190131b14c0989ef7770c8a1951931132799a6a347e1cffb4394032d6303"},
-	photoStub:       cameraSite{0x1C05216CC, "4b2b994fcf9d1a1d4d453bbcb0f0dcc9a5ee4002affb4768e390f7f37383a831"},
-	mode:            cameraSite{0x1C052AA84, "830812826a3e6ad04335dc0cf19d2240ee5dda5f99111e90048017b2e4a93233"},
-	modeStub:        cameraSite{0x1C05216EC, "1865b86c9d11d297263214f3fc111f8cebe5f9ec5660954070c6c2792894a480"},
-	format:          cameraSite{0x1C04B5300, "836e4d2de698957ce43bc1307d21d0d4631722f011ed93f52b30c4031b6d4839"},
-	formatStub:      cameraSite{0x1C0521700, "07ed016e2b55ce03508ff87e8a97b450915fd8df7be1edcbc8b58a5e75c879cf"},
-	initial:         cameraSite{0x1C06429FC, "33d616f9f5b8cb9d6a3bf723795ce65945796486185e48b3d8481b6024a710d6"},
-	menu:            cameraSite{0x1C0590C1C, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
-	front4K:         cameraSite{0x1C064527C, "a33cb409793fd02f49e855211168adf6683a1a7f696ba9b7cf82986156831304"},
-	frontReno:       cameraSite{0x1C0645C28, "f5edf695d284d85f0a83bc9ef3be3733c638700d096ec797bb431b97f8f90d5e"},
-	filter:          cameraSite{0x1C0521720, "a6bd9a4b0b23a8f165e6ab229cb7c3c5eb0a239cf360eeda538b089ce8848aa4"},
-	shouldSwitch:    cameraSite{0x1C0590DD8, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
-	fourK:           cameraSite{0x1C063E064, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
-	graph:           0x1C8004410,
-	configuration:   0x1C80314E0,
-	epilogue:        0x1C0590E6C,
-	tripleSupported: 0x1C80203F0,
-	videoSupported:  0x1C8020160,
-	videoIvar:       0x3B8,
-	photoIvar:       0x3A8,
-	wideIvar:        0x440,
+	slot:               cameraSite{0x1C052167C, "ac6119d9de96283e19e3dd61266b837bc7ec317212b47ed137b8ad415eb8e5bc"},
+	wide:               cameraSite{0x1C0455508, "ea52d57cc8582170d9c569bad80d4ce8f63a519ba5e8f825030b3421fe492cd9"},
+	teleSupported:      cameraSite{0x1C0645564, "5e2e80c8520b683e07bc30bff611b439beb582ab7dc27fef2d0067e792976e54"},
+	tele:               cameraSite{0x1C0645574, "2e38a11bbce81240861c19349818d1680c4cdd26c2852c5b4f0e7a259f3ea7ac"},
+	dial:               cameraSite{0x1C055ACE4, "53530b415c05ba1c6e565b20977348669ecf8c6d1c4bb525d0e7bdd337244e15"},
+	dualSwitch:         cameraSite{0x1C0645954, "f1b296abd718a059e39b14ac65a0dc420cd064ab0c7d13ff99cd6dc23174b0a1"},
+	dualStub:           cameraSite{0x1C052169C, "cf327149965adb64dc552bc419ddf5acd7745a124e75f4f58bd38f1a44fc1e60"},
+	video:              cameraSite{0x1C06428A0, "cbec09025384f3638f4768a0ae4d008f3166f379e1c6438ef450a25e28391662"},
+	photo:              cameraSite{0x1C0642848, "260f7f3a5a7a65993ab23ada28c79ddf5a7d60181d787ebbf73b66ed826fa18b"},
+	videoStub:          cameraSite{0x1C05216AC, "db78190131b14c0989ef7770c8a1951931132799a6a347e1cffb4394032d6303"},
+	photoStub:          cameraSite{0x1C05216CC, "4b2b994fcf9d1a1d4d453bbcb0f0dcc9a5ee4002affb4768e390f7f37383a831"},
+	mode:               cameraSite{0x1C052AA84, "830812826a3e6ad04335dc0cf19d2240ee5dda5f99111e90048017b2e4a93233"},
+	modeStub:           cameraSite{0x1C05216EC, "1865b86c9d11d297263214f3fc111f8cebe5f9ec5660954070c6c2792894a480"},
+	format:             cameraSite{0x1C04B5300, "836e4d2de698957ce43bc1307d21d0d4631722f011ed93f52b30c4031b6d4839"},
+	formatStub:         cameraSite{0x1C0521700, "07ed016e2b55ce03508ff87e8a97b450915fd8df7be1edcbc8b58a5e75c879cf"},
+	initial:            cameraSite{0x1C06429FC, "33d616f9f5b8cb9d6a3bf723795ce65945796486185e48b3d8481b6024a710d6"},
+	menu:               cameraSite{0x1C0590C1C, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
+	front4K:            cameraSite{0x1C064527C, "a33cb409793fd02f49e855211168adf6683a1a7f696ba9b7cf82986156831304"},
+	frontReno:          cameraSite{0x1C0645C28, "f5edf695d284d85f0a83bc9ef3be3733c638700d096ec797bb431b97f8f90d5e"},
+	front4K24:          cameraSite{0x1C064526C, "34022679393051aa5f37ac6aa6d2c8fd0d27144e12264aa2081080691ae62a6e"},
+	front4K60:          cameraSite{0x1C0645294, "20243481d3a2d7b2270aac9d7fd1b1dc90dc89c7ef8feddb22c6c04b582912ac"},
+	frontReno4K24:      cameraSite{0x1C0645C20, "769e9706abee71bb5dd5cec953a02c6bea0bd40c70708321f9ccf37ef2c4af70"},
+	frontReno4K60:      cameraSite{0x1C0645C30, "8cb607fb3b0817a8f130c5ae62289c7c784aac613cab79465a42b7f25c0f766f"},
+	tripleCamera:       cameraSite{0x1C047F7B8, "3ea313fb408412db7df47febddc123eac7d8a5865acd34666fcf8144255d3d67"},
+	superWideSupported: cameraSite{0x1C064558C, "544e90afdc118e33057fb48ac7d8371a415f9043534fe857eb0fa5fb47716cdd"},
+	wideDualSupported:  cameraSite{0x1C06455C4, "cdeaf6b1ac4916c3e6e3dbdf534155b2aa5fd12bda0dc04759e51a50cb1473ae"},
+	dualSupported:      cameraSite{0x1C064557C, "fa53c636fbdb4ac4a0c1e76fc0023a7036e9de57544b316dc41008a5887409af"},
+	wideDualSwitch:     cameraSite{0x1C0416CEC, "6d9394046c8c2bde0497ea2037e292aaac6f79c11bf87079a9b44dd340da58ce"},
+	wideDualStub:       cameraSite{0x1C05217B0, "536fa2d10b14416a18a8ada66af7ba3dc419931949cd5948e145ba57512ad0a4"},
+	filter:             cameraSite{0x1C0521720, "a6bd9a4b0b23a8f165e6ab229cb7c3c5eb0a239cf360eeda538b089ce8848aa4"},
+	shouldSwitch:       cameraSite{0x1C0590DD8, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
+	fourK:              cameraSite{0x1C063E064, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
+	graph:              0x1C8004410,
+	configuration:      0x1C80314E0,
+	epilogue:           0x1C0590E6C,
+	tripleSupported:    0x1C80203F0,
+	videoSupported:     0x1C8020160,
+	videoIvar:          0x3B8,
+	photoIvar:          0x3A8,
 }
 
 func (t cameraSite) patch(words []uint32) codePatch {
@@ -706,8 +727,21 @@ func (t cameraSite) patch(words []uint32) codePatch {
 // asks NO where there is no inventory at all. Every target is identified by the SHA-256 of
 // the bytes each patch replaces; the replacement words below are this repository's own.
 func (t cameraLayout) camera4kPatches(p cameraPatchParams) []codePatch {
+	// The front camera has no 4K YUV stream in the Camera2 inventory: its profile has no
+	// UHD30 format, so CameraUI must not offer 4K there either. All of the model's front
+	// 4K capability getters (24/30/60 fps, plus the Reno aliases) answer from flags that say
+	// YES. In particular, leaving 4K60 on makes CameraUI try to switch to the front camera
+	// in the back camera's 4K60 video format, which the bridged front stream cannot satisfy.
+	front4K := []codePatch{
+		t.front4K.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.frontReno.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.front4K24.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.front4K60.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.frontReno4K24.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.frontReno4K60.patch([]uint32{0x52800000, 0xD65F03C0}),
+	}
 	if !p.video4k30 {
-		return []codePatch{t.fourK.patch([]uint32{0x52800000, 0xD65F03C0})}
+		return append([]codePatch{t.fourK.patch([]uint32{0x52800000, 0xD65F03C0})}, front4K...)
 	}
 	// CameraUI's format menu lists every resolution and frame rate found among the supported
 	// configurations, independent of the current selection. Filter the menu choices while
@@ -753,18 +787,11 @@ func (t cameraLayout) camera4kPatches(p cameraPatchParams) []codePatch {
 		0x52800000,                        // mov w0, #0
 		branch(filterStub+0x7C, epilogue), // b epilogue
 	}
-	patches := []codePatch{
-		// The front camera has no 4K YUV stream in the Camera2 inventory: its profile has no
-		// UHD30 format, so CameraUI must not offer 4K there either. Both front 4K30 capability
-		// getters answer from one flag of the model's capability set, which says YES:
-		// -[CAMCaptureCapabilities isFront4k30VideoSupported] and
-		// -[CAMCaptureCapabilities _isFrontReno4k30VideoSupported].
-		t.front4K.patch([]uint32{0x52800000, 0xD65F03C0}),
-		t.frontReno.patch([]uint32{0x52800000, 0xD65F03C0}),
+	patches := append(front4K,
 		// The digest covers all 32 replaced words, not just the zoom stubs' first eight.
 		t.filter.patch(stub),
 		t.shouldSwitch.patch([]uint32{branch(shouldSwitch, filterStub)}),
-	}
+	)
 	return patches
 }
 
@@ -871,10 +898,11 @@ func writeCameraPatchState(dir string, state map[uint64]cameraPatchState) error 
 // first 32 bytes of -[CAMApplication runSwitchCamerasTestWithTestPlan:options:] (a UI
 // test-plan entry point the Camera app never runs): the ultra wide stub first, the
 // telephoto's second. The emulated triple's maximum zoom stubs read the caller's raw
-// telephoto relative factor, scale it by the wide-dual switch-over factor and a literal,
-// and return the product, which puts the emulated set's maximum display at the single
-// telephoto device's own maximum. Every target is identified by the SHA-256 of the bytes
-// each patch replaces; the replacement words below are this repository's own.
+// telephoto relative factor, scale it by the wide-dual switch-over factor and the
+// telephoto display factor, and return the product, which puts the emulated set's
+// maximum display at the single telephoto device's own maximum. Every target is
+// identified by the SHA-256 of the bytes each patch replaces; the replacement words
+// below are this repository's own.
 func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 	if !p.present {
 		return nil
@@ -884,12 +912,19 @@ func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 		return []uint32{0x5C000040, 0xD65F03C0, uint32(bits), uint32(bits >> 32)}
 	}
 	dead := []uint32{0xD65F03C0, 0xD503201F, 0xD503201F, 0xD503201F}
-	// tripleMaxStub: ldr d0,[x0,#rawOff]; ldr d1,[x0,#wideIvar]; fmul d0,d0,d1; ldr d1,literal;
-	// fmul d0,d0,d1; ret; .quad p.teleDisplay
+	// The emulated triple's zoom-factor coordinate is superwide-relative, so the single
+	// camera's raw maximum has to be scaled by both switch-over factors. With the
+	// ultra wide present that scale is wideDual(1/ultraDisplay) * teleDisplay; without
+	// it the wide-dual factor is 1.0, leaving teleDisplay.
+	maxScale := p.teleDisplay
+	if p.ultra && p.ultraDisplay > 0 {
+		maxScale = p.teleDisplay / p.ultraDisplay
+	}
+	// tripleMaxStub: ldr d0,[x0,#rawOff]; ldr d1,literal; fmul d0,d0,d1; ret; .quad maxScale
 	tripleMaxStub := func(rawOff uint32) []uint32 {
-		bits := math.Float64bits(p.teleDisplay)
-		return []uint32{0xFD400000 | (rawOff/8)<<10, 0xFD400001 | (t.wideIvar/8)<<10, 0x1E610800, 0x5C000061,
-			0x1E610800, 0xD65F03C0, uint32(bits), uint32(bits >> 32)}
+		bits := math.Float64bits(maxScale)
+		return []uint32{0xFD400000 | (rawOff/8)<<10, 0x5C000061, 0x1E610800, 0xD65F03C0,
+			uint32(bits), uint32(bits >> 32), 0xD503201F, 0xD503201F}
 	}
 	patches := []codePatch{}
 	if p.ultra || p.tele {
@@ -907,11 +942,28 @@ func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 		patches = append(patches, t.slot.patch(words))
 	}
 	if p.ultra {
-		patches = append(patches, t.wide.patch([]uint32{branch(t.wide.addr, t.slot.addr)}))
+		patches = append(patches,
+			t.wide.patch([]uint32{branch(t.wide.addr, t.slot.addr)}),
+			// Continuous zoom builds its zoom-factor table from the wide-dual switch-over
+			// factor (superWideToWideZoomFactorForDevicePosition: ->
+			// _backWideDualCameraSwitchOverZoomFactor). The Air profile has no wide-dual
+			// camera, so the Gestalt-derived ivar stays at 1.0: the ultra-wide-to-wide step
+			// collapses onto the wide display factor and CameraUI never gets a usable
+			// continuous zoom range. Return 1/ultraDisplay instead.
+			t.wideDualSwitch.patch([]uint32{branch(t.wideDualSwitch.addr, t.wideDualStub.addr), 0xD65F03C0}),
+			t.wideDualStub.patch(stub(1/p.ultraDisplay)),
+			// The spoofed iPhone Air capability set has one rear camera, so every
+			// secondary-lens support flag is off. CameraUI's continuous-zoom and
+			// device-emulation code refuses to select the ultra-wide device (type 5)
+			// unless the back camera advertises super-wide and wide-dual support.
+			t.superWideSupported.patch([]uint32{0x52800020, 0xD65F03C0}),
+			t.wideDualSupported.patch([]uint32{0x52800020, 0xD65F03C0}),
+		)
 	}
 	if p.tele {
 		patches = append(patches,
 			t.teleSupported.patch([]uint32{0x52800020, 0xD65F03C0}),
+			t.dualSupported.patch([]uint32{0x52800020, 0xD65F03C0}),
 			t.tele.patch([]uint32{branch(t.tele.addr, t.slot.addr+16)}),
 			// With the telephoto display zoom, video 60 fps resolves the wide-dual device and
 			// gets three significant zoom stops (0.6x, 1x, 3.2x), where every other video
@@ -938,7 +990,7 @@ func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 			// a stub (ldr d0,literal; ret, T), and maximumZoomFactorForMode's back-triple
 			// video and photo calls go to stubs that return the single camera's maximum
 			// video or photo zoom factor (videoIvar and photoIvar) times the wide-dual
-			// switch-over factor (wideIvar, S) times T. The emulated triple's zoom factors are
+			// switch-over factor S and T. The emulated triple's zoom factors are
 			// superwide-relative, so M = raw*T*S puts its maximum display at M/S = raw*T,
 			// the same maximum the single telephoto device reaches.
 			t.dualSwitch.patch([]uint32{branch(t.dualSwitch.addr, t.dualStub.addr), 0xD65F03C0}),
@@ -964,6 +1016,12 @@ func (t cameraLayout) cameraCapabilityPatches(p cameraPatchParams) []codePatch {
 		)
 	}
 	if p.ultra && p.tele {
+		// All three rear lenses are present (the telephoto may be the synthetic 2x
+		// stop): advertise a back triple camera. CameraUI only lays out the three-stop
+		// 0.5x/1x/2x zoom dial and switches the wheel between the ultra-wide, wide and
+		// emulated telephoto devices when this flag is on; with the Air profile it is
+		// off and the wheel stays on a single lens.
+		patches = append(patches, t.tripleCamera.patch([]uint32{0x52800020, 0xD65F03C0}))
 		// This synthesized triple-camera capability set makes the default back-camera
 		// zoom fall on the wide-dual switch-over value (2x). Return 1.0, the wide
 		// camera's native factor, so the Camera app opens at 1x: fmov d0,#1.0; ret.

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/blacktop/go-plist"
@@ -52,18 +53,55 @@ func TestPhoneSpoofOnlyOnIOS27Roots(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		version, build, want string
+		model, board, target, version, build, want string
 	}{
-		{"27.2.1", "24B156", airModel},
-		{"27.3.1", "24C101", airModel},
-		{"18.6.2", "22G100", phoneModel},
+		{phoneModel, "D27AP", "D27", "27.2.1", "24B156", airModel},
+		{phoneModel, "D27AP", "D27", "27.3.1", "24C101", airModel},
+		{phoneModel, "D27AP", "D27", "18.6.2", "22G100", phoneModel},
+		{phonePlusDevice, "D28AP", "D28", "27.2.1", "24B156", airModel},
+		{phonePlusDevice, "D28AP", "D28", "27.3.1", "24C101", airModel},
+		{phonePlusDevice, "D28AP", "D28", "18.6.2", "22G100", phonePlusDevice},
 	} {
 		root := t.TempDir()
 		writeVersion(root, tc.version, tc.build)
-		dt := identityTree(map[string]string{"model": phoneModel, "compatible": "D27AP", "target-type": "D27"})
+		dt := identityTree(map[string]string{"model": tc.model, "compatible": tc.board, "target-type": tc.target})
+		product := identityTree(map[string]string{"name": "product", "unique-model": tc.board,
+			"product-id": "original", "product-name": tc.model})
+		dt.children = []*dtNode{product}
 		applyPhoneSpoofForRoot(root, dt)
 		if got, _ := dt.prop("model"); cstr(got) != tc.want {
-			t.Errorf("%s (%s): model = %q, want %q", tc.version, tc.build, cstr(got), tc.want)
+			t.Errorf("%s %s (%s): model = %q, want %q", tc.model, tc.version, tc.build, cstr(got), tc.want)
+		}
+		if got, _ := dt.prop("compatible"); cstr(got) != tc.board {
+			t.Errorf("%s %s: compatible = %q, want %q", tc.model, tc.version, cstr(got), tc.board)
+		}
+		if got, _ := product.prop("unique-model"); cstr(got) != tc.board {
+			t.Errorf("%s %s: product unique-model = %q, want %q", tc.model, tc.version, cstr(got), tc.board)
+		}
+		wantProduct := tc.model
+		if strings.HasPrefix(tc.version, "27.") {
+			wantProduct = airProductName
+		}
+		if got, _ := product.prop("product-name"); cstr(got) != wantProduct {
+			t.Errorf("%s %s: product-name = %q, want %q", tc.model, tc.version, cstr(got), wantProduct)
+		}
+	}
+}
+
+func TestWriteIdentityAirKeepsPhysicalPanel(t *testing.T) {
+	for _, tc := range []struct {
+		board, target, want string
+	}{
+		{"D27AP", "D27", "panel_width=1170\npanel_height=2532\npanel_ppi=460"},
+		{"D28AP", "D28", "panel_width=1284\npanel_height=2778\npanel_ppi=458"},
+	} {
+		lines := strings.Join(writtenIdentity(t, identityTree(map[string]string{
+			"model": airModel, "compatible": tc.board, "target-type": tc.target,
+		})), "\n")
+		for _, want := range []string{"machine=" + airModel, "board=" + tc.board, tc.want} {
+			if !strings.Contains(lines, want) {
+				t.Errorf("%s: identity %q lacks %q", tc.board, lines, want)
+			}
 		}
 	}
 }

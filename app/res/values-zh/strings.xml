@@ -225,6 +225,7 @@
     <string name="settings_system_install_18">安装 iOS 18.6.2（实验）</string>
     <string name="welcome_phone_firmware_ios18">iOS %1$s（实验）</string>
     <string name="welcome_phone_firmware_experimental">实验性系统，部分功能可能不可用</string>
+    <string name="settings_system_install_18_detail">适用于六款受支持 iPhone 机型的 iOS 18.6.2（22G100）实验系统。可从 Apple 下载或选择本地 IPSW 安装，会与当前系统并存；仍属实验性支持，部分功能可能不可用。</string>
     <string name="settings_system_install_18_download">从 Apple 下载</string>
     <string name="settings_system_install_18_download_detail">约 %1$s · 建议使用 Wi‑Fi · 在当前系统旁添加 iOS 18.6.2</string>
     <string name="settings_system_install_18_local">选择本地 IPSW</string>

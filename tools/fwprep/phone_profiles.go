@@ -37,7 +37,9 @@ const (
 
 // Allow only the inspected customer restore combinations. The tree and the
 // System images of a D28AP differ from the D27AP even for the same iOS build.
-// The Android peer (PhoneProfile.java) has the compressed member sizes.
+// iOS 18.6.2 is the exception: both iPhone 14 and iPhone 14 Plus use the same
+// dyld shared cache (UUID phone18CacheUUID), so its two QuartzCore patches are
+// shared. The Android peer (PhoneProfile.java) has the compressed member sizes.
 var phoneProfiles = map[string]map[string]phoneRelease{
 	phoneDevice: phoneReleases,
 	phonePlusDevice: {
@@ -322,16 +324,31 @@ func checkInstalledModel(root, model string) error {
 		return fmt.Errorf("read %s device identity: %w", root, err)
 	}
 	found := false
+	var machine, board string
 	for _, line := range strings.Split(string(raw), "\n") {
-		if machine, ok := strings.CutPrefix(line, "machine="); ok {
-			if found || machine != model {
+		if v, ok := strings.CutPrefix(line, "machine="); ok {
+			if found {
 				return fmt.Errorf("%s: unexpected device identity for %s", root, model)
 			}
+			machine = v
 			found = true
+		} else if v, ok := strings.CutPrefix(line, "board="); ok && board == "" {
+			board = v
 		}
 	}
 	if !found {
 		return fmt.Errorf("%s: missing machine for %s", root, model)
 	}
-	return nil
+	// A spoofed iOS 27 phone reports the iPhone Air model in its identity
+	// sidecar while keeping its D27AP/D28AP board; accept it for that board's
+	// phone so upgrades and data migration are not rejected as another device.
+	if machine == model {
+		return nil
+	}
+	if machine == airModel {
+		if want := map[string]string{phoneDevice: "D27AP", phonePlusDevice: "D28AP"}[model]; want != "" && board == want {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: unexpected device identity for %s", root, model)
 }

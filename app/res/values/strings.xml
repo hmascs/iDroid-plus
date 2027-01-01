@@ -226,6 +226,7 @@
     <string name="settings_system_install_18">Install iOS 18.6.2 (experimental)</string>
     <string name="welcome_phone_firmware_ios18">iOS %1$s (experimental)</string>
     <string name="welcome_phone_firmware_experimental">experimental; some services may not work</string>
+    <string name="settings_system_install_18_detail">iOS 18.6.2 (22G100) experimental system for the six supported iPhone models. Download it from Apple or pick a local IPSW; it installs beside the current system. Some services may not work.</string>
     <string name="settings_system_install_18_download">Download from Apple</string>
     <string name="settings_system_install_18_download_detail">About %1$s · Wi-Fi recommended · adds iOS 18.6.2 beside the current system</string>
     <string name="settings_system_install_18_local">Choose local IPSW</string>
