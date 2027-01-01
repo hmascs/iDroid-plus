@@ -15702,9 +15702,11 @@ hook_pref_nwpath_status(id self, SEL _cmd)
 {
 	NSInteger st = orig_pref_nwpath_status != NULL ? orig_pref_nwpath_status(self, _cmd) : 0;
 	if (__atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 32u) {
-		rw_log("redwood_store[Preferences]: NWPath.status=%ld\n", (long)st);
+		rw_log("redwood_store[Preferences]: NWPath.status=%ld->1\n", (long)st);
 	}
-	return st;
+	/* iDroid's guest NECP/path monitor can flap or stay unsatisfied while host sockets work.
+	   Report satisfied so AuthKit/AppleAccount don't fail the sign-in preflight. */
+	return 1;
 }
 
 static BOOL
@@ -15767,18 +15769,15 @@ static BOOL
 hook_pref_ak_net_reach(id self, SEL _cmd)
 {
 	BOOL r = orig_pref_ak_net_reach != NULL ? orig_pref_ak_net_reach(self, _cmd) : NO;
-	BOOL eff = r;
 	uint32_t sc_flags = 0u;
 	unsigned sc_ok = 0u;
 	int nw_st = -1;
-	if (!r) {
-		eff = rw_pref_probe_os_reachable(&sc_flags, &sc_ok, &nw_st);
-	}
+	BOOL eff = rw_pref_probe_os_reachable(&sc_flags, &sc_ok, &nw_st);
 	if (__atomic_fetch_add(&g_pref_reach_log_cnt, 1u, __ATOMIC_RELAXED) < 32u) {
-		rw_log("redwood_store[Preferences]: AKNetworkObserver.isNetworkReachable=%d->%d sc=%u/%#x nw=%d\n",
+		rw_log("redwood_store[Preferences]: AKNetworkObserver.isNetworkReachable=%d->1 (os=%d sc=%u/%#x nw=%d)\n",
 		    r ? 1 : 0, eff ? 1 : 0, sc_ok, (unsigned)sc_flags, nw_st);
 	}
-	return eff;
+	return YES;
 }
 
 static BOOL
@@ -15947,7 +15946,8 @@ rw_install_preferences_reach_diag(void)
 	static bool done_fmd = false;
 	static bool done_spec = false;
 	static bool done_signout = false;
-	if (!g_is_preferences) {
+	if (!(g_is_preferences || g_is_authkit_ui || g_is_akd || g_is_appleaccountd ||
+	        g_is_accountsd || g_is_appstore || g_is_store_proc || g_is_ams_ui_proc)) {
 		return;
 	}
 	if (__atomic_load_n(&orig_pref_sc_reach_flags, __ATOMIC_ACQUIRE) == NULL) {
@@ -16054,6 +16054,10 @@ rw_install_all_objc_hooks(void)
 		install_fp_guard_hooks();
 		pthread_mutex_unlock(&g_store_hook_lock);
 		return;
+	}
+	if (g_is_authkit_ui || g_is_akd || g_is_appleaccountd || g_is_accountsd ||
+	    g_is_appstore || g_is_store_proc || g_is_ams_ui_proc) {
+		rw_install_preferences_reach_diag();
 	}
 	if (g_is_preferences) {
 		rw_install_preferences_reach_diag();
