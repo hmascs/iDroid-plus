@@ -1107,8 +1107,20 @@ int main() {
       }
       if (!proc::is_protected_daemon("/usr/libexec/idroid-location") ||
           !proc::is_protected_daemon("/usr/libexec/idroid-cellular") ||
-          !proc::is_protected_daemon("/usr/libexec/idroid-anisette") ||
-          !proc::is_protected_daemon("/usr/libexec/idroid-nacd")) {
+          !proc::is_protected_daemon("/usr/libexec/idroid-anisetted") ||
+          !proc::is_protected_daemon("/usr/libexec/idroid-nacd") ||
+          !proc::is_protected_daemon("/usr/libexec/akd") ||
+          !proc::is_protected_daemon("/usr/libexec/appleaccountd") ||
+          !proc::is_protected_daemon("/usr/libexec/appstored") ||
+          !proc::is_protected_daemon("/usr/libexec/amsaccountsd") ||
+          !proc::is_protected_daemon("/usr/libexec/storekitd") ||
+          !proc::is_protected_daemon("/usr/libexec/ctkd") ||
+          !proc::is_protected_daemon("/usr/libexec/devicecheckd") ||
+          !proc::is_protected_daemon("/usr/libexec/identityservicesd") ||
+          !proc::is_protected_daemon("/usr/libexec/apsd") ||
+          !proc::is_protected_daemon("/System/Library/PrivateFrameworks/AuthKitUI.framework/PlugIns/AuthKitUIService.appex/AuthKitUIService") ||
+          !proc::is_protected_daemon("/System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/PlugIns/AMSUIAuthenticationViewService.appex/AMSUIAuthenticationViewService") ||
+          !proc::is_protected_daemon("/var/jb/usr/libexec/idroid-anisetted")) {
         printf("is_protected_daemon(idroid bridges): FAILED\n");
         failures++;
       }
@@ -1452,21 +1464,21 @@ int main() {
     }
     // A daemon at work stays below the severe level, and goes last once memory is critical;
     // nothing else is spared for being busy.
-    const char* akd = "/System/Library/PrivateFrameworks/AuthKit.framework/akd";
+    const char* busy_daemon = "/usr/libexec/aggregated";
     struct {
       const char* path;
       long pct;
       const proc::ShedLevels& levels;
       int want;
     } busy_cases[] = {
-        {akd, 8, small, -1}, {akd, 4, small, -1}, {akd, 3, small, 3},
-        {akd, 5, big, -1},   {akd, 3, big, -1},   {akd, 2, big, 3},
-        {akd, 5, tiny, -1},  {akd, 4, tiny, 3},   {daemon, 4, small, -1},
+        {busy_daemon, 8, small, -1}, {busy_daemon, 4, small, -1}, {busy_daemon, 3, small, 3},
+        {busy_daemon, 5, big, -1},   {busy_daemon, 3, big, -1},   {busy_daemon, 2, big, 3},
+        {busy_daemon, 5, tiny, -1},  {busy_daemon, 4, tiny, 3},   {daemon, 4, small, -1},
         {webkit, 8, small, 2}, {widget, 8, small, 0}, {share, 11, small, 0}, {app, 1, small, -1},
         {"/usr/libexec/securityd", 1, small, -1},
     };
     if (!(proc::shed_tier(daemon, 2, small, false) < proc::shed_tier(webkit, 2, small, false) &&
-          proc::shed_tier(webkit, 2, small, false) < proc::shed_tier(akd, 2, small, true))) {
+          proc::shed_tier(webkit, 2, small, false) < proc::shed_tier(busy_daemon, 2, small, true))) {
       printf("shed_tier(critical order: idle daemon < webkit < busy daemon): FAILED\n");
       failures++;
     }

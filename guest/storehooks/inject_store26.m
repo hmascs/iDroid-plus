@@ -161,7 +161,12 @@ rw_proc_wants_aa_hooks(const char *proc)
 	    strcmp(proc, "appleaccountd") == 0 ||
 	    strcmp(proc, "accountsd") == 0 ||
 	    strcmp(proc, "ind") == 0 ||
-	    strcmp(proc, "familycircled") == 0;
+	    strcmp(proc, "familycircled") == 0 ||
+	    strcmp(proc, "AuthKitUIService") == 0 ||
+	    strcmp(proc, "AMSUIAuthenticationViewService") == 0 ||
+	    strcmp(proc, "AMSEngagementViewService") == 0 ||
+	    strcmp(proc, "StoreKitUIService") == 0 ||
+	    strcmp(proc, "StoreKitUISceneService") == 0;
 }
 
 static inline bool
@@ -2081,7 +2086,12 @@ rw_proc_wants_baa_hooks(const char *proc)
 	       strcmp(proc, "appleaccountd") == 0 ||
 	       strcmp(proc, "accountsd") == 0 ||
 	       strcmp(proc, "ind") == 0 ||
-	       strcmp(proc, "familycircled") == 0;
+	       strcmp(proc, "familycircled") == 0 ||
+	       strcmp(proc, "AuthKitUIService") == 0 ||
+	       strcmp(proc, "AMSUIAuthenticationViewService") == 0 ||
+	       strcmp(proc, "AMSEngagementViewService") == 0 ||
+	       strcmp(proc, "StoreKitUIService") == 0 ||
+	       strcmp(proc, "StoreKitUISceneService") == 0;
 }
 
 static inline __attribute__((unused)) bool
@@ -2093,7 +2103,8 @@ rw_proc_wants_nac_signer_hooks(const char *proc)
 	return strcmp(proc, "Preferences") == 0 ||
 	       strcmp(proc, "appleaccountd") == 0 ||
 	       strcmp(proc, "accountsd") == 0 ||
-	       strcmp(proc, "ind") == 0;
+	       strcmp(proc, "ind") == 0 ||
+	       strcmp(proc, "AuthKitUIService") == 0;
 }
 
 static inline __attribute__((unused)) bool
@@ -3050,7 +3061,8 @@ rw_proc_wants_aa_login_delegates_align(const char *proc)
 	}
 	return strcmp(proc, "accountsd") == 0 ||
 	       strcmp(proc, "appleaccountd") == 0 ||
-	       strcmp(proc, "Preferences") == 0;
+	       strcmp(proc, "Preferences") == 0 ||
+	       strcmp(proc, "AuthKitUIService") == 0;
 }
 
 static inline __attribute__((unused)) bool
@@ -3062,6 +3074,7 @@ rw_proc_wants_icloud_identity_align(const char *proc)
 	return strcmp(proc, "accountsd") == 0 ||
 	       strcmp(proc, "appleaccountd") == 0 ||
 	       strcmp(proc, "Preferences") == 0 ||
+	       strcmp(proc, "AuthKitUIService") == 0 ||
 	       strcmp(proc, "ind") == 0 ||
 	       strcmp(proc, "familycircled") == 0 ||
 	       strcmp(proc, "cloudd") == 0;
