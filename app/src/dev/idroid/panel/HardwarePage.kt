@@ -72,7 +72,7 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
         // A missing permission is still askable: tapping the switch requests it. Only a
         // missing fingerprint sensor, enrolment or platform support greys the switch out.
         val canFingerprint = biometric == BiometricLink.OK || biometric == BiometricLink.NO_PERMISSION
-        add(Section(listOf(
+        add(Section(listOfNotNull(
             SwitchItem(
                 text(R.string.settings_touch_id), biometric == BiometricLink.OK && BiometricLink.optedIn(a),
                 "fingerprint touch id biometric unlock 指纹 解锁 生物识别",
@@ -89,8 +89,17 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
                     }
                 }
             },
+            // Experimental guest module (K90/libBKDM1 for iOS 26.6.2). Off by default: enabling
+            // it on 27.2.1 can leave fonts and every app blank, while HasMesa alone stays usable.
+            if (BiometricLink.enabled(a)) SwitchItem(
+                text(R.string.settings_touch_id_mesa), BiometricLink.mesaPluginEnabled(a),
+                "touch id mesa libbkdm1 biometrickitd plugin 插件 兼容",
+            ) { on ->
+                BiometricLink.setMesaPluginEnabled(a, on)
+                a.changed()
+            } else null,
         ), footer = when (biometric) {
-            BiometricLink.OK -> text(R.string.settings_touch_id_detail)
+            BiometricLink.OK -> text(if (BiometricLink.mesaPluginEnabled(a)) R.string.settings_touch_id_detail else R.string.settings_touch_id_detail_plugin)
             BiometricLink.NO_PERMISSION -> text(R.string.settings_touch_id_ask)
             BiometricLink.NOT_ENROLLED -> text(R.string.settings_touch_id_not_enrolled)
             else -> text(R.string.settings_touch_id_unavailable)

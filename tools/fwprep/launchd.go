@@ -1146,6 +1146,8 @@ func mesaBiometricJob() map[string]any {
 		"EnablePressuredExit": false,
 		"EnableTransactions":  true,
 		"StandardErrorPath":   "/dev/console",
+		// Same device-tree gate as K90's job: only run where /arm-io/mesa was published.
+		"_LimitLoadToDeviceTree": "mesa",
 		"LaunchEvents": map[string]any{
 			"com.apple.notifyd.matching": map[string]any{
 				"com.apple.managedconfiguration.passcodechanged": map[string]any{
