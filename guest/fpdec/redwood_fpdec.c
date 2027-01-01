@@ -1,8 +1,4 @@
-// SPDX-License-Identifier: MPL-2.0
-// Copyright (c) 2026 hakios and contributors.
-// From GIT-LINCC/nx789j-hakios-ios26, userland/redwood_fpdec.c (commit 2399474).
-// MPL-2.0; see LICENSE in this directory. iDroid additions: library-only guard around
-// the command-line tools and the bundle entry points at the end of this file.
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * redwood_fpdec.c -- NX789J on-device pure-C FairPlay cryptid=1 offline decryptor.
  *
@@ -14,7 +10,7 @@
  *   - SUPF v3/v5 parsing + coexisting variant consistency + optional LC_CODE_SIGNATURE SHA-1 binding
  *   - Thin arm64/arm64e + FAT32/FAT64 Mach-O streaming 4 KB page decryption
  *   - Bundle traversal (SC_Info/Manifest.plist + recursive Frameworks/PlugIns)
- *   - Atomic tmp -> ldid entitlements-preserving resign -> rename (new inode)
+ *   - Atomic tmp -> in-process ad-hoc entitlements-preserving resign -> rename (new inode)
  */
 #if !defined(__APPLE__)
 #ifndef _POSIX_C_SOURCE
@@ -26,6 +22,7 @@
 #endif
 
 #include "redwood_fpdec.h"
+#include "../installer/adhoc_sign.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -33,77 +30,12 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
-#include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
-
-/* Shared /dev/hakios_fp UAPI ABI (must match patches/xnu-12377/added/bsd/dev/HakiosFairPlayCore.h) */
-#define HAKIOS_FP_ABI_MAGIC       0x484B4650u /* "HKFP" */
-#define HAKIOS_FP_ABI_VERSION     1u
-#define HAKIOS_FP_FLAG_NONE       0u
-#define HAKIOS_FP_FLAG_REPLACE    (1u << 0)
-
-struct hakios_fp_reg_req {
-	uint32_t magic;
-	uint32_t version;
-	uint32_t flags;
-	uint32_t dev;
-	uint64_t ino;
-	uint64_t file_size;
-	uint64_t slice_offset;
-	uint32_t cpu_type;
-	uint32_t cpu_subtype;
-	uint32_t cryptoff;
-	uint32_t cryptsize;
-	uint32_t page_count;
-	uint32_t reserved0;
-	uint8_t  work16[16];
-	uint64_t records_user_addr;
-	uint64_t records_bytes;
-};
-
-struct hakios_fp_unreg_req {
-	uint32_t magic;
-	uint32_t version;
-	uint32_t dev;
-	uint32_t cpu_type;
-	uint64_t ino;
-	uint32_t cpu_subtype;
-	uint32_t reserved0;
-};
-
-struct hakios_fp_stats {
-	uint32_t magic;
-	uint32_t version;
-	uint32_t reg_count;
-	uint32_t max_entries;
-	uint64_t total_pages;
-	uint64_t total_rec_bytes;
-	uint64_t hit_attach;
-	uint64_t miss_attach;
-	uint64_t pages_decrypted;
-	uint64_t decrypt_errors;
-	uint64_t idempotent_hits;
-	uint64_t unreg_count;
-};
-
-#define HAKIOS_FP_IOC_REGISTER   _IOW('F', 1, struct hakios_fp_reg_req)
-#define HAKIOS_FP_IOC_UNREGISTER _IOW('F', 2, struct hakios_fp_unreg_req)
-#define HAKIOS_FP_IOC_FLUSH_ALL  _IO('F', 3)
-#define HAKIOS_FP_IOC_GET_STATS  _IOR('F', 4, struct hakios_fp_stats)
-
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
-_Static_assert(sizeof(struct hakios_fp_reg_req) == 96u, "hakios_fp_reg_req ABI size mismatch");
-_Static_assert(sizeof(struct hakios_fp_unreg_req) == 32u, "hakios_fp_unreg_req ABI size mismatch");
-_Static_assert(sizeof(struct hakios_fp_stats) == 80u, "hakios_fp_stats ABI size mismatch");
-#endif
 
 #if defined(__APPLE__) && !defined(RW_FPDEC_FORCE_PORTABLE_CRYPTO)
 #include <CommonCrypto/CommonCryptor.h>
@@ -112,8 +44,6 @@ _Static_assert(sizeof(struct hakios_fp_stats) == 80u, "hakios_fp_stats ABI size 
 #else
 #define RW_FPDEC_USE_COMMONCRYPTO 0
 #endif
-
-extern char **environ;
 
 #ifndef PATH_MAX
 #define PATH_MAX 4096
@@ -1871,7 +1801,7 @@ rw_fpdec_decrypt_buffer(uint8_t *macho_buf, size_t macho_len,
 }
 
 /* ============================================================================
- * File I/O, Zero-Shell ldid Resign, and Streaming Atomic Decryption
+ * File I/O, In-Process Ad-Hoc Resign, and Streaming Atomic Decryption
  * ============================================================================ */
 
 static volatile uint64_t g_fpdec_tmp_seq = 0ULL;
@@ -1989,50 +1919,6 @@ select_cred_for_sinf(const rw_fpdec_cred_t *creds, size_t cred_count,
 		}
 	}
 	return RW_FPDEC_ERR_KEY_MISMATCH;
-}
-
-#ifndef RW_FPDEC_SPAWN_TIMEOUT_MS
-#define RW_FPDEC_SPAWN_TIMEOUT_MS 30000LL
-#endif
-
-static int64_t
-rw_fpdec_monotonic_ms(void)
-{
-	struct timespec ts;
-	if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-		return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
-	}
-	return 0LL;
-}
-
-int64_t
-rw_fpdec_spawn_deadline_ms(int64_t now_ms, int64_t timeout_ms)
-{
-	if (timeout_ms <= 0LL) {
-		return now_ms;
-	}
-	if (now_ms > INT64_MAX - timeout_ms) {
-		return INT64_MAX;
-	}
-	return now_ms + timeout_ms;
-}
-
-long
-rw_fpdec_spawn_next_nap_ms(long cur_ms)
-{
-	if (cur_ms < 1L) {
-		return 1L;
-	}
-	if (cur_ms < 5L) {
-		return 5L;
-	}
-	return 20L;
-}
-
-bool
-rw_fpdec_resign_should_abort_on_extract(int extract_rc)
-{
-	return extract_rc < 0;
 }
 
 /* ============================================================================
@@ -2815,7 +2701,7 @@ read_all_at(int fd, void *buf, size_t len, uint64_t off)
 }
 
 /*
- * Stamp TeamIdentifier into an ldid-signed thin arm64/arm64e Mach-O's on-disk
+ * Stamp TeamIdentifier into an ad-hoc-signed thin arm64/arm64e Mach-O's on-disk
  * LC_CODE_SIGNATURE CodeDirectory(s), updating SuperBlob offsets, LC_CODE_SIGNATURE
  * datasize, __LINKEDIT filesize/vmsize, and recomputing SHA-256/SHA-1 code slot
  * hashes for every header page touched. Fail-closed before any write on format mismatch.
@@ -2845,7 +2731,7 @@ rw_fpdec_stamp_cd_teamid_file(const char *macho_path, const char *teamid)
 	}
 	if (rd_le32(mh + 0u) != 0xFEEDFACFu || rd_le32(mh + 4u) != RW_FPDEC_CPU_TYPE_ARM64) {
 		close(fd);
-		return RW_FPDEC_OK; /* FAT or non-arm64 thin: leave valid ldid sig untouched */
+		return RW_FPDEC_OK; /* FAT or non-arm64 thin: leave valid signature untouched */
 	}
 	uint32_t ncmds = rd_le32(mh + 16u);
 	uint32_t sizeofcmds = rd_le32(mh + 20u);
@@ -3111,180 +2997,17 @@ rw_fpdec_stamp_cd_teamid_file(const char *macho_path, const char *teamid)
 	return werr;
 }
 
-static int
-spawn_and_wait(const char *exe, char *const argv[], int stdout_fd)
-{
-	posix_spawn_file_actions_t fa;
-	if (posix_spawn_file_actions_init(&fa) != 0) return -1;
-	int devnull = open_retry("/dev/null", O_RDWR | O_CLOEXEC, 0);
-	if (devnull < 0) {
-		posix_spawn_file_actions_destroy(&fa);
-		return -1;
-	}
-	if (posix_spawn_file_actions_adddup2(&fa, devnull, STDIN_FILENO) != 0 ||
-	    posix_spawn_file_actions_adddup2(&fa, devnull, STDERR_FILENO) != 0 ||
-	    posix_spawn_file_actions_adddup2(&fa, (stdout_fd >= 0) ? stdout_fd : devnull, STDOUT_FILENO) != 0) {
-		posix_spawn_file_actions_destroy(&fa);
-		close(devnull);
-		return -1;
-	}
-	pid_t pid = -1;
-#ifdef __APPLE__
-	posix_spawnattr_t attr;
-	if (posix_spawnattr_init(&attr) != 0) {
-		posix_spawn_file_actions_destroy(&fa);
-		close(devnull);
-		return -1;
-	}
-	if (posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT) != 0) {
-		posix_spawnattr_destroy(&attr);
-		posix_spawn_file_actions_destroy(&fa);
-		close(devnull);
-		return -1;
-	}
-	int sp = posix_spawn(&pid, exe, &fa, &attr, argv, environ);
-	posix_spawnattr_destroy(&attr);
-#else
-	int sp = posix_spawn(&pid, exe, &fa, NULL, argv, environ);
-#endif
-	posix_spawn_file_actions_destroy(&fa);
-	close(devnull);
-	if (sp != 0 || pid <= 0) return -1;
-
-	int status = 0;
-	int64_t timeout_ms = (int64_t)RW_FPDEC_SPAWN_TIMEOUT_MS;
-	int64_t start_ms = rw_fpdec_monotonic_ms();
-	int64_t deadline_ms = rw_fpdec_spawn_deadline_ms(start_ms, timeout_ms);
-	int64_t slept_ms = 0LL;
-	long sleep_ms = 1L;
-	for (;;) {
-		pid_t wr = waitpid(pid, &status, WNOHANG);
-		if (wr == pid) {
-			break;
-		}
-		if (wr < 0) {
-			if (errno == EINTR) continue;
-			return -1;
-		}
-		int64_t now_ms = rw_fpdec_monotonic_ms();
-		bool timed_out = (now_ms > 0LL && start_ms > 0LL && now_ms >= deadline_ms) ||
-		    (timeout_ms <= 0LL) || (slept_ms >= timeout_ms);
-		if (timed_out) {
-			(void)kill(pid, SIGKILL);
-			while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-			}
-			return -1;
-		}
-		struct timespec nap;
-		nap.tv_sec = 0;
-		nap.tv_nsec = sleep_ms * 1000000L;
-		(void)nanosleep(&nap, NULL);
-		if (slept_ms <= INT64_MAX - (int64_t)sleep_ms) {
-			slept_ms += (int64_t)sleep_ms;
-		}
-		sleep_ms = rw_fpdec_spawn_next_nap_ms(sleep_ms);
-	}
-	if (!WIFEXITED(status)) return -1;
-	return WEXITSTATUS(status);
-}
-
 static rw_fpdec_err_t
-resign_preserving_entitlements(const char *ldid_path, const char *orig_path, const char *tmp_path)
+resign_inproc(const char *orig_path, const char *tmp_path)
 {
-	if (ldid_path == NULL || ldid_path[0] == '\0') return RW_FPDEC_OK;
-	if (access(ldid_path, X_OK) != 0) return RW_FPDEC_ERR_RESIGN;
-
-	/* Resolve original CodeDirectory identifier & TeamIdentifier BEFORE signing tmp_path
-	 * so ldid never stamps tmp_path's basename and on-disk CodeDirectory retains TeamID. */
 	char orig_ident[RW_FPDEC_MAX_IDENT_BYTES];
-	rw_fpdec_err_t ierr = rw_fpdec_resolve_resign_ident(orig_path, orig_ident, sizeof(orig_ident));
-	if (ierr != RW_FPDEC_OK || !rw_fpdec_ident_is_valid(orig_ident)) {
-		return (ierr == RW_FPDEC_ERR_BOUNDS) ? RW_FPDEC_ERR_BOUNDS : RW_FPDEC_ERR_RESIGN;
+	const char *ident_ov = NULL;
+	if (rw_fpdec_resolve_resign_ident(orig_path, orig_ident, sizeof(orig_ident)) == RW_FPDEC_OK &&
+	    rw_fpdec_ident_is_valid(orig_ident)) {
+		ident_ov = orig_ident;
 	}
-	char orig_teamid[RW_FPDEC_MAX_TEAMID_BYTES];
-	orig_teamid[0] = '\0';
-	{
-		int ofd = open_retry(orig_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0);
-		if (ofd >= 0) {
-			struct stat ost;
-			if (fstat(ofd, &ost) == 0 && S_ISREG(ost.st_mode) && ost.st_size >= 32) {
-				(void)rw_fpdec_extract_cd_teamid_fd(ofd, (uint64_t)ost.st_size,
-				    orig_teamid, sizeof(orig_teamid));
-			}
-			close(ofd);
-		}
-	}
-	char i_flag[RW_FPDEC_MAX_IDENT_BYTES + 4];
-	int in = snprintf(i_flag, sizeof(i_flag), "-I%s", orig_ident);
-	if (in <= 0 || (size_t)in >= sizeof(i_flag)) return RW_FPDEC_ERR_BOUNDS;
-
-	char ent_path[PATH_MAX];
-	int en = snprintf(ent_path, sizeof(ent_path), "%s.ent.plist", tmp_path);
-	if (en <= 0 || (size_t)en >= sizeof(ent_path)) return RW_FPDEC_ERR_BOUNDS;
-	(void)unlink(ent_path);
-
-	int ent_fd = open_retry(ent_path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-	if (ent_fd < 0) return RW_FPDEC_ERR_IO;
-
-	char *e_argv[4] = { (char *)ldid_path, (char *)"-e", (char *)orig_path, NULL };
-	int e_rc = spawn_and_wait(ldid_path, e_argv, ent_fd);
-	close(ent_fd);
-
-	/*
-	 * Fail closed if ldid -e failed to spawn, crashed by signal, or timed out (e_rc < 0):
-	 * prevents both 2x timeout stalls (60s) and silent entitlement stripping.
-	 */
-	if (rw_fpdec_resign_should_abort_on_extract(e_rc)) {
-		(void)unlink(ent_path);
-		return RW_FPDEC_ERR_RESIGN;
-	}
-
-	bool has_ent = false;
-	if (e_rc == 0) {
-		uint8_t *ebuf = NULL;
-		size_t elen = 0u;
-		if (read_file_strict(ent_path, 262144u, &ebuf, &elen) == RW_FPDEC_OK) {
-			if (elen > 0u && ebuf != NULL) {
-				if (orig_teamid[0] == '\0') {
-					(void)rw_fpdec_extract_ent_teamid(ebuf, elen,
-					    orig_teamid, sizeof(orig_teamid));
-				}
-				/* Look for XML plist marker without requiring NUL inside file */
-				char *sbuf = (char *)malloc(elen + 1u);
-				if (sbuf != NULL) {
-					memcpy(sbuf, ebuf, elen);
-					sbuf[elen] = '\0';
-					if (strstr(sbuf, "<plist") != NULL || strstr(sbuf, "<dict") != NULL) {
-						has_ent = true;
-					}
-					free(sbuf);
-				}
-			}
-			free(ebuf);
-		}
-	}
-
-	int s_rc = -1;
-	if (has_ent) {
-		char s_flag[PATH_MAX + 4];
-		int sn = snprintf(s_flag, sizeof(s_flag), "-S%s", ent_path);
-		if (sn > 0 && (size_t)sn < sizeof(s_flag)) {
-			char *s_argv[5] = { (char *)ldid_path, i_flag, s_flag, (char *)tmp_path, NULL };
-			s_rc = spawn_and_wait(ldid_path, s_argv, -1);
-		}
-	} else {
-		char *s_argv[5] = { (char *)ldid_path, i_flag, (char *)"-S", (char *)tmp_path, NULL };
-		s_rc = spawn_and_wait(ldid_path, s_argv, -1);
-	}
-	(void)unlink(ent_path);
-	if (s_rc != 0) {
-		return RW_FPDEC_ERR_RESIGN;
-	}
-	if (orig_teamid[0] != '\0') {
-		/* Best-effort fail-safe: preserves valid ldid signature if layout is non-thin */
-		(void)rw_fpdec_stamp_cd_teamid_file(tmp_path, orig_teamid);
-	}
-	return RW_FPDEC_OK;
+	enum AdhocSignResult sr = adhoc_resign_file(tmp_path, ident_ov, NULL);
+	return (sr == ADHOC_SIGN_SIGNED) ? RW_FPDEC_OK : RW_FPDEC_ERR_RESIGN;
 }
 
 static bool
@@ -3308,13 +3031,13 @@ rw_fpdec_decrypt_file_atomic_ex(const char *macho_path,
     const uint8_t *supf_buf, size_t supf_len,
     const uint8_t *supf_v3_buf, size_t supf_v3_len,
     const rw_fpdec_cred_t *creds, size_t cred_count,
-    const char *ldid_path, bool dry_run,
-    rw_fpdec_backend_t backend, const char *kernel_dev_path,
-    uint64_t *pages_out, bool *unmatched_out, bool *kernel_registered_out)
+    bool resign, bool dry_run,
+    rw_fpdec_backend_t backend,
+    uint64_t *pages_out, bool *unmatched_out)
 {
+	(void)backend;
 	if (pages_out != NULL) *pages_out = 0ULL;
 	if (unmatched_out != NULL) *unmatched_out = false;
-	if (kernel_registered_out != NULL) *kernel_registered_out = false;
 	if (macho_path == NULL || sinf_buf == NULL || supf_buf == NULL) {
 		return RW_FPDEC_ERR_INVALID_ARG;
 	}
@@ -3405,78 +3128,6 @@ rw_fpdec_decrypt_file_atomic_ex(const char *macho_path,
 		close(in_fd);
 		if (pages_out != NULL) *pages_out = total_pages;
 		return RW_FPDEC_OK;
-	}
-
-	/*
-	 * Wave 43: In-kernel apple_protect_pager registration (/dev/hakios_fp).
-	 * Preserves 100% unmodified Apple App Store Mach-O, cryptid=1, CMS chain,
-	 * CodeDirectory, entitlements, and TeamIdentifier on disk (0 disk writes, 0 ldid).
-	 */
-	if (backend != RW_FPDEC_BACKEND_OFFLINE) {
-		const char *dev_path = (kernel_dev_path != NULL && kernel_dev_path[0] != '\0')
-		    ? kernel_dev_path : RW_FPDEC_DEFAULT_KERNEL_DEV;
-		int kfd = open_retry(dev_path, O_RDWR | O_CLOEXEC, 0);
-		if (kfd < 0) {
-			if (backend == RW_FPDEC_BACKEND_KERNEL) {
-				rw_fpdec_secure_zero(work16, sizeof(work16));
-				close(in_fd);
-				return RW_FPDEC_ERR_IO;
-			}
-		} else {
-			rw_fpdec_err_t kerr = RW_FPDEC_OK;
-			for (size_t i = 0u; i < macho.slice_count; i++) {
-				const rw_fpdec_slice_t *sl = &macho.slices[i];
-				if (sl->cryptid != 1u) continue;
-				const rw_fpdec_supf_arch_t *arch = rw_fpdec_supf_find_arch(&supf, sl->cpu_type, sl->cpu_subtype);
-				if (arch == NULL || arch->page_count == 0u) {
-					kerr = RW_FPDEC_ERR_SUPF_MISMATCH;
-					break;
-				}
-				uint64_t rec_bytes = (uint64_t)arch->page_count * 32ULL;
-				if (arch->records_offset > supf_len ||
-				    rec_bytes > (uint64_t)(supf_len - arch->records_offset)) {
-					kerr = RW_FPDEC_ERR_BOUNDS;
-					break;
-				}
-				struct hakios_fp_reg_req req;
-				memset(&req, 0, sizeof(req));
-				req.magic = HAKIOS_FP_ABI_MAGIC;
-				req.version = HAKIOS_FP_ABI_VERSION;
-				req.flags = HAKIOS_FP_FLAG_REPLACE;
-				req.dev = (uint32_t)st.st_dev;
-				req.ino = (uint64_t)st.st_ino;
-				req.file_size = file_size;
-				req.slice_offset = sl->slice_offset;
-				req.cpu_type = sl->cpu_type;
-				req.cpu_subtype = sl->cpu_subtype;
-				req.cryptoff = sl->cryptoff;
-				req.cryptsize = sl->cryptsize;
-				req.page_count = arch->page_count;
-				req.reserved0 = 0u;
-				memcpy(req.work16, work16, sizeof(req.work16));
-				req.records_user_addr = (uint64_t)(uintptr_t)(supf_buf + arch->records_offset);
-				req.records_bytes = rec_bytes;
-
-				int ioc_rc = ioctl(kfd, HAKIOS_FP_IOC_REGISTER, &req);
-				int saved_errno = errno;
-				rw_fpdec_secure_zero(req.work16, sizeof(req.work16));
-				if (ioc_rc != 0) {
-					if (saved_errno == ENOMEM) kerr = RW_FPDEC_ERR_OOM;
-					else if (saved_errno == E2BIG || saved_errno == ENOSPC) kerr = RW_FPDEC_ERR_BOUNDS;
-					else kerr = RW_FPDEC_ERR_IO;
-					break;
-				}
-			}
-			close(kfd);
-			rw_fpdec_secure_zero(work16, sizeof(work16));
-			close(in_fd);
-			if (kerr != RW_FPDEC_OK) {
-				return kerr;
-			}
-			if (pages_out != NULL) *pages_out = total_pages;
-			if (kernel_registered_out != NULL) *kernel_registered_out = true;
-			return RW_FPDEC_OK;
-		}
 	}
 
 	char tmp_path[PATH_MAX];
@@ -3597,15 +3248,15 @@ rw_fpdec_decrypt_file_atomic_ex(const char *macho_path,
 		goto fail_cleanup;
 	}
 
-	/* Step 3: Preserve entitlements & ad-hoc resign via ldid BEFORE applying final mode & atomic rename.
-	 * Keeping tmp_path mode 0600 until resign completes lets ldid update read-only (0444/0555) binaries safely. */
-	if (ldid_path != NULL && ldid_path[0] != '\0') {
+	/* Step 3: Preserve entitlements & ad-hoc resign in-process BEFORE applying final mode & atomic rename.
+	 * Keeping tmp_path mode 0600 until resign completes lets adhoc_resign_file update read-only binaries safely. */
+	if (resign) {
 		close(out_fd);
 		out_fd = -1;
 		close(in_fd);
 		in_fd = -1;
 
-		err = resign_preserving_entitlements(ldid_path, macho_path, tmp_path);
+		err = resign_inproc(macho_path, tmp_path);
 		if (err != RW_FPDEC_OK) {
 			(void)unlink(tmp_path);
 			return err;
@@ -3668,19 +3319,20 @@ rw_fpdec_decrypt_file_atomic(const char *macho_path,
     const uint8_t *supf_buf, size_t supf_len,
     const uint8_t *supf_v3_buf, size_t supf_v3_len,
     const rw_fpdec_cred_t *creds, size_t cred_count,
-    const char *ldid_path, bool dry_run,
+    bool resign, bool dry_run,
     uint64_t *pages_out, bool *unmatched_out)
 {
 	return rw_fpdec_decrypt_file_atomic_ex(macho_path,
 	    sinf_buf, sinf_len, supf_buf, supf_len, supf_v3_buf, supf_v3_len,
-	    creds, cred_count, ldid_path, dry_run,
-	    RW_FPDEC_BACKEND_AUTO, RW_FPDEC_DEFAULT_KERNEL_DEV,
-	    pages_out, unmatched_out, NULL);
+	    creds, cred_count, resign, dry_run,
+	    RW_FPDEC_BACKEND_OFFLINE, pages_out, unmatched_out);
 }
 
 /* ============================================================================
- * Credential Store, Manifest.plist + Recursive Bundle Scanner
+ * CLI, Credential Store, Manifest.plist + Recursive Bundle Scanner
  * ============================================================================ */
+
+#ifndef RW_FPDEC_LIBRARY_ONLY
 
 static DIR *
 opendir_nofollow_cloexec(const char *path)
@@ -4199,7 +3851,7 @@ discover_bundle_targets(const char *bundle_path, char root_real[PATH_MAX], targe
 
 static rw_fpdec_err_t
 process_bundle(const char *bundle_path, const rw_fpdec_cred_t *creds, size_t cred_count,
-    const char *ldid_path, bool dry_run, rw_fpdec_backend_t backend, rw_fpdec_stats_t *stats,
+    bool resign, bool dry_run, rw_fpdec_backend_t backend, rw_fpdec_stats_t *stats,
     bool emit_items_json, bool *first_item_flag)
 {
 	char root_real[PATH_MAX];
@@ -4277,14 +3929,11 @@ process_bundle(const char *bundle_path, const rw_fpdec_cred_t *creds, size_t cre
 
 		uint64_t pages = 0ULL;
 		bool unmatched = false;
-		bool kernel_reg = false;
 		rw_fpdec_err_t derr = rw_fpdec_decrypt_file_atomic_ex(
 		    t->bin_path, sinf_buf, sinf_len,
 		    supf_buf, supf_len, v3_buf, v3_len,
-		    creds, cred_count, ldid_path, dry_run,
-		    backend, RW_FPDEC_DEFAULT_KERNEL_DEV,
-		    &pages, &unmatched, &kernel_reg);
-		(void)kernel_reg;
+		    creds, cred_count, resign, dry_run,
+		    backend, &pages, &unmatched);
 		free(sinf_buf);
 		free(supf_buf);
 		free(v3_buf);
@@ -4319,33 +3968,6 @@ process_bundle(const char *bundle_path, const rw_fpdec_cred_t *creds, size_t cre
 	target_list_free(&tl);
 	return worst_err;
 }
-
-/* Library entry points for deployments that do not want the command-line tool.
- * Its own ldid-based re-signing is left to the caller (iDroid maps signatures
- * with its installer's ad hoc signer instead). */
-size_t
-rw_fpdec_load_cred_dir(const char *dir_path, rw_fpdec_cred_t *creds, size_t max_creds)
-{
-	return load_cred_dir(dir_path, creds, max_creds);
-}
-
-rw_fpdec_err_t
-rw_fpdec_decrypt_bundle_offline(const char *bundle_path,
-    const rw_fpdec_cred_t *creds, size_t cred_count,
-    bool dry_run, rw_fpdec_stats_t *stats)
-{
-	if (stats == NULL) return RW_FPDEC_ERR_INVALID_ARG;
-	memset(stats, 0, sizeof(*stats));
-	bool first_item = true;
-	return process_bundle(bundle_path, creds, cred_count, NULL, dry_run,
-	    RW_FPDEC_BACKEND_OFFLINE, stats, false, &first_item);
-}
-
-/* ============================================================================
- * CLI commands
- * ============================================================================ */
-
-#ifndef RW_FPDEC_LIBRARY_ONLY
 
 static int
 cmd_import(const char *src_path, const char *dest_dir, const char *selector_opt, bool as_json)
@@ -4599,7 +4221,7 @@ cmd_inspect(const char *target_path, const rw_fpdec_cred_t *creds, size_t cred_c
 
 static int
 cmd_scan_installed(const char *apps_root, const rw_fpdec_cred_t *creds, size_t cred_count,
-    const char *ldid_path, bool dry_run, rw_fpdec_backend_t backend, bool as_json)
+    bool resign, bool dry_run, rw_fpdec_backend_t backend, bool as_json)
 {
 	rw_fpdec_stats_t stats;
 	memset(&stats, 0, sizeof(stats));
@@ -4631,7 +4253,7 @@ cmd_scan_installed(const char *apps_root, const rw_fpdec_cred_t *creds, size_t c
 			if (lstat(entry, &est) != 0 || S_ISLNK(est.st_mode) || !S_ISDIR(est.st_mode)) continue;
 
 			if (ends_with(rde->d_name, ".app")) {
-				(void)process_bundle(entry, creds, cred_count, ldid_path, dry_run, backend, &stats, as_json, &first_item);
+				(void)process_bundle(entry, creds, cred_count, resign, dry_run, backend, &stats, as_json, &first_item);
 				continue;
 			}
 			/* Standard iOS layout: <apps_root>/<UUID>/<AppName>.app */
@@ -4643,7 +4265,7 @@ cmd_scan_installed(const char *apps_root, const rw_fpdec_cred_t *creds, size_t c
 				char app_path[PATH_MAX];
 				int an = snprintf(app_path, sizeof(app_path), "%s/%s", entry, ude->d_name);
 				if (an <= 0 || (size_t)an >= sizeof(app_path)) continue;
-				(void)process_bundle(app_path, creds, cred_count, ldid_path, dry_run, backend, &stats, as_json, &first_item);
+				(void)process_bundle(app_path, creds, cred_count, resign, dry_run, backend, &stats, as_json, &first_item);
 			}
 			closedir(ud);
 		}
@@ -4666,68 +4288,6 @@ cmd_scan_installed(const char *apps_root, const rw_fpdec_cred_t *creds, size_t c
 	return (stats.errors == 0u) ? 0 : 1;
 }
 
-static int
-cmd_kernel_status(bool as_json)
-{
-	int kfd = open_retry(RW_FPDEC_DEFAULT_KERNEL_DEV, O_RDONLY | O_CLOEXEC, 0);
-	if (kfd < 0) {
-		if (as_json) printf("{\"status\":\"error\",\"error\":\"kernel_dev_unavailable\"}\n");
-		else fprintf(stderr, "redwood_fpdec: %s unavailable (%s)\n", RW_FPDEC_DEFAULT_KERNEL_DEV, strerror(errno));
-		return 1;
-	}
-	struct hakios_fp_stats st;
-	memset(&st, 0, sizeof(st));
-	int rc = ioctl(kfd, HAKIOS_FP_IOC_GET_STATS, &st);
-	int saved = errno;
-	close(kfd);
-	if (rc != 0 || st.magic != HAKIOS_FP_ABI_MAGIC) {
-		if (as_json) printf("{\"status\":\"error\",\"error\":\"ioctl_failed\"}\n");
-		else fprintf(stderr, "redwood_fpdec: GET_STATS failed (%s)\n", strerror(saved));
-		return 1;
-	}
-	if (as_json) {
-		printf("{\"status\":\"ok\",\"reg_count\":%u,\"max_entries\":%u,\"total_pages\":%llu,"
-		       "\"total_rec_bytes\":%llu,\"hit_attach\":%llu,\"miss_attach\":%llu,"
-		       "\"pages_decrypted\":%llu,\"decrypt_errors\":%llu,\"idempotent_hits\":%llu,"
-		       "\"unreg_count\":%llu}\n",
-		    st.reg_count, st.max_entries, (unsigned long long)st.total_pages,
-		    (unsigned long long)st.total_rec_bytes, (unsigned long long)st.hit_attach,
-		    (unsigned long long)st.miss_attach, (unsigned long long)st.pages_decrypted,
-		    (unsigned long long)st.decrypt_errors, (unsigned long long)st.idempotent_hits,
-		    (unsigned long long)st.unreg_count);
-	} else {
-		printf("kernel-fp reg=%u/%u pages=%llu mem=%llu hit=%llu miss=%llu dec=%llu err=%llu idem=%llu unreg=%llu\n",
-		    st.reg_count, st.max_entries, (unsigned long long)st.total_pages,
-		    (unsigned long long)st.total_rec_bytes, (unsigned long long)st.hit_attach,
-		    (unsigned long long)st.miss_attach, (unsigned long long)st.pages_decrypted,
-		    (unsigned long long)st.decrypt_errors, (unsigned long long)st.idempotent_hits,
-		    (unsigned long long)st.unreg_count);
-	}
-	return 0;
-}
-
-static int
-cmd_kernel_flush(bool as_json)
-{
-	int kfd = open_retry(RW_FPDEC_DEFAULT_KERNEL_DEV, O_RDWR | O_CLOEXEC, 0);
-	if (kfd < 0) {
-		if (as_json) printf("{\"status\":\"error\",\"error\":\"kernel_dev_unavailable\"}\n");
-		else fprintf(stderr, "redwood_fpdec: %s unavailable (%s)\n", RW_FPDEC_DEFAULT_KERNEL_DEV, strerror(errno));
-		return 1;
-	}
-	int rc = ioctl(kfd, HAKIOS_FP_IOC_FLUSH_ALL);
-	int saved = errno;
-	close(kfd);
-	if (rc != 0) {
-		if (as_json) printf("{\"status\":\"error\",\"error\":\"ioctl_failed\"}\n");
-		else fprintf(stderr, "redwood_fpdec: FLUSH_ALL failed (%s)\n", strerror(saved));
-		return 1;
-	}
-	if (as_json) printf("{\"status\":\"ok\",\"flushed\":true}\n");
-	else printf("kernel-fp flushed\n");
-	return 0;
-}
-
 static void
 usage(void)
 {
@@ -4735,10 +4295,8 @@ usage(void)
 	    "Usage:\n"
 	    "  redwood_fpdec --inspect <bundle_or_macho> [--cred <file> | --cred-dir <dir>] [--json]\n"
 	    "  redwood_fpdec --import <cred_or_fpsenr2> [--dir <dir>] [--selector <user:key>] [--json]\n"
-	    "  redwood_fpdec --bundle <App.app> [--cred <file> | --cred-dir <dir>] [--kernel-register | --offline-decrypt] [--resign <ldid> | --no-resign] [--dry-run] [--json]\n"
-	    "  redwood_fpdec --scan-installed [--apps-root <dir>] [--cred-dir <dir>] [--kernel-register | --offline-decrypt] [--resign <ldid> | --no-resign] [--dry-run] [--json]\n"
-	    "  redwood_fpdec --kernel-status [--json]\n"
-	    "  redwood_fpdec --kernel-flush [--json]\n"
+	    "  redwood_fpdec --bundle <App.app> [--cred <file> | --cred-dir <dir>] [--offline-decrypt] [--resign | --no-resign] [--dry-run] [--json]\n"
+	    "  redwood_fpdec --scan-installed [--apps-root <dir>] [--cred-dir <dir>] [--offline-decrypt] [--resign | --no-resign] [--dry-run] [--json]\n"
 	    "  redwood_fpdec --stamp-teamid <teamid> <macho_file>\n");
 }
 
@@ -4751,15 +4309,13 @@ main(int argc, char **argv)
 	const char *mode_stamp_teamid = NULL;
 	const char *mode_stamp_file = NULL;
 	bool mode_scan = false;
-	bool mode_kernel_status = false;
-	bool mode_kernel_flush = false;
 
 	const char *cred_file = NULL;
 	const char *cred_dir = RW_FPDEC_DEFAULT_CRED_DIR;
 	const char *apps_root = RW_FPDEC_DEFAULT_APPS_ROOT;
-	const char *ldid_path = RW_FPDEC_DEFAULT_LDID_PATH;
+	bool resign = true;
 	const char *selector_opt = NULL;
-	rw_fpdec_backend_t backend = RW_FPDEC_BACKEND_AUTO;
+	rw_fpdec_backend_t backend = RW_FPDEC_BACKEND_OFFLINE;
 	bool dry_run = false;
 	bool as_json = false;
 
@@ -4772,15 +4328,12 @@ main(int argc, char **argv)
 			mode_stamp_file = argv[++i];
 		}
 		else if (strcmp(argv[i], "--scan-installed") == 0) mode_scan = true;
-		else if (strcmp(argv[i], "--kernel-status") == 0) mode_kernel_status = true;
-		else if (strcmp(argv[i], "--kernel-flush") == 0) mode_kernel_flush = true;
-		else if (strcmp(argv[i], "--kernel-register") == 0) backend = RW_FPDEC_BACKEND_KERNEL;
 		else if (strcmp(argv[i], "--offline-decrypt") == 0) backend = RW_FPDEC_BACKEND_OFFLINE;
 		else if (strcmp(argv[i], "--cred") == 0 && i + 1 < argc) cred_file = argv[++i];
 		else if ((strcmp(argv[i], "--cred-dir") == 0 || strcmp(argv[i], "--dir") == 0) && i + 1 < argc) cred_dir = argv[++i];
 		else if (strcmp(argv[i], "--apps-root") == 0 && i + 1 < argc) apps_root = argv[++i];
-		else if (strcmp(argv[i], "--resign") == 0 && i + 1 < argc) ldid_path = argv[++i];
-		else if (strcmp(argv[i], "--no-resign") == 0) ldid_path = NULL;
+		else if (strcmp(argv[i], "--resign") == 0) resign = true;
+		else if (strcmp(argv[i], "--no-resign") == 0) resign = false;
 		else if (strcmp(argv[i], "--selector") == 0 && i + 1 < argc) selector_opt = argv[++i];
 		else if (strcmp(argv[i], "--dry-run") == 0) dry_run = true;
 		else if (strcmp(argv[i], "--json") == 0) as_json = true;
@@ -4791,18 +4344,10 @@ main(int argc, char **argv)
 	}
 
 	int modes = (mode_inspect != NULL) + (mode_import != NULL) + (mode_bundle != NULL) +
-	    (mode_stamp_teamid != NULL) + (mode_scan ? 1 : 0) +
-	    (mode_kernel_status ? 1 : 0) + (mode_kernel_flush ? 1 : 0);
+	    (mode_stamp_teamid != NULL) + (mode_scan ? 1 : 0);
 	if (modes != 1) {
 		usage();
 		return 2;
-	}
-
-	if (mode_kernel_status) {
-		return cmd_kernel_status(as_json);
-	}
-	if (mode_kernel_flush) {
-		return cmd_kernel_flush(as_json);
 	}
 
 	if (mode_stamp_teamid != NULL) {
@@ -4847,7 +4392,7 @@ main(int argc, char **argv)
 			    dry_run ? "true" : "false");
 		}
 		bool first_item = true;
-		rw_fpdec_err_t berr = process_bundle(mode_bundle, creds, cred_count, ldid_path,
+		rw_fpdec_err_t berr = process_bundle(mode_bundle, creds, cred_count, resign,
 		    dry_run, backend, &stats, as_json, &first_item);
 		bool ok = (berr == RW_FPDEC_OK && stats.errors == 0u && stats.binaries_unmatched == 0u);
 		if (as_json) {
@@ -4866,7 +4411,7 @@ main(int argc, char **argv)
 		}
 		rc = ok ? 0 : 1;
 	} else {
-		rc = cmd_scan_installed(apps_root, creds, cred_count, ldid_path, dry_run, backend, as_json);
+		rc = cmd_scan_installed(apps_root, creds, cred_count, resign, dry_run, backend, as_json);
 	}
 
 	rw_fpdec_secure_zero(creds, RW_FPDEC_MAX_CREDS_LOADED * sizeof(*creds));

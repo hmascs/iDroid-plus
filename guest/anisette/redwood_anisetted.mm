@@ -452,8 +452,8 @@ rw_ani_backoff_on_success(rw_ani_backoff_t *b)
 /* BEGIN RW_V58_FPDEC_WATCH_LOGIC */
 #define RW_FPDEC_CRED_DIR_DEFAULT    "/private/var/idroid/fairplay"
 #define RW_FPDEC_APPS_ROOT_DEFAULT   "/private/var/containers/Bundle/Application"
-#define RW_FPDEC_BIN_DEFAULT         "/usr/libexec/redwood_fpdec"
-#define RW_FPDEC_LOG_PATH_DEFAULT    "/var/log/redwood_fpdec.log"
+#define RW_FPDEC_BIN_DEFAULT         "/usr/libexec/idroid-fpdec"
+#define RW_FPDEC_LOG_PATH_DEFAULT    "/private/var/log/idroid-fpdec.log"
 #define RW_FPDEC_DEBOUNCE_MS         1500u
 #define RW_FPDEC_MAX_DEBOUNCE_MS     10000u
 #define RW_FPDEC_COOLDOWN_MS         3000u
@@ -5104,6 +5104,19 @@ handle_client(int cfd)
 	}
 }
 
+static void *
+rw_ani_warm_thread(void *arg)
+{
+	(void)arg;
+	@autoreleasepool {
+		/* Provision ADI and Store AMD in the background so the first Apple Account / App Store
+		 * request after boot waits on an already-warm daemon instead of timing out. */
+		(void)g_state.build_headers_json(false);
+		(void)g_state.build_store_headers_json(false);
+	}
+	return NULL;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -5162,6 +5175,12 @@ main(int argc, char **argv)
 	    (unsigned)port, g_state.state_dir.c_str(), apple_auth::version());
 
 	g_fpdec.start();
+	{
+		pthread_t warm_tid;
+		if (pthread_create(&warm_tid, NULL, rw_ani_warm_thread, NULL) == 0) {
+			(void)pthread_detach(warm_tid);
+		}
+	}
 
 	while (!g_stop) {
 		struct pollfd pfd;

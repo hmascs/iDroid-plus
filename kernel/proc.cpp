@@ -1902,6 +1902,8 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
           "itunesstored", "jetpackassetd", "mobileactivationd", "passd",
           "itunescloudd", "amsondevicestoraged", "adprivacyd", "promotedcontentd",
           "absd", "installd", "installcoordinationd",
+          "fileproviderd", "LocalStorageFileProvider", "com.apple.DocumentManager.Service",
+          "Files", "iCloudDriveFileProvider", "com.apple.CloudDocs.iCloudDriveFileProvider",
       };
       // Apple Account / iCloud compatibility hooks override AuthKit/AppleAccount
       // request handling on non-SEP guests. GuestFiles writes this marker by

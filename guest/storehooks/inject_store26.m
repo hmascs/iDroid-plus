@@ -17350,8 +17350,8 @@ rw_dd_session(void)
 
 	dispatch_once(&onceToken, ^{
 		NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-		cfg.timeoutIntervalForRequest = 10.0;
-		cfg.timeoutIntervalForResource = 12.0;
+		cfg.timeoutIntervalForRequest = 45.0;
+		cfg.timeoutIntervalForResource = 60.0;
 		cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
 		cfg.HTTPShouldSetCookies = NO;
 		cfg.HTTPCookieStorage = nil;
