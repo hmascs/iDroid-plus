@@ -4775,6 +4775,8 @@ trap::Sys fork() {
     snprintf(p.cwd, sizeof p.cwd, "%s", (cur_cwd && cur_cwd[0]) ? cur_cwd : "/");
     snprintf(p.root, sizeof p.root, "%s", self().root[0] ? self().root : path::process_root());
     p.sandboxed = self().sandboxed;
+    p.tweak_injected = self().tweak_injected;
+    p.storehooks_injected = self().storehooks_injected;
     p.sandbox_bypass = self().sandbox_bypass;
     {
       shm::Hold ch(self().container_lock);
@@ -5023,6 +5025,13 @@ bool tweak_injected(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   return p && p->tweak_injected;
+}
+
+bool storehooks_injected(int32_t pid) {
+  if (!g) return false;
+  shm::Hold h(g->lock);
+  Proc* p = by_pid(pid);
+  return p && p->storehooks_injected;
 }
 
 bool set_container(int32_t pid, const char* path) {
