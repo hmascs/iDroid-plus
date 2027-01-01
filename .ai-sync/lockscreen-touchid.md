@@ -120,3 +120,19 @@
   - `Gpu` 增加 `renderbox_gpu` 偏好与带 Context 的 `addRenderingEnvironment` 重载；`DisplayPage.kt` 增加中文/英文开关与说明。
   - Mali 驱动选项缺失：`Gpu.hasDriver` 原先只检查 `nativeLibraryDir`；部分 Android 16/17 安装方式不把 `libvulkan_panfrost.so` / `libidroid_vulkan.so` 暴露在该目录，导致 PanVK 选项被静默隐藏。现增加 APK zip 内 `lib/<abi>/` 回退检测，选项标签改为“Mali GPU（PanVK）”；APK 内仍包含 Turnip/PanVK 两个驱动库。
   - 仍需真机确认：若设备仍在 iOS 27.3.1，请先在“系统更新与用户数据 → 切换系统及对应的数据”切回 27.2.1；当前无真机 logcat / `gpu-host.log` / `ikernel.log`，本轮未做真机验证。
+
+## 2027-01-01 续二：字体消失/应用空白回归定位到指纹接入的 keybag 跨进程通知缺失
+
+用户补充关键线索：“字体问题不是原来就有的，而是引入指纹等修改后才出现”。按构建时间与截图时间（12:05）核对：`f606effc`（03:41，尚未接入 `b5b7f98b` 的 Mesa/biometrickitd/AppleKeyStore 兴趣通知）与 `0a360669`（04:33，完整指纹接入）之间只差指纹相关提交，问题出现在 `0a360669` 之后。
+
+- 根因（代码级）：`kernel/iokit.cpp` 的 `g_interest` / `g_nodes` 是每个 guest 进程 fork 后的进程私有状态；指纹匹配运行在 `biometrickitd` 进程，`aks_arm_bio_unlock()` 调用的 `aks_notify_lock_state()` 只遍历本进程的 `g_interest`，而监听 `AppleKeyStore` 锁状态的 `SBFMobileKeyBag` 在 SpringBoard 进程里，收不到 `0xe3ffd00d`（`kMiniAKSLockStateEvent`）。指纹解锁因此没有触发 SpringBoard 的 `BioUnlocked` 事件 4 与空口令消费流程，keybag 留在 `sls=7 / locked_=true`：系统 UI 看起来已解锁（`sls=7` 不是 effectively locked），但保护类密钥不可用，导致 `Data` 卷上的应用名称/资源读取失败，正好对应截图“图标可见但所有应用名称消失、应用打开全白”，而 `/System` 上的状态栏时间/日历文字仍能显示。
+- 修复（提交 `d75b7dbb9`、`8e002eedd`、`c4dafc3c9`）：
+  - `SepShared` 增加跨进程 `std::atomic<uint32_t> lock_generation`；每次 keybag 状态变化（锁屏、解锁、布置/撤销 BioUnlocked、改密）在释放 `keybag_lock` 后 `fetch_add + shm::futex_wake_all`。
+  - 每个注册了 `AppleKeyStore` `IOGeneralInterest` 的 guest 进程在 `ensure_keybag_watcher()` 中启动一个本进程 watcher 线程，以注册时共享代次为基线等待 `shm::wait`；代次变化后在**本进程**调用 `aks_notify_lock_state()` 通知本进程的 `SBFMobileKeyBag`（含 `refs` 回填、`conforms` 匹配、进程 fork 后 `reset_after_fork` 重置 watcher 标志/锁）。这样 `biometrickitd` 的指纹匹配能把 `sls=7` 事件送到 SpringBoard，SpringBoard 消费空口令令牌后再广播 `sls=0`。
+  - `kernel/sep.h`：`unlock()` 对“已经解锁且 `unlocked_since_boot_`”的重复空口令解锁返回 `kOk` 幂等成功，避免 SpringBoard 收到重复事件/重复空口令调用时把它当成密码错误重新锁定（`tests/host/biometrictest.cpp` 增加对应断言）。
+  - Touch ID 资产/作业门控：`app/.../GuestFiles.java` 只在 `BiometricLink.enabled(c)` 为真时拷贝 `assets/touchid/` 并写入 `private/var/db/idroid/touch-id.enabled` 标记，否则删除标记与 `usr/lib/libBKDM1.dylib`；`tools/fwprep/launchd.go` 的 `ownJobs` 仅在标记+库都在时才替换 `com.apple.biometrickitd.pearl` 为 `com.apple.biometrickitd.mesa`，关闭时删除 Mesa 作业并从 `launchd.plist.orig` 恢复原生 pearl 作业；`launchdPruneStamp` 纳入 `touch0/touch1` 并按 `own-v8` 触发旧 root 重新从 `.orig` 生成缓存，`launchd_test.go` 覆盖开启/关闭/恢复与 stamp 期望。
+- 同时仍保留上一节的 GPU 修复：上游 0.15.1 起默认开启的 SwiftUI RenderBox GPU 在 SM8xx（`sun`/SM8750/SM8850）默认关闭（设置内开关可手动开启），Mali GPU（PanVK）驱动选项用 APK 内 `lib/<abi>/` 回退检测恢复显示；8 个下游/上游 open PR 的 GPU/显示补丁（#6343/#6340/#6284/#6023/#6296/#5878/#6253/#6285）保留在 `gpu/patches/` 序列与 `gpu-host.cpp` 中。
+- CI（head `c4dafc3c9`，https://github.com/hmascs/iDroid-plus/actions/runs/53106874621 与 53106874610）：
+  - APK run `53106874621`：`ios-kept` ✅、`build` ✅（`GPU library` / `GPU host` / `Turnip, PanVK and libadrenotools` / `APK` / Android HID tests 都成功）；产物（PR merge commit `0cfe540a`）`iDroid-plus-0cfe540a.apk`，artifact zip 122,779,334 字节，APK 127,797,798 字节，`sha256 = 92bf9053fffc1ec7a71734e1c4522a645e6cb5a9dbbc4231e9555a1f08fa47f1`（与随附 `.sha256` 一致）；`unzip -l` 确认含 `assets/touchid/libBKDM1.dylib`（169,648 字节）、`lib/arm64-v8a/libvulkan_panfrost.so`、`libvulkan_freedreno.so`、`libidroid_vulkan.so`；`libfwprep.so` 字符串确认包含 `private/var/db/idroid/touch-id.enabled`、`touch0`/`touch1`、`own-v8`、`com.apple.biometrickitd.mesa`；`keytool` 签名证书 `72:D7:27:...:30:A7`（Android Debug）。
+  - Test run `53106874610`：`plan` ✅、`build-host` ✅（含修复后的 `test_only_a_lost_present_ends_the_display_host`夹具与 `biometrictest`）、`build-ikernel` ✅、`fwprep` ✅、`local` ✅；`checks` ❌ 与 `guest` ❌（`FAILED persona`）仍为 main 既有红，与本轮改动无关。
+- 真机待验证：安装新 APK 后若 Touch ID 保持开启，直接用指纹解锁锁屏应让应用名称和 App 内容恢复（事件 4 已能跨进程到达 SpringBoard）；若仍空白，请把新 APK 中 `logcat`（`iDroid`/`ikernel`）与客体 `gpu-host.log` 提供给下一轮排查。若设备当前在 27.3.1，请先在“系统更新与用户数据”切回/重装 27.2.1（本轮所有修复仍仅面向 27.2.1）。
