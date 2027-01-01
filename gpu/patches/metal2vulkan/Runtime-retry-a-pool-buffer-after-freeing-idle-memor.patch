@@ -49,10 +49,10 @@ index 7a06cc49f5f1d792732ba4e3be5d2fc442ec561b..387ca39decb49e129bdee9b41441eaca
      /// The parameter ring's blocks, those of long `set_bytes` data and the zero source that were
      /// made in the Shared memory type, because the ring's own type was out of device memory: the
 diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
-index b52e0803d7281602b81f6d8ae3fc73820917935c..df18ba404f375c10f6ac415e88e1b367d320ad1e 100644
+index 710d0799018d9336eb1b3f25189403ca7cfa77cf..b650699dddf7bfcef21ab4a2aa82f2094f9bc3e5 100644
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -5077,7 +5077,7 @@ fn charge_host(core: &Core, bytes: u64) -> Result<(), Error> {
+@@ -5090,7 +5090,7 @@ fn charge_host(core: &Core, bytes: u64) -> Result<(), Error> {
          })
  }
  
@@ -61,7 +61,7 @@ index b52e0803d7281602b81f6d8ae3fc73820917935c..df18ba404f375c10f6ac415e88e1b367
  /// once more where it fails for want of memory (out of device memory, a Shared allocation's out of
  /// host memory too, the device's count of allocations reached, or the consumer's host-memory limit
  /// refused it) and a free of the pool's gives some back. The pool's idle
-@@ -5330,10 +5330,26 @@ fn make_allocation(
+@@ -5453,10 +5453,26 @@ fn make_allocation(
      if export_dmabuf {
          info = info.push_next(&mut external_buf);
      }
