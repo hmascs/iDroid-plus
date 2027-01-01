@@ -302,23 +302,72 @@ private fun reapRepairProcess(process: java.lang.Process, reapSeconds: Long = 5L
     return reaped
 }
 
+private class DeletionTarget(
+    val device: Device,
+    val phoneKey: String?,
+    val name: String,
+    val system: String,
+    val label: String,
+    val detail: String,
+    val active: Boolean,
+)
+
+/** Whether Settings has any installed system to offer for deletion. */
+internal fun SettingsActivity.hasDeletableSystems(): Boolean =
+    Device.listed().any { d ->
+        if (d == Device.PHONE) PhoneSystems.installed(this).isNotEmpty() else d.installed(this)
+    }
+
+/** Every installed system, including each slot of the current iPhone model. */
+private fun SettingsActivity.deletionTargets(): List<DeletionTarget> {
+    val targets = mutableListOf<DeletionTarget>()
+    for (d in Device.listed()) {
+        if (d == Device.PHONE) {
+            val phoneName = d.name(this)
+            for (system in PhoneSystems.installed(this)) {
+                val version = system.label(this)
+                targets += DeletionTarget(
+                    d, system.key, phoneName, version,
+                    "$phoneName · $version",
+                    listOfNotNull(system.build, if (system.active) getString(R.string.settings_system_active) else null)
+                        .joinToString(" · "),
+                    system.active,
+                )
+            }
+        } else if (d.installed(this)) {
+            val name = d.name(this)
+            val version = d.installedVersion(this) ?: d.version
+            targets += DeletionTarget(
+                d, null, name, d.system,
+                name, "${d.system} $version",
+                d == Device.current(this),
+            )
+        }
+    }
+    return targets
+}
+
 /** Deletes one of the systems, with its apps and data, to free its storage. */
 internal fun SettingsActivity.deleteSystem() {
     if (SystemDeletion.running || busy()) return  // the deletion says when it is done
-    val installed = Device.listed().filter { it.installed(this) }
+    val installed = deletionTargets()
+    if (installed.isEmpty()) return
     Dialogs.builder(this).setTitle(R.string.settings_delete_system_choose)
-        .setItems(installed.map { it.name }.toTypedArray(), installed.map { "${it.system} ${it.version}" }.toTypedArray()) { _, i ->
+        .setItems(installed.map { it.label }.toTypedArray(), installed.map { it.detail }.toTypedArray()) { _, i ->
             confirmDeletion(installed[i])
         }
         .setNegativeButton(android.R.string.cancel, null).show()
 }
 
-private fun SettingsActivity.confirmDeletion(d: Device) {
-    val now = d == Device.current(this)
-    val after = if (now) "\n\n" + getString(R.string.settings_delete_system_running, d.name) else ""
+private fun SettingsActivity.confirmDeletion(target: DeletionTarget) {
+    val current = target.device == Device.current(this)
+    // Only the system that is booted now is powered off; deleting another phone slot leaves the
+    // running system alone.
+    val now = current && (target.device != Device.PHONE || target.active)
+    val after = if (now) "\n\n" + getString(R.string.settings_delete_system_running, target.name) else ""
     Dialogs.danger(Dialogs.builder(this)
-        .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
-        .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name) + after)
+        .setTitle(getString(R.string.settings_delete_system_confirm, target.system, target.name))
+        .setMessage(getString(R.string.settings_delete_system_confirm_detail, target.name) + after)
         .setNegativeButton(android.R.string.cancel, null)
         .setPositiveButton(R.string.settings_delete_system_delete) { _, _ ->
             if (SystemDeletion.running || busy()) return@setPositiveButton  // begun while this was asked
@@ -328,16 +377,20 @@ private fun SettingsActivity.confirmDeletion(d: Device) {
                 val moved = try {
                     // Between the IPA worker's tasks: none is unpacking into this root as it goes,
                     // and the ones after leave it alone.
-                    Installer.between { Kernel.deleteSystem(app, d) }
+                    Installer.between {
+                        val key = target.phoneKey
+                        if (key != null) Kernel.deletePhoneSystem(app, key)
+                        else Kernel.deleteSystem(app, target.device)
+                    }
                 } catch (e: Exception) {
-                    Log.e("iDroid", "cannot delete the system of ${d.name}", e)
+                    Log.e("iDroid", "cannot delete the system ${target.label}", e)
                     false
                 }
                 runOnUiThread {
                     // This device went through the guide's steps before the firmware already. A root
                     // that could not be moved is still there to boot, as after a switch.
                     if (now) reopen(
-                        if (d.installed(app)) Intent(app, MainActivity::class.java)
+                        if (target.device.installed(app)) Intent(app, MainActivity::class.java)
                         else Intent(app, SetupActivity::class.java).putExtra(SetupActivity.FIRMWARE_STEP, true),
                     ) else changed()
                     SystemDeletion.finish(app, if (moved) null else app.getString(R.string.settings_delete_system_failed))

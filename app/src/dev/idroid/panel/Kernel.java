@@ -839,20 +839,46 @@ final class Kernel {
      * between the IPA worker's tasks (Installer.between), which leave a deleted system alone.
      */
     static synchronized boolean deleteSystem(Context c, Device d) {
-        if (SystemMaintenance.active != null) return false;
-        return WatchActivity.locked(c, () -> deleteLocked(c, d));
+        return deleteAt(c, d, null);
     }
 
-    private static boolean deleteLocked(Context c, Device d) {
-        AndroidFolder.stop(d);
-        if (d == Device.current(c)) {
-            WifiLink.stop();
-            switchLocked(c, d);
-        } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
-            WatchActivity.retire(c);
-            killAll(false, true);
+    /**
+     * Takes one installed slot of the current iPhone model away without touching its other
+     * slots. A non-active slot can be deleted while another system keeps running.
+     */
+    static synchronized boolean deletePhoneSystem(Context c, String key) {
+        return deleteAt(c, Device.PHONE, key);
+    }
+
+    private static synchronized boolean deleteAt(Context c, Device d, String phoneKey) {
+        if (SystemMaintenance.active != null) return false;
+        if (d == Device.PHONE && phoneKey != null && !PhoneSystems.installedAtKey(c, phoneKey)) return false;
+        return WatchActivity.locked(c, () -> deleteLocked(c, d, phoneKey));
+    }
+
+    private static boolean deleteLocked(Context c, Device d, String phoneKey) {
+        File home = d == Device.PHONE && phoneKey != null
+                ? PhoneSystems.slotHome(c, phoneKey) : d.home(c);
+        boolean phoneActive = d == Device.PHONE && home.equals(PhoneSystems.activeHome(c));
+        if (d == Device.PHONE) {
+            if (phoneActive) {
+                AndroidFolder.stop(d);
+                if (Device.current(c) == Device.PHONE) {
+                    WifiLink.stop();
+                    switchLocked(c, d);
+                }
+            }
+        } else {
+            AndroidFolder.stop(d);
+            if (d == Device.current(c)) {
+                WifiLink.stop();
+                switchLocked(c, d);
+            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
+                WatchActivity.retire(c);
+                killAll(false, true);
+            }
         }
-        File home = d.home(c), trash = trash(c);
+        File trash = trash(c);
         GuestFiles.cancelAppCryptexBackfill(new File(home, "root"));
         trash.mkdirs();
         boolean moved = true;
@@ -866,8 +892,10 @@ final class Kernel {
                 Log.w(TAG, "cannot move " + f + " aside");
                 moved = false;
             } else if ((d == Device.PHONE || d == Device.WATCH) && name.equals("root")) {
-                c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
-                        .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
+                if (d == Device.WATCH || phoneActive) {
+                    c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                            .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
+                }
                 if (d == Device.PHONE) PhoneSystems.systemDeleted(c, home);
             } else if (d == Device.MAC && name.equals("root")) {
                 IosFiles.rootsChanged(c);

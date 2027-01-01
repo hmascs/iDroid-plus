@@ -217,10 +217,34 @@ final class PhoneSystems {
         return false;
     }
 
-    /** After Kernel deletes the active extra system, the original root (if any) is the fallback. */
+    /**
+     * After Kernel deletes a system's root: if it was the active one, fall back to the original
+     * system when installed, otherwise to another remaining slot, so no installed system is left
+     * unreachable behind a stale preference.
+     */
     static void systemDeleted(Context c, File deletedHome) {
+        File base = base(c);
         String active = activeKey(c);
-        if (!active.isEmpty() && slotHome(c, active).equals(deletedHome)) prefs(c).edit().remove(key(c, ACTIVE)).apply();
+        File pointed = active.isEmpty() ? base : slotHome(c, active);
+        boolean deletedActive = pointed.equals(deletedHome)
+                || (!active.isEmpty() && !installedAt(pointed) && base.equals(deletedHome));
+        if (!deletedActive) return;
+        SharedPreferences p = prefs(c);
+        p.edit().remove(key(c, ACTIVE)).apply();
+        if (installedAt(base) && !base.equals(deletedHome)) return;
+        String fallback = fallbackSlot(c);
+        if (fallback != null) p.edit().putString(key(c, ACTIVE), fallback).apply();
+    }
+
+    /** The newest remaining extra slot of this model, if one is installed. */
+    private static String fallbackSlot(Context c) {
+        File[] slots = new File(base(c), "systems").listFiles();
+        if (slots == null) return null;
+        java.util.Arrays.sort(slots, (a, b) -> b.getName().compareTo(a.getName()));
+        for (File slot : slots) {
+            if (slot.isDirectory() && validKey(slot.getName()) && installedAt(slot)) return slot.getName();
+        }
+        return null;
     }
 
     // ---- installing iOS 18.6.2 from a local IPSW, from the settings' main page ----
