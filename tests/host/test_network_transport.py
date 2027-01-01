@@ -127,6 +127,26 @@ public class TransportReplay {
             if (b.getInt(i*16+12)!=flags[i]) throw new AssertionError("flags "+Integer.toHexString(b.getInt(i*16+12)));
         count++;
     }
+    // A route makes the default bit (0x1); the DNS bridge then follows the default network, so
+    // its bit (0x80) moves with it. Assert both apart, so a reader sees the two changes.
+    static void expectRoute(int flags, boolean defaultRoute, boolean dnsBridge) throws Exception {
+        byte[] bytes=Files.readAllBytes(home.resolve("network-v4"));
+        if (bytes.length!=16) throw new AssertionError("record count");
+        int got=ByteBuffer.wrap(bytes).getInt(12);
+        if (((got&1)!=0)!=defaultRoute) throw new AssertionError("default bit "+Integer.toHexString(got));
+        if (((got&0x80)!=0)!=dnsBridge) throw new AssertionError("dns bridge bit "+Integer.toHexString(got));
+        if (got!=flags) throw new AssertionError("flags "+Integer.toHexString(got));
+        count++;
+    }
+    // One record, with neither the default bit nor the bridge's.
+    static void expectNoDefaultRoute() throws Exception {
+        byte[] bytes=Files.readAllBytes(home.resolve("network-v4"));
+        if (bytes.length!=16) throw new AssertionError("record count");
+        int got=ByteBuffer.wrap(bytes).getInt(12);
+        if ((got&1)!=0) throw new AssertionError("default bit for a network with no default route "+Integer.toHexString(got));
+        if ((got&0x80)!=0) throw new AssertionError("dns bridge without a default route "+Integer.toHexString(got));
+        count++;
+    }
     static LinkProperties link(String index,String ip,String dns) throws Exception {
         LinkProperties p=new LinkProperties(); p.iface=index;
         p.address.address=InetAddress.getByName(ip);
@@ -367,7 +387,44 @@ public class TransportReplay {
         expectLink(0x0727, ip, dns);
         p.routes = Collections.emptyList();
         cm.primary.onLinkPropertiesChanged(net, p);
-        expect(0x0726);
+        // A default network with no IPv4 route at all: its own address is the route Linux takes,
+        // so it is the default route, and the bridge takes it as one.
+        expectRoute(0x07a7, true, true);
+        p.routes = Collections.singletonList(new RouteInfo("128.0.0.0", 1));
+        cm.primary.onLinkPropertiesChanged(net, p);
+        // One route covering half of the space is no default route, and the bridge needs one.
+        expectRoute(0x0726, false, false);
+        // A VPN that is also the default network keeps the full-coverage rule: its address
+        // alone never makes a default route.
+        Network vpnNet = new Network();
+        LinkProperties vpnProps = link("8", "198.51.100.7", "198.51.100.53");
+        vpnProps.routes = Collections.emptyList();
+        NetworkCapabilities vpnCaps = new NetworkCapabilities(1 << 2);
+        cm.links.put(vpnNet, vpnProps);
+        cm.caps.put(vpnNet, vpnCaps);
+        cm.vpn.onAvailable(vpnNet);
+        cm.active = vpnNet;
+        cm.primary.onAvailable(vpnNet);
+        cm.primary.onCapabilitiesChanged(vpnNet, vpnCaps);
+        cm.primary.onLinkPropertiesChanged(vpnNet, vpnProps);
+        expectNoDefaultRoute();
+        cm.vpn.onLost(vpnNet);
+        cm.primary.onLost(vpnNet);
+        // Back to the Wi-Fi default: loopback, link-local and multicast are no usable source.
+        cm.active = net;
+        cm.primary.onAvailable(net);
+        cm.primary.onCapabilitiesChanged(net, wifi);
+        p.routes = Collections.emptyList();
+        for (String unusable : new String[]{"127.0.0.1", "169.254.1.1", "224.0.0.1"}) {
+            p.address.address = InetAddress.getByName(unusable);
+            cm.primary.onLinkPropertiesChanged(net, p);
+            expectNoDefaultRoute();
+        }
+        // A zero address is no record at all.
+        p.address.address = InetAddress.getByName("0.0.0.0");
+        cm.primary.onLinkPropertiesChanged(net, p);
+        expect();
+        p.address.address = InetAddress.getByName(ip);
         p.routes = Collections.singletonList(v4);
         LinkAddress extra = new LinkAddress();
         LinkProperties mixed = new LinkProperties() {

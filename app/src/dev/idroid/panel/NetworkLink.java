@@ -245,6 +245,32 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         return false;
     }
 
+    // Android's default network can reach IPv4 through a stacked CLAT link, or hold an
+    // IPv4 address on a link whose routes never cover 0.0.0.0/0. The address is still the
+    // source Linux routes Internet traffic from, so it is a usable default route.
+    private static boolean hasV4Address(LinkProperties lp) {
+        if (lp == null) return false;
+        for (LinkAddress a : lp.getLinkAddresses()) {
+            InetAddress ip = a.getAddress();
+            if (!(ip instanceof Inet4Address)) continue;
+            if (ip.isAnyLocalAddress() || ip.isLoopbackAddress() || ip.isLinkLocalAddress()
+                    || ip.isMulticastAddress()) continue;
+            return true;
+        }
+        return false;
+    }
+
+    // Any IPv4 route at all, even one that covers half the space: a default network with none
+    // is the case where the address alone is the route Linux takes.
+    private static boolean hasV4Route(LinkProperties lp) {
+        if (lp == null) return false;
+        for (RouteInfo r : lp.getRoutes()) {
+            if (!isUsableRoute(r)) continue;
+            if (r.getDestination().getAddress() instanceof Inet4Address) return true;
+        }
+        return false;
+    }
+
     private List<LinkSnapshot> collectOrderedLinkProperties() {
         List<LinkSnapshot> out = new ArrayList<>();
         LinkedHashSet<Network> seen = new LinkedHashSet<>();
@@ -260,7 +286,7 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
                         : (vpnProperties.containsKey(vpn) ? vpnProperties.get(vpn) : cm.getLinkProperties(vpn));
                 if (hasFullV4Default(lp)) {
                     seen.add(vpn);
-                    out.add(snapshot(vpn, lp));
+                    out.add(snapshot(vpn, lp, false));
                 }
             } catch (RuntimeException ignored) {
             }
@@ -268,27 +294,29 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
         // After a transition, onLinkPropertiesChanged supplies the new route and DNS.
         // Querying here can briefly pair the new transport with the old network's data.
         if (defaultProperties != null && !seen.contains(defaultNetwork))
-            out.add(snapshot(defaultNetwork, defaultProperties));
+            out.add(snapshot(defaultNetwork, defaultProperties, !vpnNetworks.contains(defaultNetwork)));
         return out;
     }
 
     private static final class LinkSnapshot {
         final LinkProperties properties;
         final int flags;
-        LinkSnapshot(LinkProperties properties, int flags) {
+        final boolean systemDefault;
+        LinkSnapshot(LinkProperties properties, int flags, boolean systemDefault) {
             this.properties = properties;
             this.flags = flags;
+            this.systemDefault = systemDefault;
         }
     }
 
-    private LinkSnapshot snapshot(Network network, LinkProperties properties) {
+    private LinkSnapshot snapshot(Network network, LinkProperties properties, boolean systemDefault) {
         int value = indexBits(properties.getInterfaceName());
         // The delivered callback is authoritative; a synchronous query inside
         // that callback can still return the preceding capabilities.
         try { value |= flags(capabilities.containsKey(network)
                 ? capabilities.get(network) : cm.getNetworkCapabilities(network)); }
         catch (RuntimeException ignored) { }
-        return new LinkSnapshot(properties, value);
+        return new LinkSnapshot(properties, value, systemDefault);
     }
 
     // network-v4 uses the transport bits and host index from tiann/iDroid #1685.
@@ -404,7 +432,8 @@ final class NetworkLink extends ConnectivityManager.NetworkCallback {
             try (DataOutputStream out = new DataOutputStream(bytes)) {
                 for (LinkSnapshot snapshot : snapshots) {
                     LinkProperties properties = snapshot.properties;
-                    boolean hasDefault = hasFullV4Default(properties);
+                    boolean hasDefault = hasFullV4Default(properties)
+                            || (snapshot.systemDefault && !hasV4Route(properties) && hasV4Address(properties));
                     int routeFlags = snapshot.flags | (hasDefault ? 1 : 0);
                     if (useDnsBridge(snapshot, hasDefault)) routeFlags |= DNS_BRIDGE_ONLY;
                     byte[] gateway = hasDefault ? selectDefaultGateway(properties.getRoutes()) : new byte[4];
