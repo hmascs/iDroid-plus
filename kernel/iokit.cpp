@@ -2179,16 +2179,43 @@ void load() {
   // --touch-id: a device tree with /arm-io/mesa (carrying its name property) answers
   // MobileGestalt's touch-id (HasMesa) yes, the single switch that makes BiometricKit and
   // LocalAuthentication treat the phone as having Touch ID. Added here rather than by fwprep
-  // so a root prepared before it has it too. No pearl-sep (Face ID's) and no mesaType=2
-  // (which makes SpringBoard wait for a press on the sensor); the fingerprint prompt and
-  // enrolment are the host's (Android BiometricLink, docs/touch-id.md).
+  // so a root prepared before it has it too. Face ID's pearl nodes are hidden at the same
+  // time: on a Face ID phone (13 Pro Max, 14 Pro, 14 Pro Max) the firmware tree carries
+  // pearl-sep, which makes MobileGestalt answer PearlIDCapability yes and turns the system's
+  // default biometric settings page into "Face ID & Passcode" with no working sensor. With
+  // pearl gone and mesa present, Settings shows "Touch ID & Passcode" and uses the SE3-style
+  // Mesa path backed by the Android BiometricPrompt host. No mesaType=2 (which makes
+  // SpringBoard wait for a press on the sensor); the fingerprint prompt and enrolment are
+  // the host's (Android BiometricLink, docs/touch-id.md).
   if (g_touch_id && identity::phone()) {
     int armio = -1;
     uint64_t top = 0;
     bool have_mesa = false;
     for (size_t i = 0; i < g_nodes.size(); ++i) {
+      if (g_nodes[i].planes & 2) {
+        std::string lower = g_nodes[i].name;
+        for (char& c : lower)
+          if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (lower.find("pearl") != std::string::npos) {
+          int parent = g_nodes[i].parent;
+          if (parent >= 0 && static_cast<size_t>(parent) < g_nodes.size()) {
+            auto& siblings = g_nodes[parent].children;
+            siblings.erase(std::remove(siblings.begin(), siblings.end(), static_cast<int>(i)),
+                           siblings.end());
+          }
+          g_nodes[i].parent = -1;
+          g_nodes[i].planes = 0;
+          g_nodes[i].id = 0;
+          g_nodes[i].name.clear();
+          g_nodes[i].cls.clear();
+          g_nodes[i].chain.clear();
+          g_nodes[i].props.dict.clear();
+          g_nodes[i].props.t = Value::kDict;
+          continue;
+        }
+        if (g_nodes[i].name == "arm-io") armio = static_cast<int>(i);
+      }
       if (g_nodes[i].id > top) top = g_nodes[i].id;
-      if ((g_nodes[i].planes & 2) && g_nodes[i].name == "arm-io") armio = static_cast<int>(i);
       if (g_nodes[i].name == "mesa") have_mesa = true;
     }
     if (armio >= 0 && !have_mesa) {
@@ -9371,6 +9398,19 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             memcpy(obytes.data(), full, n);
           }
         }
+      } else if (cls == "AppleKeyStore" && selector == 31) {
+        // aks_get_configuration(handle)：libaks 把 0x8000 字节 inband 当作 libDER
+        // 编码的字典，解析后交给 MobileKeyBag。未实现时落到默认空回复会让
+        // MKBGetDeviceConfigurations 返回 nil，设置里“打开密码”无反应。
+        if (scalars.size() != 1 || !inband.empty() || scalar_out != 0) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        uint8_t cfg[256];
+        const size_t n = sep::encode_configuration(cfg, sizeof cfg);
+        if (inband_out < n) { out.ret = kIOReturnNoSpace; return true; }
+        inband_out = static_cast<uint32_t>(n);
+        memcpy(obytes.data(), cfg, n);
       } else if (cls == "AppleKeyStore" && selector == 43) {
         // aks_ref_key_* multiplexer: scalar[0] is the keybag handle, input struct is a DER
         // dictionary with operation "o", output struct (often 32 KiB OOL) is DER-encoded.

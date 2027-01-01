@@ -4,7 +4,7 @@
 
 ## Android 侧
 
-设置 → 硬件 →「Touch ID（指纹）」由 `BiometricLink.java` 和 `HardwarePage.kt` 实现。偏好保存在 `panel` 共享偏好中，键经 `PhoneProfiles.current(c).key("guestTouchId")` 按机型隔离，默认关闭。
+设置 → 硬件 →「Touch ID（指纹）」由 `BiometricLink.java` 和 `HardwarePage.kt` 实现。偏好保存在 `panel` 共享偏好中，键经 `PhoneProfiles.current(c).key("guestTouchId")` 按机型隔离，默认开启：手机启动时无需先在 iDroid 里打开开关，iOS 设置里的「触控 ID 与密码」直接可用。只有用户手动切换开关时才写入 `guestTouchIdExplicit`，以忽略旧版本在未录入指纹时自动写下的 `false`。
 
 `BiometricLink.status(c)` 只在 Android 11（API 30）及以上查询系统生物识别；更早的 Android（仅兼容版可运行在 API 26–29）直接返回 `UNAVAILABLE`。返回值如下：
 
@@ -17,20 +17,21 @@
 | `UNAVAILABLE` | 查询抛异常或其它错误 | 灰色不可点 |
 
 - 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。
-- `BiometricLink.available(c)` 要求 `Device.current(c) == Device.PHONE` 且状态为 `OK`；`enabled(c)` 为 `optedIn(c) && available(c)`。进入页面时若已开启但当前不可用，`HardwarePage.shown()` 会清除旧选择，避免带着无效授权启动。
+- `BiometricLink.supported(c)` 要求 `Device.current(c) == Device.PHONE` 且 Android API 30+；`enabled(c)` 为 `supported(c) && optedIn(c)`，不再依赖 Android 当前是否已录入指纹。是否录入/授权只在真正弹出 `BiometricPrompt` 时检查，`HardwarePage.shown()` 也不再自动清除选择。
 - `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`。
 - 同一个 Touch ID 主开关同时控制客体侧插件：`GuestFiles` 仅在 `BiometricLink.enabled(c)` 时把 `assets/touchid/` 装进 guest `/usr/lib` 并写 `touch-id.enabled` 标记，`fwprep` 据此切换到 `biometrickitd -module 1` 的 Mesa 作业；不再有单独的 Mesa 插件/实验开关，开启 Touch ID 即走完整的 Android 指纹服务 → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` 链路。
 - `BiometricHost.java`：开启状态下随 `MainActivity` 的 `onStart`/`onStop` 启停，在 `<device.home>/biometric.sock`（与 `haptic.sock` 同目录，guest 侧即 `<root>/../biometric.sock`）监听。每一行请求为 `AUTH <enroll|match> <timeout-ms>\n`；收到后在 UI 线程调用 `BiometricLink.authenticateCancellable(activity, done)` 弹出系统指纹框（复用现有标题/副标题字符串，不请求权限、不改文案），回 `1\n` 或 `0\n`；验收连接 peer uid 必须等于应用自身 uid。连接断开（guest 的 `kIocCancel`）或超过 timeout（上限 30s）会 `CancellationSignal.cancel()` 并回 `0\n`。一次只服务一个 BiometricPrompt（`askLock` 串行化），回调只完成一次。
 
 ## 内核与客体侧
 
-- `kernel/main.cpp` 解析 `--touch-id` 到 `iokit::g_touch_id`，并传入 `identity::sync_mobilegestalt_mode()`；`kernel/iokit.cpp` 对 phone 且 `g_touch_id` 在 `/arm-io` 下补 `mesa` 节点（`IOPlatformDevice`，`name`/`compatible` 均为 `mesa`），不发布 `pearl-sep`、不写 `mesaType=2`。
+- `kernel/main.cpp` 解析 `--touch-id` 到 `iokit::g_touch_id`，并传入 `identity::sync_mobilegestalt_mode()`；`kernel/iokit.cpp` 对 phone 且 `g_touch_id` 在 `/arm-io` 下补 `mesa` 节点（`IOPlatformDevice`，`name`/`compatible` 均为 `mesa`），同时移除固件树里的 `pearl*` 节点，让 13 Pro Max / 14 Pro / 14 Pro Max 等 Face ID 机型也答 `PearlIDCapability=no`、`HasMesa=yes`，系统默认进入「触控 ID 与密码」而不是「面容 ID 与密码」；不写 `mesaType=2`。`display-mode` 标记升为 `touch-id2`，旧 root 的 MobileGestalt cache 会自动删除重建。
 - **软件 SEP 的指纹模板与策略**（`kernel/sep.h`、`kernel/acm.h`）：
   - sbio 端点：`kSbioEnroll`（16 字节模板，最多 5 枚，全零/重复拒绝）、`kSbioVerify`（命中可带 `now`/`ttl` 标记凭据库「生物识别已验证」，30s 窗口）、`kSbioDelete`、`kSbioGetState`；模板随 `sep-state.bin` v5 持久化，v4 及更早兼容恢复为空。
   - scrd 端点：`kScrdMarkBiometry`、`kScrdIsBiometryVerified`、`kScrdClearBiometry`；锁屏/改密/删密/重启/恢复统一由 `kScrdClearVerified` 清除。
   - ACM 设备所有者策略 `DeviceOwnerAuthentication` / `...WithBiometrics` 可由 SEP 指纹验证态满足；`...WithWatch` 不由指纹满足。
   - keybag `BioUnlocked`（`sls=7`、`ss |= 0x10`、`lock_state` bit4）：`aks_arm_bio_unlock(ttl=30s)` 要求已设密码、本次启动后解锁过、当前锁定、无退避且失败次数未满；空密码 `unlock` 在有效期内消费一次并清除；锁屏、改密、删密、记录失败、恢复都会清除。
   - `iokit.cpp` 在锁屏/解锁/改密成功时向注册了 `IOGeneralInterest` 的 `AppleKeyStore` 节点发送 `kMiniAKSLockStateEvent`（`0xe3ffd00d`）通知。
+  - `AppleKeyStore` selector 31（`aks_get_configuration`）返回 libDER 配置字典（`bd=60, cap=0, cf=0, cmpg=0, cpg=0, epp=0, etp=0, gp=0, mua=10, ms=0`），修复 `MKBGetDeviceConfigurations` 为 nil 时设置里点「打开密码」没有反应的问题。
 - **`/dev/annibale-fp` 虚拟驱动**（`kernel/bsd.cpp` + `kernel/biometric.h`）：
   - 仅当 `--touch-id`、phone、且打开者 `g_exe_path` 为 `/usr/libexec/biometrickitd` 或 `/System/Library/CoreServices/biometrickitd` 时存在（其余 ENODEV/EACCES），实现 K90 的全部 12 个 ioctl：`GET_STATUS/PROBE/TOKEN_TEST/LIST/ENROLL_BEGIN/ENROLL_STEP/MATCH/CANCEL/DELETE/DISPLAY_STATE/DROP_UNLOCK/WAIT_FINGER`。
   - 身份目录持久化到 `<root>/private/var/db/idroid/bio-identities.bin`（`IDBIO001` v1 + CRC32，tmp+rename）；启动时与 SEP 的模板枚数对账，不一致清空重录。

@@ -23,7 +23,6 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
         if (device != Device.PHONE) return
         if (MicLink.optedIn(a) && !MicLink.enabled(a)) MicLink.toggle(a, false)
         if (CellularLink.optedIn(a) && !CellularLink.granted(a)) CellularLink.toggle(a, false)
-        if (BiometricLink.optedIn(a) && !BiometricLink.available(a)) BiometricLink.setOptIn(a, false)
     }
 
     override fun sections(): List<Section> = buildList {

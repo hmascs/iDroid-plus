@@ -1741,6 +1741,35 @@ inline size_t encode_device_state_full(uint8_t* out, size_t cap, const DeviceSta
   return n;
 }
 
+// 编码 selector 31（aks_get_configuration）返回的配置字典。libaks 用
+// _der_dict_iterate 解析成 NSDictionary，MobileKeyBag 的 MKBGetDeviceConfigurations
+// 再从中取 MaxUnlockAttempts / BackOffDelay / GracePeriod / MementoSupported。此前
+// selector 31 落到默认空回复，libaks 返回 nil，SBF 认为设备配置缺失；设置里点
+// “打开密码”因此没有进入密码设置页。这里给出稳定的默认策略并显式关闭 memento。
+inline size_t encode_configuration(uint8_t* out, size_t cap) {
+  struct Entry { const char* key; uint32_t value; };
+  const Entry entries[] = {
+      {"bd", 60}, {"cap", 0}, {"cf", 0}, {"cmpg", 0}, {"cpg", 0},
+      {"epp", 0}, {"etp", 0}, {"gp", 0}, {"mua", 10}, {"ms", 0},
+  };
+  size_t n = 0;
+  auto put = [&](uint8_t b) { if (n < cap) out[n++] = b; };
+  size_t total = 0;
+  for (const auto& e : entries) total += 4 + strlen(e.key) + 3;
+  put(0x31);  // SET
+  if (total < 0x80) put(static_cast<uint8_t>(total));
+  else { put(0x81); put(static_cast<uint8_t>(total)); }
+  for (const auto& e : entries) {
+    const size_t kl = strlen(e.key);
+    put(0x30); put(static_cast<uint8_t>(4 + kl + 1));  // SEQUENCE: utf8(2+kl) + int(2+1)
+    put(0x0c); put(static_cast<uint8_t>(kl));
+    for (size_t i = 0; i < kl; ++i) put(static_cast<uint8_t>(e.key[i]));
+    put(0x02); put(1);
+    put(static_cast<uint8_t>(e.value > 0x7f ? 0 : e.value));
+  }
+  return n;
+}
+
 // 兼容旧调用：ss 固定 4，仅指定 sls（无密码设备 sls=3 的既有输出字节保持不变）。
 inline size_t encode_device_state(uint8_t* out, size_t cap, uint32_t sls) {
   DeviceState state;

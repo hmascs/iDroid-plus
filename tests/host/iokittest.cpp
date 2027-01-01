@@ -3341,6 +3341,12 @@ static void test_keystore() {
   expect("AppleKeyStore extended device state", call(35, 4096, &p35), 0);
   expect("AppleKeyStore extended device state is sls=3", inbandFrom(p35) == sls, 1);
   expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
+  std::string p31;
+  expect("AppleKeyStore selector 31 configuration", call(31, 0x8000, &p31), 0);
+  const std::string cfg = inbandFrom(p31);
+  expect("AppleKeyStore selector 31 DER set",
+         cfg.size() > 4 && static_cast<uint8_t>(cfg[0]) == 0x31 &&
+             cfg.find("\x30\x08\x0c\x03mua\x02\x01\x0a") != std::string::npos, 1);
 
   // selector 0 握手：成功、无输出；selector 14 系统 handle = 0。
   {

@@ -141,7 +141,11 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
   }
 
   char flags[48];
-  snprintf(flags, sizeof flags, "%s%s", dynamic_island ? " island" : "", touch_id ? " touch-id" : "");
+  // " touch-id2" invalidates caches written by earlier Touch ID builds, which still had
+  // Face ID's pearl node and so answered PearlIDCapability. The marker is only a cache key;
+  // the kernel now also hides pearl nodes whenever --touch-id is active.
+  snprintf(flags, sizeof flags, "%s%s", dynamic_island ? " island" : "",
+           touch_id ? " touch-id2" : "");
   char mode[96];
   if (!model_overridden()) {
     snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(), flags);
