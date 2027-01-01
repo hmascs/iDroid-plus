@@ -2085,9 +2085,43 @@ rw_proc_wants_baa_hooks(const char *proc)
 	       strcmp(proc, "Preferences") == 0 ||
 	       strcmp(proc, "appleaccountd") == 0 ||
 	       strcmp(proc, "accountsd") == 0 ||
+	       strcmp(proc, "amsaccountsd") == 0 ||
+	       strcmp(proc, "amsengagementd") == 0 ||
 	       strcmp(proc, "ind") == 0 ||
 	       strcmp(proc, "familycircled") == 0 ||
 	       strcmp(proc, "AuthKitUIService") == 0 ||
+	       strcmp(proc, "AMSUIAuthenticationViewService") == 0 ||
+	       strcmp(proc, "AMSEngagementViewService") == 0 ||
+	       strcmp(proc, "StoreKitUIService") == 0 ||
+	       strcmp(proc, "StoreKitUISceneService") == 0;
+}
+
+/*
+ * AuthKit / Apple Account / App Store processes whose NSURLSession traffic must stay on
+ * TCP. iDroid's guest network path (Android VPN/NAT) drops or black-holes UDP/443 QUIC,
+ * so a session that negotiates HTTP/3 stalls until CFNetwork times out and the UI reports
+ * "can't connect to server" / App Store "Cannot Connect". Keep HTTP/2 over TCP for every
+ * process that participates in sign-in, token exchange or store requests.
+ */
+static inline __attribute__((unused)) bool
+rw_proc_wants_http3_optout(const char *proc)
+{
+	if (proc == NULL || proc[0] == '\0') {
+		return false;
+	}
+	return strcmp(proc, "AuthKitUIService") == 0 ||
+	       strcmp(proc, "familycircled") == 0 ||
+	       strcmp(proc, "Preferences") == 0 ||
+	       strcmp(proc, "appleaccountd") == 0 ||
+	       strcmp(proc, "accountsd") == 0 ||
+	       strcmp(proc, "akd") == 0 ||
+	       strcmp(proc, "amsaccountsd") == 0 ||
+	       strcmp(proc, "amsengagementd") == 0 ||
+	       strcmp(proc, "appstored") == 0 ||
+	       strcmp(proc, "AppStore") == 0 ||
+	       strcmp(proc, "itunesstored") == 0 ||
+	       strcmp(proc, "storekitd") == 0 ||
+	       strcmp(proc, "ind") == 0 ||
 	       strcmp(proc, "AMSUIAuthenticationViewService") == 0 ||
 	       strcmp(proc, "AMSEngagementViewService") == 0 ||
 	       strcmp(proc, "StoreKitUIService") == 0 ||
@@ -5533,7 +5567,7 @@ hook_asd_start_purchase(id self, SEL _cmd, id purchase, id handler)
 static void
 rw_apply_session_cfg_auth_http3_optout(id cfg)
 {
-	if (cfg == nil || !(g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0)) {
+	if (cfg == nil || !rw_proc_wants_http3_optout(g_proc)) {
 		return;
 	}
 	SEL setAllowsH3 = sel_registerName("set_allowsHTTP3:");
@@ -5580,7 +5614,7 @@ hook_auth_urlcfg_background(id self, SEL _cmd, id identifier)
 static void
 rw_install_auth_http3_optout_hooks(void)
 {
-	if (!(g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0)) {
+	if (!rw_proc_wants_http3_optout(g_proc)) {
 		return;
 	}
 	static bool cfg_done = false;
@@ -5717,7 +5751,7 @@ rw_apply_request_flags(id req, NSURL *url)
 		((void (*)(id, SEL, BOOL))objc_msgSend)(req, ssoSel, YES);
 	}
 	NSString *host = url.host;
-	bool auth_ui = g_is_authkit_ui || strcmp(g_proc, "familycircled") == 0;
+	bool auth_ui = rw_proc_wants_http3_optout(g_proc);
 	if (auth_ui) {
 		SEL h3Sel = sel_registerName("setAssumesHTTP3Capable:");
 		if ([req respondsToSelector:h3Sel]) {

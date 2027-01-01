@@ -282,9 +282,24 @@ constexpr int kMaxTweakDaemons = 64;
 // A daemon that crashed this often with tweaks starts without them until the next boot.
 constexpr uint32_t kTweakDaemonCrashes = 3;
 // App Store hook dylibs are new and experimental: a process that crashes with one gets
-// it again (it is not in the managed tweak list), so the whole injection path backs off
-// for the rest of the boot after a few such crashes instead of keeping launchd busy.
-constexpr uint32_t kStorehookCrashes = 4;
+// it again (it is not in the managed tweak list). Back off per executable so one crashing
+// helper (for example an AMS UI extension) cannot switch off the hooks in akd/accountsd
+// and leave Apple Account sign-in and the App Store unable to reach their servers. A much
+// higher whole-boot ceiling still protects boot if many distinct hooked processes crash.
+constexpr uint32_t kStorehookCrashes = 3;
+constexpr uint32_t kStorehookBuckets = 32;
+constexpr uint32_t kStorehookTotalCrashes = 16;
+
+inline uint32_t storehook_bucket_for_path(const char* path) {
+  const char* base = path ? strrchr(path, '/') : nullptr;
+  base = base ? base + 1 : (path ? path : "");
+  uint32_t h = 2166136261u;
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(base); *p; ++p) {
+    h ^= *p;
+    h *= 16777619u;
+  }
+  return h & (kStorehookBuckets - 1u);
+}
 constexpr int kStrays = 16;
 
 struct Helper {
@@ -314,6 +329,7 @@ struct Table {
   std::atomic<pid_t> panel_resume_skip_pid;    // host PID already warming locally (avoid double warm)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
   std::atomic<uint32_t> storehook_crashes; // crashes of processes that run the App Store hook dylib this boot
+  std::atomic<uint32_t> storehook_bucket_crashes[kStorehookBuckets]; // per-executable-bucket crash counts
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
@@ -1874,8 +1890,11 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
 
     // App Store login and installation hooks, shipped as two small dylibs in /usr/libexec.
     // The app writes this marker only when it has installed every part of that path.
+    const uint32_t storehook_bucket = storehook_bucket_for_path(resolved);
     if (host_exists("/private/var/idroid/sapd/anisette_url.txt") && self().pid != 1 &&
-        (!g || g->storehook_crashes.load(std::memory_order_acquire) < kStorehookCrashes)) {
+        (!g || (g->storehook_crashes.load(std::memory_order_acquire) < kStorehookTotalCrashes &&
+                g->storehook_bucket_crashes[storehook_bucket].load(std::memory_order_acquire) <
+                    kStorehookCrashes))) {
       static const char* const store_procs[] = {
           "AppStore", "appstored", "amsaccountsd", "amsengagementd", "storekitd",
           "AMSUIAuthenticationViewService", "AMSEngagementViewService",
@@ -2240,11 +2259,13 @@ void on_exit(int status) {
     if (self().storehooks_injected) {
       int sig = status & 0x7f;
       if (sig == 4 || sig == 5 || sig == 6 || sig == 10 || sig == 11) {
-        uint32_t n = g->storehook_crashes.fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (n <= kStorehookCrashes)
-          logf("ikernel: %s crashed on signal %d with the App Store hooks (%u/%u)%s", self().comm, sig, n,
-               kStorehookCrashes,
-               n == kStorehookCrashes ? "; App Store hooks stay off until the next boot" : "");
+        const uint32_t bucket = storehook_bucket_for_path(self().path);
+        uint32_t total = g->storehook_crashes.fetch_add(1, std::memory_order_acq_rel) + 1;
+        uint32_t n = g->storehook_bucket_crashes[bucket].fetch_add(1, std::memory_order_acq_rel) + 1;
+        if (n <= kStorehookCrashes || total <= 1 || (total % 8u) == 0u)
+          logf("ikernel: %s crashed on signal %d with the App Store hooks (%u/%u for this executable, %u/%u total)%s",
+               self().comm, sig, n, kStorehookCrashes, total, kStorehookTotalCrashes,
+               n == kStorehookCrashes ? "; no more App Store hooks in this executable until the next boot" : "");
       }
     }
     if (self().tweak_injected &&
