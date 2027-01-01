@@ -171,9 +171,10 @@ enum Device {
                 .getString(profile.key(PHONE_RELEASE), null);
         FirmwareRelease selected = profile.release(saved);
         if (selected != null) return selected;
-        // Preserve a resumed download from an APK before the picker existed.
-        return saved == null && latest.directory(home(c)).isDirectory()
-                ? latest : profile.release(FirmwareRelease.IOS_272.build);
+        // A new phone installation starts on 27.2.1 even if a 27.3 download was left behind:
+        // 27.3.1 is opt-in from Settings or the version picker because parts of it do not yet
+        // match 27.2.1.
+        return profile.release(FirmwareRelease.IOS_272.build);
     }
 
     boolean chooseFirmware(Context c, FirmwareRelease release) {

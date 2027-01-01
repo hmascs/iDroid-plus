@@ -1,6 +1,6 @@
 # 指纹与 Touch ID
 
-在手机路径上，iDroid 用宿主的指纹验证向 iOS 提供 Touch ID 能力声明。Android 侧负责系统指纹权限、验证和开关；客体侧由内核发布设备树节点，让 MobileGestalt 回答 `touch-id`（HasMesa）为真。真正的 iOS 指纹匹配（`libBKDM1`、`biometrickitd.mesa`）尚未接入，详见[已知边界](#已知边界)。
+在手机路径上，iDroid 用宿主的指纹验证向 iOS 提供 Touch ID：Android 侧负责系统指纹权限、验证与提示框；内核发布 `/arm-io/mesa` 能力节点、提供 `/dev/annibale-fp` 虚拟驱动并维护软件 SEP 的指纹模板与解锁状态；客体侧由 Mesa 插件 `libBKDM1.dylib` 接入 `biometrickitd`，形成 enroll / match / keybag BioUnlocked 链路。整体移植自 `hackios-redmi-k90-annibale` 的 Mesa 适配（MIT，见 `guest/touchid/LICENSE.hackios-redmi-k90-annibale`）。
 
 ## Android 侧
 
@@ -10,31 +10,50 @@
 
 | 状态 | 条件 | 开关 |
 | --- | --- | --- |
-| `OK` | 已授权，Android 30+ `BiometricManager.canAuthenticate(BIOMETRIC_WEAK)` 为 `BIOMETRIC_SUCCESS`（旧系统为 `hasEnrolledFingerprints`） | 可点击 |
+| `OK` | 已授权，Android 30+ `BiometricManager.canAuthenticate(BIOMETRIC_WEAK)` 为 `BIOMETRIC_SUCCESS` | 可点击 |
 | `NO_PERMISSION` | 未授予 `USE_BIOMETRIC` | 可点击，点击先请求权限 |
 | `NOT_ENROLLED` | 有传感器但未录入指纹 | 灰色不可点 |
 | `NO_HARDWARE` | 无硬件或平台报告无可用生物识别 | 灰色不可点 |
 | `UNAVAILABLE` | 查询抛异常或其它错误 | 灰色不可点 |
 
-- 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。权限被拒时用 `denied()` 提示并引导到 Android 设置。Android 17（API 37）的 SDK 已移除 `android.hardware.fingerprint` 包，故不再保留 `FingerprintManager` 旧路径。
-- `BiometricLink.available(c)` 要求 `Device.current(c) == Device.PHONE` 且状态为 `OK`；`enabled(c)` 为 `optedIn(c) && available(c)`。进入页面时若已开启但当前不可用（权限被撤销、指纹被删除等），`HardwarePage.shown()` 会清除旧选择，避免带着无效授权启动。
-- `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`，所以指纹不可用时既不会开启开关，也不会改变客体启动参数。
+- 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。
+- `BiometricLink.available(c)` 要求 `Device.current(c) == Device.PHONE` 且状态为 `OK`；`enabled(c)` 为 `optedIn(c) && available(c)`。进入页面时若已开启但当前不可用，`HardwarePage.shown()` 会清除旧选择，避免带着无效授权启动。
+- `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`。
+- `BiometricHost.java`：开启状态下随 `MainActivity` 的 `onStart`/`onStop` 启停，在 `<device.home>/biometric.sock`（与 `haptic.sock` 同目录，guest 侧即 `<root>/../biometric.sock`）监听。每一行请求为 `AUTH <enroll|match> <timeout-ms>\n`；收到后在 UI 线程调用 `BiometricLink.authenticateCancellable(activity, done)` 弹出系统指纹框（复用现有标题/副标题字符串，不请求权限、不改文案），回 `1\n` 或 `0\n`；验收连接 peer uid 必须等于应用自身 uid。连接断开（guest 的 `kIocCancel`）或超过 timeout（上限 30s）会 `CancellationSignal.cancel()` 并回 `0\n`。一次只服务一个 BiometricPrompt（`askLock` 串行化），回调只完成一次。
 
 ## 内核与客体侧
 
-- `kernel/main.cpp` 解析 `--touch-id` 到 `iokit::g_touch_id`，并传入 `identity::sync_mobilegestalt_mode()`。
-- `kernel/iokit.cpp` 在设备树加载后、`sync_display_timing()` 前，对 phone 且 `g_touch_id` 时在已有 `/arm-io` 节点下补一个 `mesa` 子节点（`IOPlatformDevice`，`name` / `compatible` 均为 `mesa`）。不发布 `pearl-sep`（Face ID 的节点），也不写 `mesaType=2`，后者会让 SpringBoard 等待按压传感器。MobileGestalt 的 `touch-id` 由 HasMesa 查 `/arm-io/mesa` 及其 `name` 属性得出，BiometricKit 与 LocalAuthentication 据此认为设备具备 Touch ID。
-- `kernel/identity.cpp` 的 `display-mode` 标记串加入 ` touch-id`（例如 `1206x2622@460 island touch-id`），首次开关该功能时使旧 MobileGestalt cache 失配并被删除，由 fwprep/守护进程重新写入。
+- `kernel/main.cpp` 解析 `--touch-id` 到 `iokit::g_touch_id`，并传入 `identity::sync_mobilegestalt_mode()`；`kernel/iokit.cpp` 对 phone 且 `g_touch_id` 在 `/arm-io` 下补 `mesa` 节点（`IOPlatformDevice`，`name`/`compatible` 均为 `mesa`），不发布 `pearl-sep`、不写 `mesaType=2`。
+- **软件 SEP 的指纹模板与策略**（`kernel/sep.h`、`kernel/acm.h`）：
+  - sbio 端点：`kSbioEnroll`（16 字节模板，最多 5 枚，全零/重复拒绝）、`kSbioVerify`（命中可带 `now`/`ttl` 标记凭据库「生物识别已验证」，30s 窗口）、`kSbioDelete`、`kSbioGetState`；模板随 `sep-state.bin` v5 持久化，v4 及更早兼容恢复为空。
+  - scrd 端点：`kScrdMarkBiometry`、`kScrdIsBiometryVerified`、`kScrdClearBiometry`；锁屏/改密/删密/重启/恢复统一由 `kScrdClearVerified` 清除。
+  - ACM 设备所有者策略 `DeviceOwnerAuthentication` / `...WithBiometrics` 可由 SEP 指纹验证态满足；`...WithWatch` 不由指纹满足。
+  - keybag `BioUnlocked`（`sls=7`、`ss |= 0x10`、`lock_state` bit4）：`aks_arm_bio_unlock(ttl=30s)` 要求已设密码、本次启动后解锁过、当前锁定、无退避且失败次数未满；空密码 `unlock` 在有效期内消费一次并清除；锁屏、改密、删密、记录失败、恢复都会清除。
+  - `iokit.cpp` 在锁屏/解锁/改密成功时向注册了 `IOGeneralInterest` 的 `AppleKeyStore` 节点发送 `kMiniAKSLockStateEvent`（`0xe3ffd00d`）通知。
+- **`/dev/annibale-fp` 虚拟驱动**（`kernel/bsd.cpp` + `kernel/biometric.h`）：
+  - 仅当 `--touch-id`、phone、且打开者 `g_exe_path` 为 `/usr/libexec/biometrickitd` 或 `/System/Library/CoreServices/biometrickitd` 时存在（其余 ENODEV/EACCES），实现 K90 的全部 12 个 ioctl：`GET_STATUS/PROBE/TOKEN_TEST/LIST/ENROLL_BEGIN/ENROLL_STEP/MATCH/CANCEL/DELETE/DISPLAY_STATE/DROP_UNLOCK/WAIT_FINGER`。
+  - 身份目录持久化到 `<root>/private/var/db/idroid/bio-identities.bin`（`IDBIO001` v1 + CRC32，tmp+rename）；启动时与 SEP 的模板枚数对账，不一致清空重录。
+  - ENROLL（3 步）与 MATCH 通过上述 `biometric.sock` 请求 Android 指纹框；match 成功时 `bio_sep_verify(uuid)`、`acm_granted`（for_credential_set）、`aks_arm_bio_unlock(30)`（for_unlock），`wait_finger==2` 的资格查询只检查是否有模板。
+  - 取消/超时/失败进入 15 秒抑制窗口；关屏取消 pending、清除 unlock 与 scrd 验证。
+- **客体插件与启动项**：
+  - `guest/touchid/` 是 `libBKDM1.dylib` 的源码（`bkdm1_mesa.m` 等），`scripts/build-touchid.sh` 在 macOS CI 下编译到 `build/guest-touchid/libBKDM1.dylib`（arm64e，ad-hoc 签名，用 `guest/touchid/stubs` 的 K90 `.tbd` 桩链接 BiometricSupport/BiometricKit 私有类；本地定义 `__osLog`/`__osLogTrace`；`aks_get_device_state` 缓冲扩到 128 字节）。缺失时 `build-apk.sh` 打印 `iOS Touch ID unavailable` 且不打包。
+  - APK 打包到 `assets/touchid/`，`GuestFiles.install` 复制到 guest `/usr/lib/libBKDM1.dylib`；`tools/fwprep` 在 `/usr/lib/libBKDM1.dylib` 存在时，向 launchd cache 写入 `com.apple.biometrickitd.mesa` 作业（`/usr/libexec/biometrickitd -module 1`，独占 `com.apple.biometrickitd` MachServices，notifyd 监听 keybag lock_status 与 passcodechanged），并移除固件的 `com.apple.biometrickitd.pearl` 及任何其它 biometrickitd 作业，避免 MachServices 冲突；插件不在时不改动固件作业。缓存戳升为 `own-v7`（含 `bio=%t`）。
 
-## 已知边界
+## 已知边界与未验证风险
 
-以下内容没有在本仓库完成，也不应把当前状态描述为可用的 iOS 指纹解锁：
-
-- **iOS 端没有指纹采集与匹配**。`biometrickitd` 需要 `libBKDM1.dylib` 插件宿主、`com.apple.biometrickitd.mesa.plist` 启动项以及 qtee/TA 通道；本仓库不含这些组件的构建链，`--touch-id` 只发布能力节点，不提供 `BKMatchTouchIDOperation` 的实现。锁屏匹配后的事件 3、keybag `BioUnlocked`、`MKBUnlockDevice` 等链路仍走不通真指纹。
-- **默认关闭**，不影响现有启动路径；只有用户在 Android 上通过系统指纹验证打开后才生效。
-- **未在真机验证**：MobileGestalt 是否把该 `/arm-io/mesa` 识别为 HasMesa、iOS 设置与锁屏是否出现 Touch ID 条目、`biometrickitd` 是否因缺插件而报错。Android 侧 `BiometricPrompt` 与权限流程也只经过静态核对，没有在 Android 设备上运行。
+- **未在真机/模拟器上验证**：本分支的全部改动尚未经过真机启动。锁屏指纹解锁依赖 SpringBoard/coreauthd 消费 keybag `BioUnlocked` 状态与 `AppleKeyStore` 的 `kMiniAKSLockStateEvent`（`AppleKeyStore` 是否确实以 `IOServiceAddInterestNotification(IOGeneralInterest)` 注册、负载布局是否被 SpringBoard 接受，未核实）。
+- **私有 ABI 差异**：插件按 K90（约 iOS 23G90）的 BiometricKit 私有表面编写，目标 iOS 27.2 的 `BiometricKit` / `BiometricSupport` 类与方法可能不同；插件通过 K90 的 `.tbd` 桩在链接期绑定私有类，运行时若 iOS 27.2 无对应类/方法则 `BKDMInitialize` 可能失败或崩溃，需要真机日志确认。
+- **biometrickitd 路径与沙盒**：假设 guest 中 `biometrickitd` 位于 `/usr/libexec/biometrickitd`；它能否打开 `/dev/annibale-fp`、能否以读写权限访问 `/private/var/annibale` 等未核实（驱动只放行 `biometrickitd` 可执行路径）。
+- **启动项**：iOS 27.2 固件的 `biometrickitd` 作业名/布局可能与 23G90 不同；当前做法是凡存在 `libBKDM1.dylib` 即替换为 `-module 1` 作业（未带 `_LimitLoadToDeviceTree`），Touch ID 关闭时插件返回 ENODEV（按 K90 注释 biometrickitd 将其视为无硬件）。`fwprep` 只在 host 测试验证了 plist 改写逻辑，未在真实 `launchd.plist` 二进制上跑过。
+- **Android 侧编译与运行**：`BiometricHost`/`BiometricLink` 尚未在本机编译（无 Android SDK）；`BiometricPrompt` 在 PiP 或快速 onStop/onStart 切换时的行为、系统弹框与 Activity 生命周期竞争仅在代码层做了取消/once 保护，未真机验证。
+- **`build-touchid.sh`**：首次 Xcode 27.2 编译因 iOS 拒绝 shared-cache eligible dylib 的 `-undefined dynamic_lookup` 失败，已改用 K90 的 `BiometricSupport/BiometricKit` `.tbd` 桩（`guest/touchid/stubs/`）重新链接，最新结果见 CI。
+- 软件 SEP 指纹验证态有 30 秒窗口，match 成功即同时授予 acm 与 arm bio unlock；真机策略若要求更短窗口或额外绑定，需要按日志收紧。
+- **未验证**：`/dev/annibale-fp` ioctl 行为只在 host 用 `biometrictest` 测了纯逻辑模型（结构体尺寸/ioctl 号 static_assert、enroll/match/delete/持久化/keybag 状态机），未跑过 `biometrickitd` 真进程。
 
 ## 验证状态
 
-- 既有可运行检查：`tools/fwprep/with-apfs.sh test ./...`、`scripts/check-translations.py`、`tests/android/test_translations.py`、宿主 `identitytest`。
-- 本轮未运行：Kotlin/Java 编译、Swift 守护进程测试、内核 ARM64 构建、`locktest` 与任何真机启动。原因与可用工具见 [开发与调试](development.md)。
+- 本地已通过：`tests/host/biometrictest.cpp`（`BIOMETRIC_TESTS_DONE failures=0`）、`tests/host/septest.cpp`（`SEP_TESTS_DONE failures=0`）、`tools/fwprep/with-apfs.sh test -run 'TestMesaBiometricJob|TestEnsureOwnJobs|TestDNSJob'`（PASS，含新增 `TestMesaBiometricJob`）。
+- CI 已通过（head `4de58e7b`；PR #5）：
+  - APK run `53031230453`：`ios` ✅（Xcode 27.2 编译 `guest/touchid/libBKDM1.dylib`、`nm -gU` 检查 `_BKDMInitialize`/`_BKDMTerminate`、打包 `guest-touchid` 进 ios artifact）、`build` ✅（NDK/JDK 编译 `BiometricHost.java`/`BiometricLink.java`/`MainActivity.java`/`GuestFiles.java`，打包 APK；证书指纹 `72:D7:27:…:30:A7`）。
+  - Test run `53031230500`：`plan` ✅、`build-host` ✅、`build-ikernel` ✅、`fwprep` ✅（含 `TestMesaBiometricJob`）、`local` ✅；`checks`/`guest` 仍是 main 既有红（`FAILED persona` 等）。
+- 首次 APK 在 `41ba54de` 的 ios 作业因 iOS 拒绝 shared-cache eligible dylib 的 `-undefined dynamic_lookup` 失败，改用 `guest/touchid/stubs` 的 K90 `.tbd` 桩后通过。

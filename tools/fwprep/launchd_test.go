@@ -110,6 +110,68 @@ func TestEnsureOwnJobsNoCache(t *testing.T) {
 	}
 }
 
+func TestMesaBiometricJob(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	plugin := filepath.Join(root, "usr/lib/libBKDM1.dylib")
+	if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pearlKey := "/System/Library/LaunchDaemons/com.apple.biometrickitd.pearl.plist"
+	pearl := map[string]any{
+		"Label":        "com.apple.biometrickitd.pearl",
+		"MachServices": map[string]any{"com.apple.biometrickitd": true},
+	}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{pearlKey: pearl}}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc["LaunchDaemons"].(map[string]any)
+	}
+	// Without the plugin, the firmware's pearl job stays.
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read()[pearlKey]; !ok {
+		t.Fatal("pearl job removed without libBKDM1.dylib")
+	}
+	// With the plugin, pearl is replaced by the Mesa job.
+	if err := os.WriteFile(plugin, []byte("plugin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	lds := read()
+	if _, ok := lds[pearlKey]; ok {
+		t.Error("pearl job kept alongside the Mesa plugin")
+	}
+	if !reflect.DeepEqual(lds[mesaBiometricJobKey], mesaBiometricJob()) {
+		t.Errorf("Mesa job = %#v", lds[mesaBiometricJobKey])
+	}
+	// A cache that has the Mesa job but not our new stamp (an upgraded root) is rewritten.
+	if err := os.Remove(filepath.Join(root, "System/Library/xpc/.launchd.own")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(read()[mesaBiometricJobKey], mesaBiometricJob()) {
+		t.Error("Mesa job changed on second run")
+	}
+}
+
 func TestDNSJob(t *testing.T) {
 	root := t.TempDir()
 	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")

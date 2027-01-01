@@ -110,26 +110,55 @@ final class BiometricLink {
         }
     }
 
+    /**
+     * Like [authenticate], for the guest's biometrickitd (BiometricHost): asks for a
+     * fingerprint and returns the signal that cancels the prompt. It never requests the
+     * permission (the settings switch does); without it the answer is false. Must be called
+     * on the UI thread. [done] is called at most once, on the UI thread.
+     */
+    static CancellationSignal authenticateCancellable(Activity a, Result done) {
+        if (Device.current(a) != Device.PHONE || status(a) != OK) {
+            done.done(false);
+            return null;
+        }
+        try {
+            return authenticate30(a, done);
+        } catch (RuntimeException e) {
+            done.done(false);
+            return null;
+        }
+    }
+
     @TargetApi(30)
-    private static void authenticate30(Activity a, Result done) {
+    private static CancellationSignal authenticate30(Activity a, Result done) {
+        CancellationSignal cancel = new CancellationSignal();
+        final boolean[] finished = new boolean[1];
+        final java.util.function.Consumer<Boolean> finish = ok -> {
+            synchronized (finished) {
+                if (finished[0]) return;
+                finished[0] = true;
+            }
+            done.done(ok);
+        };
         BiometricPrompt prompt = new BiometricPrompt.Builder(a)
                 .setTitle(a.getString(R.string.settings_touch_id))
                 .setSubtitle(a.getString(R.string.settings_touch_id_prompt))
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
                 .setNegativeButton(a.getString(android.R.string.cancel), a.getMainExecutor(),
-                        (dialog, which) -> done.done(false))
+                        (dialog, which) -> finish.accept(false))
                 .build();
-        prompt.authenticate(new CancellationSignal(), a.getMainExecutor(),
+        prompt.authenticate(cancel, a.getMainExecutor(),
                 new BiometricPrompt.AuthenticationCallback() {
                     @Override
                     public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
-                        done.done(true);
+                        finish.accept(true);
                     }
 
                     @Override
                     public void onAuthenticationError(int code, CharSequence message) {
-                        done.done(false);
+                        finish.accept(false);
                     }
                 });
+        return cancel;
     }
 }

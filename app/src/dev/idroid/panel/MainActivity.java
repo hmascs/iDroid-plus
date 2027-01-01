@@ -86,6 +86,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
     private AudioLink sound;
     private CameraLink camera;
     private HapticLink haptics;         // iOS's haptics, for this device's motor
+    private BiometricHost biometricHost; // Touch ID prompts for the guest's biometrickitd
     private VolumeLink volume;          // iOS's volume, for the phone's media volume
     private android.media.AudioManager audio;
     private int maxVolume;
@@ -1908,6 +1909,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this, startSound::outputLatencyMs);
+        biometricHost = BiometricHost.open(this);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
                 this::onGuestVolume, mac ? this::syncMacVolume : this::decideReturn);
         linkDecided = false;  // the answer comes with this connection, before one of its records
@@ -2326,6 +2328,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         if (orientationLock != null) orientationLock.stop();
         if (camera != null) camera.pause();
         if (haptics != null) { haptics.close(); haptics = null; }
+        if (biometricHost != null) { biometricHost.close(); biometricHost = null; }
         volumeHandler.removeCallbacks(volumePoll);
         stopMaintenance();
         volumeAtHide = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);

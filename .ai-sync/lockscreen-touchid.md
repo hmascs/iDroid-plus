@@ -1,0 +1,102 @@
+# lockscreen-touchid — 软件 SEP 指纹模型 + ACM 生物识别策略 + 密钥签名构建（上游 0.15.1）
+
+- 分支：`ai-sync/lockscreen-touchid`，基线 `origin/main` = `13004d19`（已含上游 `tiann/iDroid` `v0.15.1` = `666fa2a1`，`git merge-base --is-ancestor 666fa2a1 origin/main` 为真，上游 main 至今仍指向 `666fa2a1`，无需再次合并；`git describe` 得到 `upstream-v0.15.1-191-g13004d19`，APK 版本名带 `0.15.1` 前缀）。
+- 签名密钥：用户上传的 `iDroid-plus-debug.keystore`（PKCS12、别名 `androiddebugkey`、库/键口令 `android`、证书 SHA-256 `72:D7:27:D4:A1:7F:7D:B6:D9:32:95:AE:7E:98:79:B1:59:5B:1E:CF:66:CA:19:21:BE:F8:34:36:49:B3:30:A7`）与仓库 CI secret `ANDROID_KEYSTORE` 是同一个（详见 `.ai-sync/apk-sign.md`）。密钥只从环境变量/CI secret 读取，不入仓库、不入日志。
+
+## 改动
+
+1. `kernel/sep.h`（软件 Enclave）：
+   - sbio 端点由「恒无传感器」桩升级为可持久化的指纹模板模型：`kSbioEnroll`（16 字节模板 id，最多 5 枚，重复/全零/错长被拒，满额 `kNoResources`）、`kSbioVerify`（匹配 `kOk` 并可在带 `now`/`ttl` 时标记生物识别验证态，不匹配/过短保持 `kAuthFailed`）、`kSbioGetState`（`{已录入枚数, 0}`）、`kSbioDelete`（16 字节删单枚；空输入清空全部，无模板 `kNotFound`）。
+   - scrd 端点新增 `kScrdMarkBiometry`(14) / `kScrdIsBiometryVerified`(15) / `kScrdClearBiometry`(16)；`CredentialVault` 增加生物识别验证态（复用窗口同密码 300 秒），`clear_verified()`（锁屏/改密/删密）一并清除。
+   - 状态记录 `sep-state.bin` 升到 v5（`IDENST05`/ver 5，末尾 `bio_count + 5×16` 模板槽）；恢复兼容 v5→v1，v4 及更早视为无模板；v5 校验枚数上限、未用槽全零、已用槽非零且不重复，损坏整条拒绝。
+2. `kernel/acm.h`：新增 `device_owner_policy_name` / `biometry_policy`（`DeviceOwnerAuthentication` 与 `DeviceOwnerAuthenticationWithBiometrics` 可由 SEP 指纹验证态满足，`...WithWatch` 不行）。
+3. `kernel/iokit.cpp`：
+   - ACM 命令 0x03（phone）：上下文密码未验证时，若策略允许生物识别且 `kScrdIsBiometryVerified` 为真则返回 `kSatisfiedPolicy`，否则维持 `kUnsatisfiedPasscode`。
+   - AppleKeyStore selector 15：已设密码时删除密码（新密码为空）在退役 akpu 保护类密钥之外，追加 `kSbioDelete` 空输入清空全部指纹模板。
+   - `sep-state.bin` 恢复尺寸判断接受 v4 记录（`kV4StateRecordSize`）。
+4. `scripts/build-apk.sh` + `app/build.gradle.kts`：`IDROID_KEYSTORE`（并用 `IDROID_KEYSTORE_PASS`、`IDROID_KEY_ALIAS` 覆盖默认 `android`/`androiddebugkey`）可指向维护者密钥，脚本复制到 `build/debug.keystore`（chmod 600），每次构建用 `keytool -list` 打印签名证书 SHA-256；Gradle 从环境变量读取库/键口令与别名候选，默认行为不变。
+5. 测试：`tests/host/septest.cpp` 新增 sbio 录入/校验/删除/上限、生物识别验证态与过期、v5 持久化往返与 v4 兼容、未用槽夹带数据被拒；`tests/host/acmtest.cpp` 新增 `biometry_policy` 断言；`tests/host/iokittest.cpp` 新增 `test_sep_biometry_policy`（ACM 0x03 三种策略、锁屏清除、删密清空模板）。
+6. 文档：`docs/touch-id.md`（软件 SEP 指纹模型、边界、验证状态）、`docs/building.md`（签名环境变量）。
+
+## 本地验证（Linux x86_64，g++ 11.4）
+
+- `c++ -std=gnu++20 -O2 -fno-exceptions -fno-rtti tests/host/septest.cpp -o /tmp/septest && /tmp/septest` → `SEP_TESTS_DONE failures=0`（272 项 ok）。
+- `akstest` → `akstest: all ok`；`acmtest` → `acmtest: all ok`。
+- 用上传密钥库跑 `keytool -list -keystore … -storepass android` 确认别名 `androiddebugkey` 与证书 SHA-256 `72:D7:27:…:30:A7`。
+- 本机无 Android SDK/NDK/clang/docker：`kernel/iokit.cpp` 与 `iokittest` 不能本地编译，由 CI 验证。
+
+## 附带修复：解锁 host 构建（与 PR #4 同内容）
+
+- 现象：`test.yml` 的 `build-host` 在 main 上失败：`ld.lld: error: undefined symbol: idroid::proc::swap_policy_active(long)`（`locktest.cpp` 引用），导致 `local` 作业被跳过、`iokittest` 无法在 CI 编译运行（PR 基线 `13004d19` 已如此）。
+- 原因：`swap_policy_active` 定义位于 `kernel/proc.cpp` 的匿名命名空间内，外部链接不可见。修复：把该函数（连同注释）上移到 `namespace {` 之前，并把 `tests/host/procsignaltest.cpp` 的时间线按 180 秒 boot grace 前移、为 >6.5 GiB 场景补足进程数——两处都与 `ai-sync/store272-inline-hooks`（`8fc7d93b`）中的同名修复逐字节一致，合入时不会产生语义分歧（至多文本冲突，保留任一份即可）。
+- 结果：run `53022541144` 中 `build-host` 已由红转绿，`local` 作业得以实际运行（其首个失败 `procsignaltest` 即上述第二处，已修复后重跑）。
+
+## 签名密钥落地：ANDROID_KEYSTORE secret（2026-12-31 19:20 UTC）
+
+- 发现：PR 首次 `APK` run（`53021590222`）的 artifact 用**临时生成**的密钥签名，证书 SHA-256 为 `83:DD:09:…:CE:E5`，不是用户提供的 `72:D7:27:…:30:A7`。查看 main 的 APK 日志（run `52994844825`）同样有 `no ANDROID_KEYSTORE secret: signed with a key made for this run` 警告；`GET /repos/hmascs/iDroid-plus/actions/secrets` 当时 `total_count: 0`——仓库里没有这个 secret，CI 一直在用每轮临时密钥签名。
+- 处理：用仓库管理权限把用户上传的 `iDroid-plus-debug.keystore`（base64）经 sealed-box 写入仓库 Actions secret `ANDROID_KEYSTORE`（`PUT …/actions/secrets/ANDROID_KEYSTORE` → 201，随后列表显示该 secret；密钥内容不进入仓库/日志/本记录）。
+- 防回归：`.github/workflows/apk.yml` 的 `APK` 步骤新增校验证书——当 `Signing key` 步骤输出 `signed=true` 时，比对 `keytool -list` 读出的 keystore 指纹与 `keytool -printcert -jarfile` 读出的 APK 证书，不一致即失败并打印两者。
+
+## CI 结果（代码 head `a8d33aca`，PR #5 https://github.com/hmascs/iDroid-plus/pull/5）
+
+- **Test**（run `53024507153`，https://github.com/hmascs/iDroid-plus/actions/runs/53024507153）：
+  - `plan` ✅、`build-ikernel` ✅、`build-host` ✅（修 `swap_policy_active` 链接后由红转绿）、`local` ✅（aarch64 runner 上实际运行全部 host 测试：`iokittest` 含 `test_sep_biometry_policy`、`septest`、`akstest`、`acmtest` 全部通过）。
+  - `checks` ❌ 与 `guest` ❌ 为 main 既有红（与本分支无关）：`checks` 是 `FirmwareDownload.java`/`UpdateCheck.java`/`AndroidFolder.java` 等 Host Python 编译测试缺符号（main run `52994844805` 同样失败）；`guest` 是既有的 `FAILED persona`。`scripts`/`fwprep` 被 plan 跳过。
+- **APK**（run `53024507207`，https://github.com/hmascs/iDroid-plus/actions/runs/53024507207）：✅ `build` 成功；日志 `Certificate fingerprint (SHA-256): 72:D7:27:…:30:A7`、`APK signing certificate SHA-256: 72:D7:27:D4:A1:7F:7D:B6:D9:32:95:AE:7E:98:79:B1:59:5B:1E:CF:66:CA:19:21:BE:F8:34:36:49:B3:30:A7`（新加的 apk.yml 校验步骤通过）、`build-apk.sh: version 0.11.0-main-225b97c-1214-gf606effc (2576)`（PR 的浅克隆使 `git describe` 只看到本地能取到的 tag，未显示 0.15.1；版本名来源见 `scripts/build-apk.sh`）。
+  - artifact `iDroid-plus-f606effc`（122,710,821 字节）已下载校验：`sha256 = 45f84401ba9c977b79c77818afdb0d907eedaeb806e1cb378356914386e9fe95`（与 `.sha256` 一致）；`keytool -printcert -jarfile` → `SHA256: 72:D7:27:D4:A1:7F:7D:B6:D9:32:95:AE:7E:98:79:B1:59:5B:1E:CF:66:CA:19:21:BE:F8:34:36:49:B3:30:A7`，`Owner: C=US, O=Android, CN=Android Debug`，有效期 2026-11-05 → 2056-10-28（即用户上传的 `iDroid-plus-debug.keystore`）。
+- **Docker**（run `53024507222`）✅。
+- **PR hygiene** ❌：main 既有的 `gpu/patches/panvk/…` 缺 `Upstream-Status` 一类检查（main run `52994844823` 同样失败）。
+- 说明：后续提交只改 `.ai-sync` 记录（文档），代码保持 `a8d33aca`。
+
+## 待办 / 待 CI 结果
+
+- 推送分支、开 PR，等待 `apk.yml`（签名构建，下载 artifact 并用 `keytool -printcert -jarfile` 核对证书指纹）与 `test.yml`（`local` 作业编译运行 iokittest/septest/acmtest）。
+- 运行结果与链接补记到本文件。
+- 边界：完整 iOS 侧 Touch ID（`biometrickitd` + `libBKDM1` + `mesa` 插件）仍未接入；软件 SEP 的 sbio 尚无 guest 可达调用路径；本轮只完成模型层与策略判定的语义和回归测试。
+
+## K90 Mesa 参考适配：libBKDM1 + /dev/annibale-fp + BioUnlocked（本轮，未验证真机）
+
+参考 `https://github.com/iola1999/hackios-redmi-k90-annibale`（MIT，子模块 `hackios-xnu-userland`/`hackios-xnu-kernel`，HEAD `fe9f47e9`）。
+
+- `guest/touchid/`（新增）：K90 的 `bkdm1_mesa.m`、`bkdm1_private.h`、`bkdm1_policy.h`、`bkdm1_alignment.h`、`bkdm1_catacomb.inc`、`bkdm1_trace.inc`、`annibale_fp.h` 与 MIT 许可。差异：本地定义 `__osLog`/`__osLogTrace`（去掉对 BiometricSupport 私有数据符号的依赖）；`ks_get_device_state` 缓冲 50 → 112 字节（总 128）。
+- `scripts/build-touchid.sh`（新增）：macOS/Xcode iPhoneOS SDK 下 `clang -arch arm64e -Os -fobjc-arc -dynamiclib -Fguest/touchid/stubs -framework Foundation -framework IOKit -framework BiometricSupport -framework BiometricKit` 编译 `/usr/lib/libBKDM1.dylib`，ad-hoc 签名并 `nm -gU` 检查 `_BKDMInitialize`/`_BKDMTerminate`；`.github/workflows/apk.yml` 的 ios job 调用它并把 `guest-touchid` 打进 ios artifact；`scripts/build-apk.sh` 打包到 `assets/touchid/` 并追加 MIT 许可到 `NOTICES.txt`（缺失时打印 `iOS Touch ID unavailable`）。
+- `kernel/biometric.h`（新增）+ `tests/host/biometrictest.cpp`（新增）：纯逻辑 `idroid::biometric::Model`（5 枚上限、slot 1..5 复用、3 步录入、UUID 去重、uid 过滤匹配、4 种删除模式、464 字节 `IDBIO001` v1+CRC32 持久化、restore 校验、SEP 枚数对账、关屏取消、cancel/pending）与 K90 `annibale_fp.h` 结构体/ioctl 号的 static_assert；测试 70 项 `BIOMETRIC_TESTS_DONE failures=0`。接入 `scripts/test-host.sh`。
+- `kernel/sep.h`：Keybag 新增 `BioUnlocked` 状态机（`sls=7`、`ss|=0x10`、`lock_state` bit4、`arm_bio_unlock(now,ttl)` 要求已设密码/首次解锁后/锁定/无退避/失败未满，空密码 `unlock` 有效期内消费一次；锁屏/改密/删密/失败/恢复/lock 清除）；`state_ss(now)`/`device_state_sls(now)`；默认 `now=kNoTime` 保持旧调用行为。
+- `kernel/iokit.h` / `kernel/iokit.cpp`：导出 `bio_sep_enroll/verify/delete/enrolled`、`aks_arm_bio_unlock`、`aks_drop_bio_unlock`、`aks_notify_lock_state`；`IOServiceAddInterestNotification` 新增 `AppleKeyStore` + `IOGeneralInterest` 注册；锁屏/解锁/改密成功向 `AppleKeyStore` 发 84 字节 packed `kMiniAKSLockStateEvent`（`0xe3ffd00d`）；selector 7/17/35 使用带时间的 lock state（BioUnlocked 期间后续解锁走 bio 验证态）。
+- `kernel/bsd.cpp`：新增 `/dev/annibale-fp` 虚拟驱动（仅 `--touch-id` + phone + `g_exe_path` 为 biometrickitd 时允许打开）：12 个 ioctl 全量实现（GET_STATUS/PROBE/TOKEN_TEST/LIST/ENROLL_BEGIN/ENROLL_STEP/MATCH/CANCEL/DELETE/DISPLAY_STATE/DROP_UNLOCK/WAIT_FINGER）；身份目录 `<root>/private/var/db/idroid/bio-identities.bin`；ENROLL/MATCH 经 `<root>/../biometric.sock` 请求 Android 指纹框（`AUTH <enroll|match> <ms>\n` → `1\n`/`0\n`，peer uid 校验）；match 成功 `bio_sep_verify(uuid)`、`for_credential_set` 给 `acm_granted`、`for_unlock` 调 `aks_arm_bio_unlock(30)`；失败/取消 15s 抑制；关屏取消 pending + drop unlock + 清 scrd；取消经 `IOC_CANCEL` 关闭 prompt 连接。
+- Android：新增 `BiometricHost.java`（`<home>/biometric.sock` 本地 SOCK_STREAM 服务，peer uid 校验，每次一条 `AUTH`，UI 线程调用 `BiometricLink.authenticateCancellable` 弹 `BiometricPrompt`，断开/超时用 `CancellationSignal` 取消、只回一次，activity onStart/onStop 生命周期）；`BiometricLink.java` 抽出可取消 `authenticateCancellable` + 回调 once 保护（复用现有字符串，不改文案/界面）；`MainActivity.java` 在 `haptics` 旁接线 `biometricHost` 开/关；`GuestFiles.java` 把 `assets/touchid/` 装到 guest `/usr/lib`。
+- `tools/fwprep/launchd.go`：`ownJobs` 在 `/usr/lib/libBKDM1.dylib` 存在时写入 `com.apple.biometrickitd.mesa` 作业（`/usr/libexec/biometrickitd -module 1`，独占 `com.apple.biometrickitd` MachServices，notifyd LaunchEvents，去 `_LimitLoadToDeviceTree` 以兼容 Touch ID 关闭时插件返回 ENODEV），移除固件 `com.apple.biometrickitd.pearl` 及其它 biometrickitd 作业；插件不在时不改动固件作业；cache stamp `own-v6` → `own-v7`（加 `bio=%t`）；`launchd_test.go` 新增 `TestMesaBiometricJob`。
+- 文档：`docs/touch-id.md` 重写为 Mesa 适配现状 + 已知边界/未验证风险。
+
+本地验证：`biometrictest` failures=0；`septest` failures=0；`tools/fwprep/with-apfs.sh test -run 'TestMesaBiometricJob|TestEnsureOwnJobs|TestDNSJob'` PASS；`sh -n scripts/build-touchid.sh scripts/build-apk.sh` 通过。本机无 Android SDK/NDK/Xcode：`kernel/bsd.cpp`/`iokit.cpp`、`BiometricHost.java`、`bkdm1_mesa.m` 的编译与真机/CI 结果待下节补记。
+
+未验证风险：iOS 27.2 BiometricSupport/BiometricKit 私有 ABI 与 K90 23G90 的差异；biometrickitd 路径/沙盒及能否 open `/dev/annibale-fp`；SpringBoard/coreauthd 是否消费 `kMiniAKSLockStateEvent`/BioUnlocked；`build-touchid.sh` 在 Xcode 27.2 下的实际编译；BiometricPrompt 与 Activity 生命周期竞争；全部链路未真机启动验证。
+
+## K90 Mesa 适配：CI 结果（head `4de58e7b`，PR #5）
+
+- 第一次推送 `b5b7f98b` 的 Test `build-host` 失败：`kernel/iokit.cpp:9765` 使用了未定义的 `kIOServiceMessageNotificationType`（`kernel/battery.cpp` 内部常量），改为字面量 `160`（`41ba54de`）后 `build-host`/`build-ikernel`/`fwprep`/`local` 全绿。
+- 第一次 APK ios 作业（`41ba54de`，run `53029863688`）在 `scripts/build-touchid.sh` 链接时失败：`ld: Shared cache eligible dylibs cannot use '-undefined dynamic_lookup'`。修复：引入 K90 的 `guest/touchid/stubs/BiometricSupport.framework/BiometricSupport.tbd` 与 `BiometricKit.framework/BiometricKit.tbd`，链接改为 `-Fguest/touchid/stubs -framework BiometricSupport -framework BiometricKit`（去掉 `-undefined dynamic_lookup`），`4de58e7b`。
+- 最新 CI：
+  - APK run `53031230453`（https://github.com/hmascs/iDroid-plus/actions/runs/53031230453）：`ios` ✅（日志确认编译 `build/guest-touchid/libBKDM1.dylib` 并出现在 `tar -tf` 的 `guest-touchid/libBKDM1.dylib`）、`build` ✅（构建并签名 `iDroid-plus-0a360669.apk`，artifact id `18357616760`，122,759,672 字节，证书 `72:D7:27:…:30:A7`，`build-apk.sh` 未打印 `no build/guest-touchid`）。`release`/`beta` 在 PR 上按预期 skipped。
+    - 已下载 artifact（zip `122,759,672` 字节）核验：`iDroid-plus-0a360669.apk` 127,773,330 字节，`sha256 = 9d5d6d2316fc1688046b74cb2c6864f80757cb5dd027b611e5d9ab807917bc2b`；`unzip -l` 含 `assets/touchid/libBKDM1.dylib`（169,648 字节，`file` = Mach-O 64-bit arm64e PAC00 dylib），`assets/NOTICES.txt` 含 MIT 许可；`lib/arm64-v8a/libfwprep.so` 内 `strings` 命中 `com.apple.biometrickitd.mesa`。已复制到对话目录 `iDroid-plus-0a360669.apk` + `.sha256`。
+  - Test run `53031230500`（https://github.com/hmascs/iDroid-plus/actions/runs/53031230500）：`plan` ✅、`build-host` ✅、`build-ikernel` ✅、`fwprep` ✅、`local` ✅；`checks` ❌、`guest` ❌（`FAILED persona`）仍是 main 既有红。
+  - 更早一次 run `53029863539`（head `41ba54de`）：`build-host` ✅、`build-ikernel` ✅、`local` ✅、`fwprep` ✅；`checks`/`guest` 同样为既有红。
+- 真机端到端（未执行，移交步骤）：安装 APK → 设置开启 Touch ID（走 Android BiometricPrompt）→ 启动 → 锁屏后验证锁屏界面出现指纹并解锁；采集 `log stream --predicate 'process == "biometrickitd"'`、`/dev/annibale-fp` 打开日志、SpringBoard 锁屏状态，确认 enroll/match/keybag BioUnlocked 链路。若插件在 iOS 27.2 加载失败，回退为不安装 `libBKDM1.dylib` 时 fwprep 不替换 pearl job（当前行为：插件存在即替换，慎用旧版 APK 残留文件）。
+
+## 2027-01-01：27.3.1 改为设置内可选升级，默认停留 27.2.1（真机字体/白屏反馈跟进）
+
+- 用户反馈安装 `0a360669` 后真机出现“字体全部消失、应用打开后一片空白”并附主屏截图（1080×2376；图标无文字标签、中央 2×2 白色虚线占位、只渲染出方形区域）。仓库记录显示 27.3.1 仅完成首启 screen-class 修复，完整固件与真实数据升级仍未真机验收，且 27.2.1→27.3.1 升级线曾出现 dyld_shared_cache 补丁失败记录；本轮按用户要求把 27.3.1 收敛为“默认不提示、设置内可选且明确警告”，不触碰 27.3.1 的字体/主屏实现。
+- `SystemMaintenance.redirect`：启动时不再因已安装版本较旧而跳转维护页或自动弹升级框，只有已有维护任务运行中才恢复维护页；删除 `offered` 集合。
+- `MaintenanceActivity`：启动流程不再自动 `update()`；手机进入“系统更新与用户数据”页时始终显示 27.3.1 未对齐警告（含已升级后回退指引）；升级确认框与版本选择框也显示同一警告。设置内升级 27.3.1 入口保留。
+- `Device.downloadFirmware`：新装默认固定为 iOS 27.2.1，即使存在遗留 27.3 下载目录也不再默认选 27.3.1；设置中仍可显式选择/升级。
+- 文案：`values`/`values-zh` 的 `maintenance.xml` 新增 `maintenance_ios273_warning`，`plus_ui.xml` 更新 `welcome_phone_firmware_detail`；README、ENGINEERING 更新。`python3 tests/android/test_translations.py` 与 `scripts/check-translations.py` 通过；`tests/host/test_phone_profiles.py` 因本机无 `javac` 无法运行。
+- 未验证/风险：截图无法单独证明真机是 27.2.1 还是 27.3.1；若真机仍在 27.2.1 并复现空白，需要 logcat 与客体日志再定位。若已升级到 27.3.1，按提示在“系统更新与用户数据 → 切换系统及对应的数据”切回保留的 27.2.1 系统及数据（升级后的新增数据保留在新副本中）。
+
+## 版本号说明：0.11.0-main 来自远端缺少标签，并非代码回退
+
+- 代码已于此前合并上游 `tiann/iDroid` `v0.15.1`（`666fa2a1`，见 `git merge-base --is-ancestor v0.15.1 HEAD`），源码包含 0.15.1。
+- APK 的 `versionName` 由 `scripts/build-apk.sh` 的 `git describe --tags --match 'v[0-9]*' --match 'upstream-v[0-9]*'` 生成。`origin` 远端此前只有到 `v0.11.1` 的旧标签（上游 `v0.12.0`–`v0.15.1` 标签未推送到 `hmascs/iDroid-plus`），CI 的 `fetch-depth: 0` 只能看到 `v0.11.0-main-225b97c`，于是把基于 0.15.1 的提交显示成 `0.11.0-main-225b97c-…`。这不是代码退回 0.11。
+- 已补推 `v0.12.0`、`v0.13.0`、`v0.14.0`、`v0.14.1`、`v0.15.0`、`v0.15.1` 标签到 `origin`；后续 APK 构建版本名将显示为 `0.15.1-<提交数>-g<sha>`，versionCode 继续按提交数递增。
+
+- CI 结果（head `dc11e213`，APK run `53088745951`，https://github.com/hmascs/iDroid-plus/actions/runs/53088745951）：`ios-kept` ✅、`build` ✅；日志 `build-apk.sh: version 0.15.1-204-g46f8a109 (2583)`，签名证书 `72:D7:27:…:30:A7`；artifact `iDroid-plus-46f8a109`（122,759,448 字节）已下载，APK 127,773,958 字节，sha256 `a256c5f9494715398193ecae925f4e063a22f5110c76be6433cb5cb32ad6de16`（与 `.sha256` 一致），`keytool -printcert -jarfile` 证书指纹一致；`assets/touchid/libBKDM1.dylib`（169,648 字节）存在。APK 已复制到对话目录 `iDroid-plus-46f8a109.apk` + `.sha256`。
+- 本轮应用改动（启动不提示 27.3 升级、设置内可选并警告、默认 27.2.1、新装默认 27.2.1）已包含在该 APK 中；Test run `53088745941` 的 `checks` 仍为 main 既有红（`R.string.*`/`Notices` 桩类缺失），`plan`/`build-ikernel`/`fwprep` 通过，`build-host`/`guest` 结果以该 run 页面为准。

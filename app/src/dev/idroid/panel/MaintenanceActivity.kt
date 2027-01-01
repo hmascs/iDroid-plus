@@ -77,7 +77,8 @@ class MaintenanceActivity : ScreenActivity() {
         val target = target()
         val remaining = (target.downloadTotal() - FirmwareDownload.have(this)).coerceAtLeast(0)
         val message = getString(R.string.maintenance_offer, version, target.version,
-            Setup.bytes(remaining), Setup.bytes(home.usableSpace))
+            Setup.bytes(remaining), Setup.bytes(home.usableSpace)) +
+            (if (target.build == FirmwareRelease.IOS_273.build) "\n\n" + getString(R.string.maintenance_ios273_warning) else "")
         val metered = remaining > 0 && FirmwareDownload.metered(this)
         val dialog = Dialogs.sheet(this).setTitle(getString(R.string.maintenance_update, target.version))
             .setMessage(if (metered) message + "\n\n" + getString(R.string.firmware_metered, Setup.bytes(remaining)) else message)
@@ -97,8 +98,10 @@ class MaintenanceActivity : ScreenActivity() {
         val releases = choosable(installed)
         val current = target()
         val labels = releases.map { "iOS ${it.version} · ${it.build} · ${Setup.bytes(it.downloadTotal())}" }.toTypedArray()
-        Dialogs.builder(this).setTitle(getString(R.string.maintenance_pick_version))
-            .setChoices(labels, releases.indexOf(current).coerceAtLeast(0)) { _, which ->
+        val dialog = Dialogs.builder(this).setTitle(getString(R.string.maintenance_pick_version))
+        if (releases.any { it.build == FirmwareRelease.IOS_273.build })
+            dialog.setMessage(getString(R.string.maintenance_ios273_warning))
+        dialog.setChoices(labels, releases.indexOf(current).coerceAtLeast(0)) { _, which ->
                 if (Device.PHONE.chooseUpdateFirmware(this, releases[which])) changed()
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -149,8 +152,7 @@ class MaintenanceActivity : ScreenActivity() {
             val v = release.substringBefore(' ')
             if (!offered) {
                 offered = true
-                if (SystemMaintenance.newer(v) && !File(home, "root.previous").exists()) update(v)
-                else if (failed || !File(home, "root.previous").exists()) openGuest()
+                if (failed || !File(home, "root.previous").exists()) openGuest()
             }
         }
         BackHandler { leave() }
@@ -175,6 +177,7 @@ class MaintenanceActivity : ScreenActivity() {
             SectionCard(Section(listOfNotNull(
                 NoteItem(if (failed) getString(R.string.maintenance_unavailable) else device.system + " " + release + " · " +
                     getString(R.string.device_storage_ok, Setup.bytes(home.usableSpace)), mark = if (failed) Mark.FAILED else null),
+                if (device == Device.PHONE) NoteItem(getString(R.string.maintenance_ios273_warning), mark = Mark.WARNING) else null,
                 last?.let { NoteItem(it.message, mark = when (it.status) {
                     Status.SUCCESS -> Mark.OK
                     Status.FAILED -> Mark.FAILED

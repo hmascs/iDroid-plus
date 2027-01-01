@@ -1115,6 +1115,34 @@ const anisetteJobKey = "/System/Library/LaunchDaemons/dev.idroid.anisetted.plist
 const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
+// The Mesa Touch ID plugin (libBKDM1.dylib, guest/touchid) is loaded into biometrickitd by
+// choosing its module 1. The job replaces the firmware's pearl job so only one process claims
+// the com.apple.biometrickitd Mach service. It is installed only while the plugin is in the
+// root; without the plugin the firmware's job is left untouched.
+const mesaBiometricJobKey = "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist"
+
+func mesaBiometricJob() map[string]any {
+	return map[string]any{
+		"Label":               "com.apple.biometrickitd.mesa",
+		"ProgramArguments":    []any{"/usr/libexec/biometrickitd", "-module", "1"},
+		"MachServices":        map[string]any{"com.apple.biometrickitd": true},
+		"POSIXSpawnType":      "Interactive",
+		"EnablePressuredExit": false,
+		"EnableTransactions":  true,
+		"StandardErrorPath":   "/dev/console",
+		"LaunchEvents": map[string]any{
+			"com.apple.notifyd.matching": map[string]any{
+				"com.apple.managedconfiguration.passcodechanged": map[string]any{
+					"Notification": "com.apple.managedconfiguration.passcodechanged",
+				},
+				"com.apple.mobile.keybagd.lock_status": map[string]any{
+					"Notification": "com.apple.mobile.keybagd.lock_status",
+				},
+			},
+		},
+	}
+}
+
 func daemonJob(takeDnssd bool) map[string]any {
 	job := map[string]any{
 		"Label":            "dev.idroid.daemon",
@@ -1188,7 +1216,7 @@ func cellularJob() map[string]any {
 }
 
 // Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v6"
+const ownJobsStampVersion = "own-v7"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
@@ -1198,13 +1226,14 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
 	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
+	_, bioErr := os.Stat(filepath.Join(root, "usr/lib/libBKDM1.dylib"))
 	var ino uint64
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ani=%t marker=%t size=%d mtime=%d ino=%d\n",
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ani=%t marker=%t bio=%t size=%d mtime=%d ino=%d\n",
 		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil,
-		aniErr == nil, markerErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+		aniErr == nil, markerErr == nil, bioErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -1265,6 +1294,30 @@ func ensureOwnJobs(root string) error {
 // com.apple.dnssd.service from mDNSResponder. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	changed := false
+	// Touch ID: with the Mesa plugin staged, claim com.apple.biometrickitd with -module 1 and
+	// drop the firmware's pearl job (and any other biometrickitd claimant) so MachServices has
+	// one owner. Without the plugin the root's launchd jobs are left alone.
+	if _, bioErr := os.Stat(filepath.Join(root, "usr/lib/libBKDM1.dylib")); bioErr == nil {
+		for key, v := range lds {
+			if key == mesaBiometricJobKey {
+				continue
+			}
+			label := ""
+			if job, ok := v.(map[string]any); ok {
+				label, _ = job["Label"].(string)
+			}
+			if strings.HasPrefix(label, "com.apple.biometrickitd") ||
+				strings.HasSuffix(key, "/com.apple.biometrickitd.plist") ||
+				strings.HasSuffix(key, "/com.apple.biometrickitd.pearl.plist") {
+				delete(lds, key)
+				changed = true
+			}
+		}
+		if want := mesaBiometricJob(); !reflect.DeepEqual(lds[mesaBiometricJobKey], want) {
+			lds[mesaBiometricJobKey] = want
+			changed = true
+		}
+	}
 	mdns, _ := lds[mdnsJobKey].(map[string]any)
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"

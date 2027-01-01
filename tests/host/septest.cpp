@@ -1015,6 +1015,151 @@ int main() {
     check(sep.transact(kEndpointSbio, kSbioEnroll, nullptr, 0, out) != kOk,
           "sbio 录入因无传感器被拒");
 
+    // sbio 录入/校验/删除：模板标识存入软件 Enclave（最多 5 枚），校验命中后标记生物识别验证态。
+    {
+      uint8_t t1[kBioTemplateIdSize], t2[kBioTemplateIdSize], zero[kBioTemplateIdSize] = {};
+      for (size_t i = 0; i < kBioTemplateIdSize; ++i) {
+        t1[i] = static_cast<uint8_t>(0x60 + i);
+        t2[i] = static_cast<uint8_t>(0x70 + i);
+      }
+      std::vector<uint8_t> bad_len(t1, t1 + 4);
+      check(sep.transact(kEndpointSbio, kSbioEnroll, bad_len.data(), bad_len.size(), out) ==
+                kBadArgument,
+            "sbio 录入拒绝非 16 字节模板标识");
+      check(sep.transact(kEndpointSbio, kSbioEnroll, zero, sizeof zero, out) == kBadArgument,
+            "sbio 录入拒绝全零模板标识");
+      check(sep.transact(kEndpointSbio, kSbioEnroll, t1, sizeof t1, out) == kOk &&
+                out.size() == kBioTemplateIdSize && memcmp(out.data(), t1, sizeof t1) == 0,
+            "sbio 录入第一枚指纹成功并回显模板标识");
+      check(sep.transact(kEndpointSbio, kSbioGetState, nullptr, 0, out) == kOk &&
+                out.size() == 8 && *reinterpret_cast<uint32_t*>(out.data()) == 1,
+            "sbio 状态报告已录入 1 枚");
+      check(sep.transact(kEndpointSbio, kSbioEnroll, t1, sizeof t1, out) == kBadArgument,
+            "sbio 拒绝重复录入同一模板");
+      check(sep.transact(kEndpointSbio, kSbioEnroll, t2, sizeof t2, out) == kOk,
+            "sbio 录入第二枚指纹成功");
+      check(sep.transact(kEndpointSbio, kSbioVerify, t2, sizeof t2, out) == kOk,
+            "sbio 校验已录入模板成功");
+      uint8_t unknown[kBioTemplateIdSize];
+      for (size_t i = 0; i < kBioTemplateIdSize; ++i) unknown[i] = static_cast<uint8_t>(0xa0 + i);
+      check(sep.transact(kEndpointSbio, kSbioVerify, unknown, sizeof unknown, out) == kAuthFailed,
+            "sbio 校验未知模板返回认证失败");
+      // 模板数量上限：已录入 2 枚，再录 3 枚成功，第 6 枚被拒（kNoResources）。
+      for (size_t n = 0; n < 3; ++n) {
+        uint8_t t[kBioTemplateIdSize];
+        for (size_t i = 0; i < kBioTemplateIdSize; ++i)
+          t[i] = static_cast<uint8_t>(0xb0 + n * 16 + i);
+        check(sep.transact(kEndpointSbio, kSbioEnroll, t, sizeof t, out) == kOk,
+              "sbio 继续录入直至 5 枚上限");
+      }
+      uint8_t sixth[kBioTemplateIdSize];
+      for (size_t i = 0; i < kBioTemplateIdSize; ++i) sixth[i] = static_cast<uint8_t>(0xe0 + i);
+      check(sep.transact(kEndpointSbio, kSbioEnroll, sixth, sizeof sixth, out) == kNoResources,
+            "sbio 第 6 枚指纹因容量上限被拒");
+      // 删除一枚：校验随之失败，状态计数减一；删除未知模板被拒。
+      check(sep.transact(kEndpointSbio, kSbioDelete, t1, sizeof t1, out) == kOk,
+            "sbio 删除一枚已录入指纹成功");
+      check(sep.transact(kEndpointSbio, kSbioVerify, t1, sizeof t1, out) == kAuthFailed,
+            "sbio 删除后该模板校验失败");
+      check(sep.transact(kEndpointSbio, kSbioGetState, nullptr, 0, out) == kOk &&
+                *reinterpret_cast<uint32_t*>(out.data()) == 4,
+            "sbio 删除后状态计数为 4");
+      check(sep.transact(kEndpointSbio, kSbioDelete, unknown, sizeof unknown, out) == kNotFound,
+            "sbio 删除未知模板返回未找到");
+      // 校验成功并带 now/ttl：标记生物识别验证态，过期后失效；clear_verified（锁屏/改密）一起清空。
+      std::vector<uint8_t> vreq(kBioTemplateIdSize + 16);
+      memcpy(vreq.data(), t2, kBioTemplateIdSize);
+      const uint64_t bnow = 1000, bttl = 300;
+      memcpy(vreq.data() + kBioTemplateIdSize, &bnow, 8);
+      memcpy(vreq.data() + kBioTemplateIdSize + 8, &bttl, 8);
+      check(sep.transact(kEndpointSbio, kSbioVerify, vreq.data(), vreq.size(), out) == kOk,
+            "sbio 校验带 now/ttl 成功");
+      auto bio_verified = [&](uint64_t at) {
+        std::vector<uint8_t> q(8), r;
+        memcpy(q.data(), &at, 8);
+        return sep.transact(kEndpointScrd, kScrdIsBiometryVerified, q.data(), q.size(), r) == kOk &&
+               r.size() == 1 && r[0] == 1;
+      };
+      check(bio_verified(bnow + 10), "sbio 校验后生物识别验证态在复用窗口内有效");
+      check(!bio_verified(bnow + bttl + 1), "生物识别验证态过期后失效");
+      vreq.resize(kBioTemplateIdSize + 16);
+      memcpy(vreq.data() + kBioTemplateIdSize, &bnow, 8);
+      memcpy(vreq.data() + kBioTemplateIdSize + 8, &bttl, 8);
+      check(sep.transact(kEndpointSbio, kSbioVerify, vreq.data(), vreq.size(), out) == kOk &&
+                bio_verified(bnow + 1),
+            "重新校验重新标记生物识别验证态");
+      check(sep.transact(kEndpointScrd, kScrdClearVerified, nullptr, 0, out) == kOk &&
+                !bio_verified(bnow + 1),
+            "clear_verified（锁屏/改密）同时清除生物识别验证态");
+      // scrd 直接标记/清除生物识别验证态。
+      std::vector<uint8_t> mark(16);
+      memcpy(mark.data(), &bnow, 8);
+      memcpy(mark.data() + 8, &bttl, 8);
+      check(sep.transact(kEndpointScrd, kScrdMarkBiometry, mark.data(), mark.size(), out) == kOk &&
+                bio_verified(bnow + 1),
+            "scrd 标记生物识别验证态成功");
+      check(sep.transact(kEndpointScrd, kScrdClearBiometry, nullptr, 0, out) == kOk &&
+                !bio_verified(bnow + 1),
+            "scrd 清除生物识别验证态成功");
+      // 清空全部模板：空输入删除成功，再次删除返回未找到，状态归零。
+      check(sep.transact(kEndpointSbio, kSbioDelete, nullptr, 0, out) == kOk &&
+                sep.transact(kEndpointSbio, kSbioGetState, nullptr, 0, out) == kOk &&
+                *reinterpret_cast<uint32_t*>(out.data()) == 0,
+            "sbio 空输入删除全部模板成功且状态归零");
+      check(sep.transact(kEndpointSbio, kSbioDelete, nullptr, 0, out) == kNotFound,
+            "sbio 无模板时再次清空返回未找到");
+    }
+
+    // sbio 模板随状态记录 v5 持久化：恢复后仍可校验；v4 旧记录（无模板段）恢复后模板为空。
+    {
+      Enclave be(root);
+      uint8_t b1[kBioTemplateIdSize], b2[kBioTemplateIdSize];
+      for (size_t i = 0; i < kBioTemplateIdSize; ++i) {
+        b1[i] = static_cast<uint8_t>(0x11 + i);
+        b2[i] = static_cast<uint8_t>(0x22 + i);
+      }
+      check(be.transact(kEndpointSbio, kSbioEnroll, b1, sizeof b1, out) == kOk &&
+                be.transact(kEndpointSbio, kSbioEnroll, b2, sizeof b2, out) == kOk,
+            "sbio 持久化前录入两枚模板");
+      std::vector<uint8_t> brec;
+      be.persist_state(brec);
+      Enclave br(root);
+      check(br.restore_state(brec.data(), brec.size()) &&
+                br.transact(kEndpointSbio, kSbioGetState, nullptr, 0, out) == kOk &&
+                *reinterpret_cast<uint32_t*>(out.data()) == 2 &&
+                br.transact(kEndpointSbio, kSbioVerify, b2, sizeof b2, out) == kOk &&
+                br.transact(kEndpointSbio, kSbioVerify, b1, sizeof b1, out) == kOk,
+            "v5 状态记录恢复后模板数量与校验一致");
+      // 把同一载荷降级成 v4（去掉模板段）：恢复后模板为空。
+      std::vector<uint8_t> payload;
+      check(unseal(root, kStateKeyClass, brec.data(), brec.size(), payload) == kOk &&
+                payload.size() == Enclave::kStatePayloadSizeV5,
+            "v5 载荷可解封");
+      payload.resize(Enclave::kStatePayloadSizeV4);
+      memcpy(payload.data(), "IDENST04", 8);
+      const uint32_t v4_ver = 4;
+      memcpy(payload.data() + 8, &v4_ver, 4);
+      Drbg unused;
+      std::vector<uint8_t> v4rec;
+      seal(root, kStateKeyClass, payload.data(), payload.size(), unused, v4rec);
+      Enclave v4r(root);
+      check(v4rec.size() == Enclave::kV4StateRecordSize &&
+                v4r.restore_state(v4rec.data(), v4rec.size()) &&
+                v4r.transact(kEndpointSbio, kSbioGetState, nullptr, 0, out) == kOk &&
+                *reinterpret_cast<uint32_t*>(out.data()) == 0,
+            "v4 旧记录可恢复且模板列表为空");
+      // 未占用模板槽夹带数据：v5 记录必须被拒。
+      std::vector<uint8_t> tampered;
+      check(unseal(root, kStateKeyClass, brec.data(), brec.size(), tampered) == kOk,
+            "v5 载荷可解封（篡改用）");
+      const size_t bio_off = Enclave::kStatePayloadSizeV4;
+      memset(tampered.data() + bio_off + 4 + 2 * kBioTemplateIdSize, 0x5a, kBioTemplateIdSize);
+      std::vector<uint8_t> trec;
+      seal(root, kStateKeyClass, tampered.data(), tampered.size(), unused, trec);
+      Enclave tr(root);
+      check(!tr.restore_state(trec.data(), trec.size()), "v5 未占用模板槽夹带数据被拒");
+    }
+
     // sars：代次计数器单调递增，重复提交同一摘要被拒。
     check(sep.transact(kEndpointSars, kSarsGet, nullptr, 0, out) == kOk &&
               out.size() == 8 && *reinterpret_cast<uint64_t*>(out.data()) == 0,

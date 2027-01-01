@@ -24,5 +24,6 @@
     <string name="maintenance_clear_data">删除未使用的数据副本</string>
     <string name="maintenance_clear_temp">清除中断的准备文件</string>
     <string name="maintenance_delete">永久删除所选文件？此操作无法撤销。当前使用的系统及数据会保留。</string>
+    <string name="maintenance_ios273_warning">提示：iOS 27.3.1 为可选升级，部分功能尚未与 iOS 27.2.1 对齐（部分设备可能出现字体缺失、应用内容空白或主屏幕异常）。如非必要请继续使用 27.2.1；如已升级并出现字体消失或应用空白，请在下方选择“切换系统及对应的数据”切回保留的 iOS 27.2.1 系统。</string>
     <string name="maintenance_recovery">切换时保留两份副本。确认当前副本完整后，可删除另一份以便再次更新或导入。</string>
 </resources>

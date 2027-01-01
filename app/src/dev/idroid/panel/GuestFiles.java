@@ -100,6 +100,9 @@ final class GuestFiles {
             new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
+        // The Mesa Touch ID plugin (scripts/build-touchid.sh), loaded by biometrickitd -module 1
+        // once fwprep installs its job. It returns ENODEV when Touch ID is off (--touch-id absent).
+        copyCached(c, "assets/touchid/", new File(root, "usr/lib"));
         // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
         // An iPad takes it for ftvc: ikernel keeps the HEVC encoder to an iPhone.
         int videoEncoders = copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));

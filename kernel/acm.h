@@ -248,15 +248,35 @@ inline AclVerdict verify_acl_constraint(const void* request, size_t size, bool h
 }
 
 // The request: the command header (8 bytes), the context (16), the policy's name and its
-// NUL, then flags and parameters. True where the request holds a name and it is one of the
-// device owner's policies (DeviceOwnerAuthentication, ...WithBiometrics, ...WithWatch);
-// other policies are not answered here.
-inline bool device_owner_policy(const void* request, size_t size) {
+// NUL, then flags and parameters. Returns the name when the request holds a NUL-terminated
+// one, else nullptr.
+inline const char* device_owner_policy_name(const void* request, size_t size) {
   constexpr size_t kName = 8 + 16;
-  constexpr char kPrefix[] = "DeviceOwnerAuthentication";
-  if (size <= kName) return false;
+  if (!request || size <= kName) return nullptr;
   const auto* name = static_cast<const char*>(request) + kName;
-  return memchr(name, 0, size - kName) && !strncmp(name, kPrefix, sizeof kPrefix - 1);
+  return memchr(name, 0, size - kName) ? name : nullptr;
+}
+
+// True where the request holds a name and it is one of the device owner's policies
+// (DeviceOwnerAuthentication, ...WithBiometrics, ...WithWatch); other policies are not
+// answered here.
+inline bool device_owner_policy(const void* request, size_t size) {
+  constexpr char kPrefix[] = "DeviceOwnerAuthentication";
+  const char* name = device_owner_policy_name(request, size);
+  return name && !strncmp(name, kPrefix, sizeof kPrefix - 1);
+}
+
+// Whether a SEP-verified fingerprint match (the software SEP's sbio verification, kept in the
+// credential vault for the reuse window like a verified passcode) can satisfy this device
+// owner policy: DeviceOwnerAuthentication accepts biometrics with a passcode fallback, and
+// DeviceOwnerAuthenticationWithBiometrics is the biometrics-only policy. ...WithWatch is not
+// satisfied by biometry. A passcode-verified context already answers every device owner
+// policy as satisfied, as before.
+inline bool biometry_policy(const void* request, size_t size) {
+  const char* name = device_owner_policy_name(request, size);
+  if (!name) return false;
+  return !strcmp(name, "DeviceOwnerAuthentication") ||
+         !strcmp(name, "DeviceOwnerAuthenticationWithBiometrics");
 }
 
 // GetEnvironmentVariable (command 0x19): header (8 bytes) followed by the variable's u32
