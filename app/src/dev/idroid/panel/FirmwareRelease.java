@@ -5,12 +5,19 @@ import java.io.File;
 
 /** One immutable download plan. A system version is independent of the selected device. */
 final class FirmwareRelease {
-    // iPhone14,7 customer restore images. Members, inflated sizes and cache IDs are checked
-    // again by fwprep. Sizes here are ZIP sizes, used for ranges, progress and free space.
-    /** iOS 18.6.2 (22G100): experimental, installed only from a local IPSW (no Apple CDN plan yet). */
-    static final FirmwareRelease IOS_18 = local("18.6.2", "22G100",
-            "Firmware/all_flash/DeviceTree.d27ap.im4p", "043-18958-102.dmg", "043-19195-102.dmg.aea", "043-19442-102.dmg.aea",
-            new long[] {50862L, 16777216L, 1677721600L, 6979321856L});
+    // iPhone 14 / 14 Plus customer restore images. Members, inflated sizes and cache IDs are
+    // checked again by fwprep. Sizes here are ZIP sizes, used for ranges, progress and free space.
+    // Both 18.6.2 releases use the same shared cache UUID and two QuartzCore patches.
+    static final FirmwareRelease IOS_18 = cdn("18.6.2", "22G100",
+            "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-20981/FB2735B0-A2A2-43AB-8483-331E776BF71F/iPhone14,7_18.6.2_22G100_Restore.ipsw",
+            9178153651L, "DeviceTree.d27ap.im4p", "043-18958-102.dmg", "043-19195-102.dmg.aea", "043-19442-102.dmg.aea",
+            new long[] {50882L, 8216807L, 1677721600L, 6979321856L},
+            new long[] {0x797f3f58L, 0x657e11d2L, 0x8464aa0dL, 0x16b671daL});
+    static final FirmwareRelease IOS_18_PLUS = cdn("18.6.2", "22G100",
+            "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-21587/D58C7E99-6E0D-41F9-8295-7DDE58407ECD/iPhone14,8_18.6.2_22G100_Restore.ipsw",
+            9177265316L, "DeviceTree.d28ap.im4p", "043-18958-102.dmg", "043-19182-102.dmg.aea", "043-19423-102.dmg.aea",
+            new long[] {48772L, 8216807L, 1677721600L, 6979321856L},
+            new long[] {0x39227137L, 0x657e11d2L, 0x65f8173aL, 0xa97c9d14L});
     static final FirmwareRelease IOS_272 = phone("27.2.1", "24B156", "c88fcdd7-5c0b-4f57-81f3-42fc081327fc",
             11435790353L, "141-08824-252.dmg", "141-09773-235.dmg.aea", "141-10327-223.dmg.aea",
             new long[] {51588L, 8965061L, 2415919104L, 8388608000L},
@@ -46,9 +53,11 @@ final class FirmwareRelease {
         this.localOnly = localOnly;
     }
 
-    private static FirmwareRelease local(String version, String build, String deviceTree, String app, String os,
-                                         String system, long[] sizes) {
-        return new FirmwareRelease(version, build, "", 0, new String[] {deviceTree, app, os, system}, sizes, null, true);
+    private static FirmwareRelease cdn(String version, String build, String url, long size,
+                                       String deviceTree, String app, String os, String system,
+                                       long[] sizes, long[] crc) {
+        return new FirmwareRelease(version, build, url, size,
+                new String[] {"Firmware/all_flash/" + deviceTree, app, os, system}, sizes, crc);
     }
 
     /** Whether the app itself can download this release from Apple (as opposed to a picked local IPSW). */

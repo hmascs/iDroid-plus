@@ -82,7 +82,7 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, model := range []string{phoneDevice, phonePlusDevice, "unknown"} {
-			for _, build := range []string{phone272Build, phoneBuild, "unknown"} {
+			for _, build := range []string{phone272Build, phoneBuild, phone18Build, "unknown"} {
 				if err := checkPhoneCache(dir, model, build); (err == nil) != (model == tc.model && build == tc.build) {
 					t.Fatalf("cache %s %s checked as %s %s: %v", tc.model, tc.build, model, build, err)
 				}
@@ -146,23 +146,73 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 	}
 }
 
+func TestPhone18SharedCache(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	id, err := hex.DecodeString(phone18CacheUUID)
+	if err != nil || len(id) != 16 {
+		t.Fatal("invalid iOS 18 cache UUID")
+	}
+	if err := os.WriteFile(main, append(make([]byte, 0x58), id...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{phoneDevice, phonePlusDevice} {
+		if err := checkPhoneCache(dir, model, phone18Build); err != nil {
+			t.Fatalf("%s 18.6.2 cache rejected: %v", model, err)
+		}
+	}
+	for _, tc := range [][2]string{
+		{phoneDevice, phone272Build}, {phonePlusDevice, phone272Build},
+		{phoneDevice, phoneBuild}, {phonePlusDevice, phoneBuild}, {phonePlusDevice, "unknown"},
+	} {
+		if err := checkPhoneCache(dir, tc[0], tc[1]); err == nil {
+			t.Fatalf("18.6.2 cache accepted as %s %s", tc[0], tc[1])
+		}
+	}
+	selectCodePatches(dir)
+	if activeCacheUUID != phone18CacheUUID || len(activePatches) != len(phone18CodePatches) {
+		t.Fatalf("selected %d sites for %s", len(activePatches), activeCacheUUID)
+	}
+	for _, p := range activePatches {
+		if p.cpuSubcache != "" || len(p.words) == 0 || p.addr%4 != 0 {
+			t.Fatalf("malformed iOS 18 patch %#x", p.addr)
+		}
+	}
+	if !restoreForGPUByCache[phone18CacheUUID] {
+		t.Fatal("iOS 18 cache lacks the GPU restore overlay")
+	}
+	if phone18CodePatches[0].addr != 0x18476B7C4 || phone18CodePatches[1].addr != 0x18488CFE4 {
+		t.Fatalf("unexpected iOS 18 patch sites: %+v", phone18CodePatches)
+	}
+}
+
 func TestPhonePlusInstallTargets(t *testing.T) {
 	for _, tc := range []struct {
-		build, system, cryptex, app string
-		size                        int64
-		treeSize                    uint64
+		build, version, system, cryptex, app string
+		size                               int64
+		treeSize                           uint64
 	}{
-		{"24B156", "141-10147-223.dmg.aea", "141-10943-234.dmg.aea", "141-08824-252.dmg", 11434857900, 49433},
-		{"24C101", "141-82286-107.dmg.aea", "141-81573-114.dmg.aea", "141-82350-115.dmg", 11564923858, 49434},
+		{"22G100", "18.6.2", "043-19423-102.dmg.aea", "043-19182-102.dmg.aea", "043-18958-102.dmg", 9177265316, 48757},
+		{"24B156", "27.2.1", "141-10147-223.dmg.aea", "141-10943-234.dmg.aea", "141-08824-252.dmg", 11434857900, 49433},
+		{"24C101", "27.3.1", "141-82286-107.dmg.aea", "141-81573-114.dmg.aea", "141-82350-115.dmg", 11564923858, 49434},
 	} {
 		fw, err := installFirmware(phonePlusDevice, tc.build, false)
 		if err != nil || fw.systemImage != tc.system || fw.cryptexImage != tc.cryptex || fw.appCryptexImage != tc.app ||
 			fw.ipswSize != tc.size || fw.deviceTree != "DeviceTree.d28ap.im4p" || fw.deviceTreeSize != tc.treeSize {
 			t.Fatalf("%s: firmware = %+v, err = %v", tc.build, fw, err)
 		}
+		if phoneProfiles[phonePlusDevice][tc.build].version != tc.version {
+			t.Fatalf("%s: version = %s", tc.build, phoneProfiles[phonePlusDevice][tc.build].version)
+		}
 		if _, err = installFirmware(phonePlusDevice, tc.build, true); (err == nil) != (tc.build == phoneBuild) {
 			t.Errorf("upgrade to %s: %v", tc.build, err)
 		}
+	}
+	if _, err := installFirmware(phonePlusDevice, phone18Build, false); err != nil || phoneProfiles[phonePlusDevice][phone18Build].uuid != phone18CacheUUID {
+		t.Fatalf("iPhone 14 Plus 18.6.2 cache: %v", err)
+	}
+	if _, err := installFirmware(phoneDevice, phone18Build, false); err != nil || phoneProfiles[phoneDevice][phone18Build].uuid != phone18CacheUUID {
+		t.Fatalf("iPhone 14 18.6.2 cache: %v", err)
 	}
 	for _, model := range []string{"iPhone14,3", "iPhone14,6", "iPhone15,2", "iPhone15,3", "iPhone14,8/.."} {
 		if _, err := installFirmware(model, phoneBuild, false); err == nil {

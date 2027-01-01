@@ -100,7 +100,7 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
                 mark = Mark.NEXT,
                 enabled = !DownloadService.running() && !DownloadService.cleaning() && !systemBusy,
                 keywords = "ios 18 18.6.2 22G100 ipsw 安装 添加 多系统",
-            ) { PhoneSystems.pickLocalIpsw(a, release.build, release.version) }
+            ) { a.installIos18(release) }
         }
         return Section(
             rows, header = a.getString(R.string.settings_systems),

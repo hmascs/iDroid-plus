@@ -78,7 +78,8 @@ public final class DownloadService extends Service {
         Device device = Device.current(c);
         FirmwareRelease release = device.downloadFirmware(c);
         // An installed phone may still add another system (PhoneSystems.pendingInstall): its
-        // release is the pending build and its home the new slot. iOS 18 is picked locally.
+        // release is the pending build and its home the new slot. iOS 18 can download from
+        // Apple or install from a locally picked IPSW.
         boolean localPick = intent.getData() != null;
         if (!localPick && !release.downloadable()) return false;
         if (device.installed(c) && !(device.iphone() && PhoneSystems.pendingInstall(c) != null)) return false;

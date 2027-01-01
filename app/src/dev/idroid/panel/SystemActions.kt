@@ -347,6 +347,56 @@ private fun SettingsActivity.deletionTargets(): List<DeletionTarget> {
     return targets
 }
 
+/** Starts adding the experimental iOS 18.6.2 system beside the running one. */
+internal fun SettingsActivity.installIos18(release: FirmwareRelease) {
+    if (DownloadService.running() || DownloadService.cleaning() || systemBusy) return
+    val profile = PhoneProfiles.current(this)
+    if (profile.release(release.build) != release) return
+    val size = Setup.bytes(release.downloadTotal())
+    Dialogs.builder(this).setTitle(R.string.settings_system_install_18)
+        .setItems(
+            arrayOf(getString(R.string.settings_system_install_18_download),
+                    getString(R.string.settings_system_install_18_local)),
+            arrayOf(getString(R.string.settings_system_install_18_download_detail, size),
+                    getString(R.string.settings_system_install_18_local_detail)),
+        ) { _, which ->
+            if (which == 0) startIos18Download(release)
+            else PhoneSystems.pickLocalIpsw(this, release.build, release.version)
+        }
+        .setNegativeButton(android.R.string.cancel, null).show()
+}
+
+private fun SettingsActivity.startIos18Download(release: FirmwareRelease) {
+    fun begin(anyNetwork: Boolean) {
+        if (DownloadService.running() || DownloadService.cleaning() || systemBusy) return
+        val app = applicationContext
+        if (!PhoneSystems.beginInstall(app, release.build)) {
+            Notices.show(this, R.string.settings_system_install_unavailable)
+            return
+        }
+        FirmwareDownload.resetStatus()
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
+        FirmwareInstall.status.error = null
+        if (!DownloadService.start(app, anyNetwork)) {
+            PhoneSystems.cancelInstall(app, release.build)
+            Notices.show(this, R.string.firmware_service_failed)
+            return
+        }
+        FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING
+        Notices.show(this, getString(R.string.settings_system_install_18_started, release.version))
+        changed()
+    }
+    if (!FirmwareDownload.metered(this)) {
+        begin(false)
+        return
+    }
+    Dialogs.builder(this).setTitle(R.string.settings_system_install_18)
+        .setMessage(getString(R.string.settings_system_install_18_metered, Setup.bytes(release.downloadTotal())))
+        .setNegativeButton(android.R.string.cancel, null)
+        .setPositiveButton(R.string.maintenance_any) { _, _ -> begin(true) }
+        .show()
+}
+
 /** Deletes one of the systems, with its apps and data, to free its storage. */
 internal fun SettingsActivity.deleteSystem() {
     if (SystemDeletion.running || busy()) return  // the deletion says when it is done

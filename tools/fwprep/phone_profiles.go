@@ -19,10 +19,18 @@ const (
 
 // Allow only the inspected customer restore combinations. The tree and the
 // System images of a D28AP differ from the D27AP even for the same iOS build.
-// The Android peer (PhoneProfile.java) has the compressed member sizes.
+// iOS 18.6.2 is the exception: both iPhone 14 and iPhone 14 Plus use the same
+// dyld shared cache (UUID phone18CacheUUID), so its two QuartzCore patches are
+// shared. The Android peer (PhoneProfile.java) has the compressed member sizes.
 var phoneProfiles = map[string]map[string]phoneRelease{
 	phoneDevice: phoneReleases,
 	phonePlusDevice: {
+		phone18Build: {phone18Version, phone18CacheUUID, firmwareSet{
+			ipswSize: 9177265316, systemImage: "043-19423-102.dmg.aea", systemSize: 6979321856,
+			cryptexImage: "043-19182-102.dmg.aea", cryptexSize: 1677721600,
+			appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+			deviceTree: "DeviceTree.d28ap.im4p", deviceTreeSize: 48757,
+		}},
 		phone272Build: {phone272Version, phonePlus272CacheUUID, firmwareSet{
 			ipswSize: 11434857900, systemImage: "141-10147-223.dmg.aea", systemSize: 8388608000,
 			cryptexImage: "141-10943-234.dmg.aea", cryptexSize: 2415919104,
