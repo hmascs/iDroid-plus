@@ -1302,6 +1302,9 @@ final class CameraLink implements Closeable {
                 // having no telephoto at all, even though AVFoundation enumerates the lens.
                 float display = relativeDisplayZoom(cameras.tele, cameras.back);
                 if (display > 1.05f && display <= 128f) tele.put("DisplayZoom", display);
+                // There is no longer optical lens behind the telephoto stream. Advertise one
+                // native stop so the provider enables ZoomFactor and crops digitally beyond it.
+                tele.put("opticalZoomMax", 1.0);
                 lenses.put(TELEPHOTO, tele);
             } else {
                 // The logical camera at its telephoto zoom: its size, a focal length scaled
@@ -1326,6 +1329,7 @@ final class CameraLink implements Closeable {
                     if (focus != null) tele.put("hasAutoFocus", focus > 0);
                 }
                 tele.put("DisplayZoom", zoom);
+                tele.put("opticalZoomMax", 1.0);
                 lenses.put(TELEPHOTO, tele);
             }
         }
@@ -1342,6 +1346,7 @@ final class CameraLink implements Closeable {
                     CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
             if (focal != null && focal.length > 0) tele.put("FocalLength", focal[0] * 2.0f);
             tele.put("DisplayZoom", 2.0);
+            tele.put("opticalZoomMax", 1.0);
             tele.put("Synthetic", true);
             lenses.put(TELEPHOTO, tele);
         }
