@@ -240,7 +240,7 @@
       var DOCK = ["files", "safari", "messages", "photos", "music", "notes", "term", "settings"], top = 1, wins = {};
       // width, height, left, top: on a screen of 308 x 200, in the proportions such windows have on a Mac's
       var SIZE = { files: [198, 116, 20, 21], term: [130, 80, 162, 82], safari: [206, 132, 52, 24], messages: [164, 112, 34, 32], photos: [190, 120, 70, 28], music: [122, 122, 96, 24], notes: [158, 108, 88, 36], settings: [142, 122, 80, 28] };
-      var f = Face("macos", "mac", wall(0) + '<div class="full desk"></div><div class="mb"><img src="/idroid-logo.svg" alt=""><b></b>' + L.menu.map(function (m) { return "<span>" + m + "</span>"; }).join("") + '<span data-stamp></span></div><div class="dk frost">' + icons(DOCK) + "</div>");
+      var f = Face("macos", "mac", wall(0) + '<div class="full desk"></div><div class="mb"><img src="' + (window.idroidBase || "/iDroid-plus/") + 'idroid-logo.svg" alt=""><b></b>' + L.menu.map(function (m) { return "<span>" + m + "</span>"; }).join("") + '<span data-stamp></span></div><div class="dk frost">' + icons(DOCK) + "</div>");
       var desk = f.querySelector(".desk"), name = f.querySelector(".mb b");
       f.own = true;
       function front(id) {
