@@ -2885,11 +2885,37 @@ std::vector<Interest> g_interest;
 // Process-local watcher for the shared keybag lock generation.
 std::mutex g_keybag_watch_lock;
 bool g_keybag_watching = false;
-void ensure_keybag_watcher(uint32_t baseline);
+// Each guest process has its own IOKit tables (g_interest), while the software keybag lives in
+// shared memory. A fingerprint match is handled in biometrickitd, but SBFMobileKeyBag listens
+// in SpringBoard: publishing into a per-process g_interest there would wake nobody. Advance a
+// shared generation and let every process that registered an AppleKeyStore interest re-read it
+// and deliver the event to its own local clients.
 void aks_publish_lock_state() {
   if (!g_sep) return;
   g_sep->lock_generation.fetch_add(1, std::memory_order_release);
   shm::futex_wake_all(&g_sep->lock_generation);
+}
+
+void* keybag_watch_main(void* baseline) {
+  uint32_t seen = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(baseline));
+  for (;;) {
+    while (g_sep->lock_generation.load(std::memory_order_acquire) == seen)
+      shm::wait(&g_sep->lock_generation, seen, -1);
+    const uint32_t now = g_sep->lock_generation.load(std::memory_order_acquire);
+    if (now == seen) continue;
+    seen = now;
+    aks_notify_lock_state();
+  }
+  return nullptr;
+}
+
+void ensure_keybag_watcher(uint32_t baseline) {
+  std::lock_guard<std::mutex> hold(g_keybag_watch_lock);
+  if (g_keybag_watching || !g_sep) return;
+  pthread_t thread;
+  void* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(baseline));
+  if (create_host_thread(&thread, nullptr, keybag_watch_main, arg) == 0)
+    g_keybag_watching = true;
 }
 
 // The panel thread publishes to its process's IOHID event system. Evaluate
@@ -9796,32 +9822,6 @@ void aks_notify_lock_state() {
   });
 }
 
-// Each guest process has its own IOKit tables (g_interest), while the software keybag lives in
-// shared memory. A fingerprint match is handled in biometrickitd, but SBFMobileKeyBag listens
-// in SpringBoard: publishing into a per-process g_interest there would wake nobody. Advance a
-// shared generation and let every process that registered an AppleKeyStore interest re-read it
-// and deliver the event to its own local clients.
-void* keybag_watch_main(void* baseline) {
-  uint32_t seen = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(baseline));
-  for (;;) {
-    while (g_sep->lock_generation.load(std::memory_order_acquire) == seen)
-      shm::wait(&g_sep->lock_generation, seen, -1);
-    const uint32_t now = g_sep->lock_generation.load(std::memory_order_acquire);
-    if (now == seen) continue;
-    seen = now;
-    aks_notify_lock_state();
-  }
-  return nullptr;
-}
-
-void ensure_keybag_watcher(uint32_t baseline) {
-  std::lock_guard<std::mutex> hold(g_keybag_watch_lock);
-  if (g_keybag_watching || !g_sep) return;
-  pthread_t thread;
-  void* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(baseline));
-  if (create_host_thread(&thread, nullptr, keybag_watch_main, arg) == 0)
-    g_keybag_watching = true;
-}
 
 bool aks_arm_bio_unlock(uint32_t ttl_seconds) {
   bool armed = false;

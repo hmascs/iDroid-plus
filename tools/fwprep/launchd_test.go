@@ -5213,8 +5213,10 @@ func TestAppCryptexJobsPrunedWhenAbsentAndRestoredWhenPresent(t *testing.T) {
 	if pushJob["LaunchEvents"] != nil {
 		t.Errorf("restored webpushd kept LaunchEvents: %#v", pushJob)
 	}
-	if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != launchdPruneVersion {
-		t.Fatalf("stamp with App cryptex = %q (%v), want %q", got, err, launchdPruneVersion)
+	if want := launchdPruneStamp(root); true {
+		if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != want {
+			t.Fatalf("stamp with App cryptex = %q (%v), want %q", got, err, want)
+		}
 	}
 
 	// Removing the App cryptex again prunes them again cleanly.
