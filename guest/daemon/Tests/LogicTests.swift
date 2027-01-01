@@ -1198,9 +1198,9 @@ enum LogicTests {
 
     static func profileCatalog() {
         let groups = GuestServiceProfile.groups27
-        expectEqual(GuestServiceProfile.listVersion, 5, "default trim lists advance to version 5")
-        expectEqual(GuestServiceProfile.base27.count, 123, "appendix A less siriactionsd, passd, financed, generativeexperiencesd and ten account daemons")
-        expectEqual(Set(GuestServiceProfile.base27).count, 123, "appendix A has no duplicates")
+        expectEqual(GuestServiceProfile.listVersion, 6, "default trim lists advance to version 6")
+        expectEqual(GuestServiceProfile.base27.count, 116, "appendix A less siriactionsd, passd, financed, generativeexperiencesd and account/iCloud daemons")
+        expectEqual(Set(GuestServiceProfile.base27).count, 116, "appendix A has no duplicates")
         expect(GuestServiceProfile.base27.contains("com.apple.modelmanagerd"), "modelmanagerd is trimmed by default")
         expectEqual(GuestServiceProfile.base27, GuestServiceProfile.base27.sorted(), "base stays sorted")
         expect(!GuestServiceProfile.neverDisable.contains("com.apple.modelmanagerd"), "modelmanagerd can be kept with allow")
@@ -1221,7 +1221,7 @@ enum LogicTests {
 
     static func profileCatalog26() {
         let base26 = GuestServiceProfile.base26
-        expectEqual(base26.count, 117, "123 minus six 26.6.2 does not load")
+        expectEqual(base26.count, 110, "116 minus six 26.6.2 does not load")
         expectEqual(Set(base26).count, base26.count, "no duplicates")
         expect(Set(base26).isSubset(of: GuestServiceProfile.base27), "26 adds no label of its own")
         expect(GuestServiceProfile.notLoadedOn26.isSubset(of: GuestServiceProfile.base27), "only 27 labels are left out")
@@ -1243,7 +1243,7 @@ enum LogicTests {
 
     static func profileSelection() {
         let trimmed = try? GuestServiceProfile.select(profile: "trimmed", iosMajor: 27)
-        expectEqual(trimmed?.labels.count, 126, "default trimmed = 123 + 2 store + 1 follow-up")
+        expectEqual(trimmed?.labels.count, 119, "default trimmed = 116 + 2 store + 1 follow-up")
         expect(trimmed?.labels.contains("com.apple.modelmanagerd") == true, "modelmanagerd is in the default trim")
         expectEqual(trimmed?.groups, ["base", "app_store", "signin_followup"])
         expect(trimmed?.labels.contains("com.apple.followupd") == true, "followupd is in trimmed")
@@ -1254,6 +1254,13 @@ enum LogicTests {
         expect(GuestServiceProfile.neverDisable.contains("com.apple.siriactionsd"), "siriactionsd is never disabled")
         expect(trimmed?.labels.contains("com.apple.passd") == false && trimmed?.labels.contains("com.apple.financed") == false, "Wallet's daemons stay")
         expect(trimmed?.labels.contains("com.apple.generativeexperiencesd") == false, "BackgroundShortcutRunner spins without it")
+        for label in [
+            "com.apple.icloudmailagent", "com.apple.askpermissiond", "com.apple.StatusKitAgent",
+            "com.apple.cmfsyncagent", "com.apple.familycircled", "com.apple.ind", "com.apple.sociallayerd",
+        ] {
+            expect(trimmed?.labels.contains(label) == false, "\(label) is kept for Apple Account/iCloud")
+            expect(GuestServiceProfile.neverDisable.contains(label), "\(label) is never disabled")
+        }
         if let labels = trimmed?.labels {
             // A guest trimmed by list version 3 owns it; applying again turns it back on.
             let v3 = labels + ["com.apple.generativeexperiencesd"]
@@ -1265,24 +1272,24 @@ enum LogicTests {
         expectEqual(trimmed?.labels, trimmed?.labels.sorted(), "labels sorted")
 
         let accounts = try? GuestServiceProfile.select(profile: "trimmed", iosMajor: 27, extraGroups: ["accounts"])
-        expectEqual(accounts?.labels.count, 129, "accounts adds three")
+        expectEqual(accounts?.labels.count, 122, "accounts adds three")
         expect(accounts?.labels.contains("com.apple.amsaccountsd") == true, "amsaccountsd with accounts")
 
         let allowed = try? GuestServiceProfile.select(
             profile: "trimmed", iosMajor: 27, allow: ["com.apple.weatherd", "com.example.not-listed"],
         )
-        expectEqual(allowed?.labels.count, 125, "allow removes one")
+        expectEqual(allowed?.labels.count, 118, "allow removes one")
         expectEqual(allowed?.allowed, ["com.apple.weatherd"], "only catalog labels are reported as allowed")
         expect(allowed?.labels.contains("com.apple.weatherd") == false, "weatherd kept")
 
         let trimmed26 = try? GuestServiceProfile.select(profile: "trimmed", iosMajor: 26)
-        expectEqual(trimmed26?.labels.count, 120, "26 trimmed = 117 + 2 store + 1 follow-up")
+        expectEqual(trimmed26?.labels.count, 113, "26 trimmed = 110 + 2 store + 1 follow-up")
         expect(trimmed26?.labels.contains("com.apple.modelmanagerd") == true, "26 trims modelmanagerd too")
         expectEqual(trimmed26?.groups, ["base", "app_store", "signin_followup"])
         expect(trimmed26?.refused.isEmpty == true, "the 26 list names nothing never disabled")
         expectEqual(
             (try? GuestServiceProfile.select(profile: "trimmed", iosMajor: 26, extraGroups: ["accounts"]))?.labels.count,
-            123, "accounts adds three on 26",
+            116, "accounts adds three on 26",
         )
 
         expectEqual(try? GuestServiceProfile.select(profile: "none", iosMajor: 25), GuestServiceProfile.Selection())
@@ -1316,7 +1323,7 @@ enum LogicTests {
         expectEqual(added?.allowed, ["com.apple.weatherd"], "the kept catalog label is allowed")
         expect(added?.labels.contains(service) == true, "disabling a catalog label leaves it trimmed")
         expectEqual(added?.refused, ["com.apple.sleepd"], "a never-disabled extra is refused")
-        expectEqual(added?.labels.count, 126, "one kept, one added: 126 - 1 + 1")
+        expectEqual(added?.labels.count, 119, "one kept, one added: 119 - 1 + 1")
 
         let both = try? GuestServiceProfile.select(
             profile: "trimmed", iosMajor: 27, allow: [custom], disable: [custom],
@@ -1447,7 +1454,7 @@ enum LogicTests {
         var overrides = Dictionary(uniqueKeysWithValues: ota.map { ($0, true) })
         overrides["com.apple.user-choice"] = true
         let apply = GuestServiceProfile.reconcile(target: trimmed.labels, owned: [], overrides: overrides)
-        expectEqual(apply.disable.count, 123, "126 minus the three already disabled")
+        expectEqual(apply.disable.count, 116, "119 minus the three already disabled")
         expectEqual(apply.skipped.map(\.label), ota.sorted())
         let owned = GuestServiceProfile.owned(after: apply, failedDisable: [], failedEnable: [])
         for label in apply.disable {

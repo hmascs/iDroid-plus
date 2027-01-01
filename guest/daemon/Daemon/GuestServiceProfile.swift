@@ -22,7 +22,7 @@ import Foundation
 enum GuestServiceProfile {
     /// Raised whenever a label list changes, and kept in the record, so a
     /// guest shows which list its overrides came from.
-    static let listVersion = 5
+    static let listVersion = 6
     static let recordPath = "/var/db/vphoned/service-profile.plist"
     static let trimmed = "trimmed"
     static let none = "none"
@@ -98,7 +98,6 @@ enum GuestServiceProfile {
         "com.apple.SafariBookmarksSyncAgent",
         "com.apple.SensorKitALSHelper",
         "com.apple.SiriTTSTrainingAgent",
-        "com.apple.StatusKitAgent",
         "com.apple.ThreadCommissionerService",
         "com.apple.WirelessRadioManager",
         "com.apple.absd",
@@ -109,7 +108,6 @@ enum GuestServiceProfile {
         "com.apple.ap.adprivacyd",
         "com.apple.ap.promotedcontentd",
         "com.apple.appstorecomponentsd",
-        "com.apple.askpermissiond",
         "com.apple.assistant_cdmd",
         "com.apple.assistant_service",
         "com.apple.assistantd",
@@ -120,7 +118,6 @@ enum GuestServiceProfile {
         "com.apple.callintelligenced",
         "com.apple.carkitd",
         "com.apple.cloudtelemetryd",
-        "com.apple.cmfsyncagent",
         "com.apple.coreidvd",
         "com.apple.corespeechd",
         "com.apple.diagnosticextensionsd",
@@ -129,7 +126,6 @@ enum GuestServiceProfile {
         "com.apple.ecosystemanalyticsd",
         "com.apple.email.maild",
         "com.apple.eyereliefd",
-        "com.apple.familycircled",
         "com.apple.findmy.findmybeaconingd",
         "com.apple.finhealthd",
         "com.apple.fitnesscoachingd",
@@ -141,9 +137,7 @@ enum GuestServiceProfile {
         "com.apple.homeeventsd",
         "com.apple.hybridsearchd",
         "com.apple.icloud.fmflocatord",
-        "com.apple.icloudmailagent",
         "com.apple.imcore.imtransferagent",
-        "com.apple.ind",
         "com.apple.inputanalyticsd",
         "com.apple.intelligencecontextd",
         "com.apple.intelligenceflowd",
@@ -184,7 +178,6 @@ enum GuestServiceProfile {
         "com.apple.siri.sirireaderd",
         "com.apple.siriinferenced",
         "com.apple.siriknowledged",
-        "com.apple.sociallayerd",
         "com.apple.softposreaderd",
         "com.apple.softwareupdateservicesd",
         "com.apple.speechmaintenanced",
@@ -284,6 +277,17 @@ enum GuestServiceProfile {
         "com.apple.adid", "com.apple.syncdefaultsd",
         "com.apple.findmy.findmylocated", "com.apple.icloud.findmydeviced",
         "com.apple.icloud.searchpartyd",
+        // The rest of the Apple Account/iCloud services: family approval and
+        // purchase fraud checks, push/cloud sync, backup and mail, and device
+        // verification are all consulted while signing in or during the first
+        // iCloud setup. Keep them available on demand as well.
+        "com.apple.ind", "com.apple.familycircled", "com.apple.askpermissiond",
+        "com.apple.frauddefensed", "com.apple.bird", "com.apple.cloudphotod",
+        "com.apple.SecureBackupDaemon", "com.apple.SecureBackupDaemon.concurrent",
+        "com.apple.ckdiscretionaryd", "com.apple.apsd", "com.apple.ctkd",
+        "com.apple.backupd", "com.apple.icloudmailagent", "com.apple.communicationtrustd",
+        "com.apple.transparencyd", "com.apple.StatusKitAgent", "com.apple.sociallayerd",
+        "com.apple.cmfsyncagent", "com.apple.devicecheckd",
         // App Intents: every Control Center control and App Intents widget
         // serializes its intent through siriactionsd's VoiceShortcuts service;
         // without it WidgetKit traps in each extension and the controls draw
