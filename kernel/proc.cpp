@@ -1642,6 +1642,17 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
 // true (execve / POSIX_SPAWN_SETEXEC), NOTE_EXEC is published atomically with the new dyld
 // info so observers never see stale pre-exec or cleared state. own_responsibility: see
 // record_exec_image.
+// The daemons of the port's Store, iCloud Drive and App Store chain that run without the
+// sandbox flag: LaunchServices and the File Provider refuse a sandboxed one of theirs.
+static bool is_ls_exempt_daemon(const char* p) {
+  if (!p) return false;
+  const char* b = strrchr(p, '/');
+  const char* name = b ? b + 1 : p;
+  return strcmp(name, "fileproviderd") == 0 || strcmp(name, "bird") == 0 ||
+         strcmp(name, "pkd") == 0 || strcmp(name, "lsd") == 0 ||
+         strcmp(name, "installcoordinationd") == 0;
+}
+
 [[noreturn]] void exec_image_impl(const char* path_in, const char* invoked_path, const char* const* argv_in,
                                   const char* const* envp_in, bool notify_exec,
                                   bool own_responsibility = false) {
@@ -2073,12 +2084,17 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
   // such a process does not count as sandboxed (LaunchServices lets it map its database).
   static const char* const kProfileKeys[] = {"com.apple.private.sandbox.profile:embedded",
                                              "com.apple.private.sandbox.profile", "seatbelt-profiles"};
-  bool profile = strstr(resolved, kAppsDir) != nullptr;
-  char value[128];
-  for (const char* key : kProfileKeys)
-    if (trap::entitlement(resolved, key, value, sizeof value) && strcmp(value, "temporary-sandbox")) profile = true;
-  if (trap::entitlement(resolved, "com.apple.private.security.container-required", value, sizeof value)) profile = true;
-  if (profile) set_sandboxed();
+  if (is_ls_exempt_daemon(resolved)) {
+    shm::Hold h(g->lock);
+    self().sandboxed = false;
+  } else {
+    bool profile = strstr(resolved, kAppsDir) != nullptr;
+    char value[128];
+    for (const char* key : kProfileKeys)
+      if (trap::entitlement(resolved, key, value, sizeof value) && strcmp(value, "temporary-sandbox")) profile = true;
+    if (trap::entitlement(resolved, "com.apple.private.security.container-required", value, sizeof value)) profile = true;
+    if (profile) set_sandboxed();
+  }
   sandbox::on_exec(resolved);
   probes_enable(only_matches(resolved));
   ThreadHost* th = current_thread();
@@ -2592,7 +2608,9 @@ bool is_protected_daemon(const char* path) {
       // are shed by swap/idle pressure at healthy memory levels, after which sign-in hangs and
       // the App Store reports "Cannot Connect" until launchd restarts them.
       "akd",                  "accountsd",           "appleaccountd",    "appleidsetupd",
-      "appstored",            "itunesstored",        "amsaccountsd",     "amsengagementd",
+      "cloudd",               "bird",                "com.apple.sbd",    "SecureBackupDaemon",
+      "fileproviderd",        "appstored",           "itunesstored",     "amsaccountsd",
+      "amsengagementd",
       "storekitd",            "itunescloudd",        "ctkd",             "devicecheckd",
       "identityservicesd",    "apsd",                "appstoreagent",
       // Sign-in and purchase UI helpers are short-lived .appex services; shedding one mid-flow
@@ -4337,7 +4355,8 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     pid = self().pid;
     slot = self().task;
     pslot = g_self;
-    if (spawn_sandbox) self().sandboxed = true;
+    if (is_ls_exempt_daemon(spawn_path)) self().sandboxed = false;
+    else if (spawn_sandbox) self().sandboxed = true;
     if (spawn_container[0]) {
       shm::Hold h(g->lock);
       shm::Hold ch(self().container_lock);
@@ -4389,7 +4408,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     const char* cur_cwd = path::cwd();
     snprintf(p.cwd, sizeof p.cwd, "%s", (cur_cwd && cur_cwd[0]) ? cur_cwd : "/");
     snprintf(p.root, sizeof p.root, "%s", self().root[0] ? self().root : path::process_root());
-    p.sandboxed = self().sandboxed || spawn_sandbox;
+    p.sandboxed = !is_ls_exempt_daemon(canonical) && (self().sandboxed || spawn_sandbox);
     if (spawn_container[0]) {
       snprintf(p.container, sizeof p.container, "%s", spawn_container);
       p.container_from_env = container_from_env;
