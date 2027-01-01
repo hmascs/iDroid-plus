@@ -527,8 +527,7 @@ final class GuestFiles {
         // the app's external files directory.
         File external = c.getExternalFilesDir(null);
         if (external == null || !new File(external, "enable_store_hooks.txt").isFile()) {
-            if (url.exists()) url.delete();
-            if (manual.exists()) manual.delete();
+            StoreFiles.retireLegacy(root);
             return;
         }
         try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {

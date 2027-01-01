@@ -6115,3 +6115,30 @@ func TestMacLaunchdPruneDisablesMdwrite(t *testing.T) {
 		assertPruned(t, root)
 	})
 }
+
+func TestPhoneAppleAccountServicesStayAvailable(t *testing.T) {
+	disabled := disabledLabels(false)
+	for _, label := range []string{"com.apple.appleidsetupd", "com.apple.imagent", "com.apple.akd", "com.apple.appleaccountd"} {
+		for _, d := range disabled {
+			if d == label {
+				t.Fatalf("phone disabled Apple Account service %s", label)
+			}
+		}
+	}
+	for _, want := range []string{"com.apple.appleidsetupd", "com.apple.imagent"} {
+		found := false
+		for _, label := range accountServiceLabels {
+			found = found || label == want
+		}
+		if !found {
+			t.Errorf("phone account services omit %s", want)
+		}
+		found = false
+		for _, label := range launchdReenabledLabels {
+			found = found || label == want
+		}
+		if !found {
+			t.Errorf("launchd re-enable list omits %s", want)
+		}
+	}
+}

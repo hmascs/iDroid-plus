@@ -1322,6 +1322,20 @@ func ownJobs(root string, lds map[string]any) bool {
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
 
+	// Local Anisette for bundled App Store authentication: only while the app's opt-in
+	// marker and helper are both present. Handle it before the unified daemon path,
+	// which returns early; this also removes a stale job left by an older build.
+	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
+	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
+	if aniErr == nil && markerErr == nil {
+		job := anisetteJob()
+		changed = changed || !reflect.DeepEqual(lds[anisetteJobKey], job)
+		lds[anisetteJobKey] = job
+	} else if lds[anisetteJobKey] != nil {
+		delete(lds, anisetteJobKey)
+		changed = true
+	}
+
 	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
 		takeDnssd := services != nil
 		want := daemonJob(takeDnssd)
@@ -1391,17 +1405,6 @@ func ownJobs(root string, lds map[string]any) bool {
 		lds[locationJobKey] = job
 	} else if os.IsNotExist(err) && lds[locationJobKey] != nil {
 		delete(lds, locationJobKey)
-		changed = true
-	}
-	// Local Anisette for bundled App Store authentication.
-	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
-	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
-	if aniErr == nil && markerErr == nil {
-		job := anisetteJob()
-		changed = changed || !reflect.DeepEqual(lds[anisetteJobKey], job)
-		lds[anisetteJobKey] = job
-	} else if lds[anisetteJobKey] != nil {
-		delete(lds, anisetteJobKey)
 		changed = true
 	}
 	// The daemon that shows the phone's SIM cards (guest/cellular), while its setting is on.
