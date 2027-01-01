@@ -51,18 +51,32 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
         ) else devices))
         if (now == Device.PHONE) add(phoneModels(a, a.layout, PhoneProfiles.current(a),
             !DownloadService.running() && !systemBusy, a::switchPhone))
-        if (now == Device.PHONE && here) {
-            val presets = DeviceModels.all()
-            val chosen = DeviceModels.selected(a)
-            add(Section(listOf(ChoiceItem(
-                text(R.string.settings_device_profile),
-                DeviceModels.label(a, chosen),
-                { presets.map { Option(DeviceModels.label(a, it)) } },
-                presets.indexOf(chosen),
-                note = text(R.string.settings_device_profile_note),
-                keywords = "device model profile siri ai 设备型号 销售型号 国内版 智能 预设 地区",
-            ) { i -> DeviceModels.choose(a, presets[i]); a.changed() })))
-        }
+
+        // Sales identity and serial number are both what the guest reports about itself.
+        add(Section(buildList {
+            if (now == Device.PHONE && here) {
+                val presets = DeviceModels.all()
+                val chosen = DeviceModels.selected(a)
+                add(ChoiceItem(
+                    text(R.string.settings_device_profile),
+                    DeviceModels.label(a, chosen),
+                    { presets.map { Option(DeviceModels.label(a, it)) } },
+                    presets.indexOf(chosen),
+                    note = text(R.string.settings_device_profile_note),
+                    keywords = "device model profile siri ai 设备型号 销售型号 国内版 智能 预设 地区",
+                ) { i ->
+                    val changed = presets[i] != chosen
+                    DeviceModels.choose(a, presets[i])
+                    a.changed()
+                    if (changed) a.promptDeviceProfileRestart()
+                })
+            }
+            add(RowItem(
+                text(R.string.settings_serial), mark = Mark.NEXT, value = Kernel.effectiveSerial(a),
+                keywords = "serial number 序列号 设备信息 关于本机",
+                onClick = ::editSerial,
+            ))
+        }, header = text(R.string.settings_device_identity)))
         if (now == Device.WATCH) add(Section(
             listOf(SwitchItem(
                 text(R.string.settings_watch_charger), BatteryLink.watchOnCharger(a), "nightstand 充电 床头",
@@ -78,42 +92,41 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
         )))
         val counts = FirmwareConnections.CHOICES
         add(Section(
-            listOf(
-                RowItem(
-                    text(R.string.settings_serial), mark = Mark.NEXT, value = Kernel.effectiveSerial(a),
-                    onClick = ::editSerial,
-                ),
-                ChoiceItem(
-                    text(R.string.settings_download_connections), "${FirmwareConnectionChooser.get(a)}",
-                    { counts.map { Option(FirmwareConnectionChooser.label(a, it)) } },
-                    counts.indexOf(FirmwareConnectionChooser.get(a)), note = text(R.string.firmware_connections_hint),
-                    keywords = "parallel 并行",
-                ) { panel.edit().putInt(FirmwareConnections.KEY, counts[it]).apply(); a.changed() },
-            ),
-            header = text(R.string.settings_advanced),
+            listOf(ChoiceItem(
+                text(R.string.settings_download_connections), "${FirmwareConnectionChooser.get(a)}",
+                { counts.map { Option(FirmwareConnectionChooser.label(a, it)) } },
+                counts.indexOf(FirmwareConnectionChooser.get(a)), note = text(R.string.firmware_connections_hint),
+                keywords = "parallel 并行 下载 固件",
+            ) { panel.edit().putInt(FirmwareConnections.KEY, counts[it]).apply(); a.changed() }),
+            header = text(R.string.settings_firmware_downloads),
         ))
-        if (here && now.ios()) add(Section(listOf(
-            RowItem(text(R.string.maintenance_title), mark = Mark.NEXT, keywords = "backup restore update 升级 导入 导出 备份") {
-                a.startActivity(android.content.Intent(a, MaintenanceActivity::class.java))
-            },
-        )))
-        if (here) add(Section(listOfNotNull(
-            RowItem(
-                text(R.string.settings_restart_system), text(R.string.settings_restart_system_detail),
-                action = true, keywords = "restart reboot 重启",
-            ) { a.maintain(now, Maintenance.RESTART) },
-            RowItem(
-                text(R.string.settings_reparse_system), text(R.string.settings_reparse_system_detail),
-                action = true, keywords = "reparse rebuild cache 解析 系统 缓存",
-            ) { a.maintain(now, Maintenance.REPARSE) },
-            if (!now.ios()) null else RowItem(
-                text(R.string.settings_guest_setup), text(R.string.settings_guest_setup_detail),
-                action = true, keywords = "setup assistant 向导 激活",
-            ) { a.maintain(now, Maintenance.SETUP) },
-        )))
-        if (now == Device.PHONE && here)
-            add(Section(listOf(action(R.string.safe_start, "crash boot 启动失败 崩溃", onClick = a::startSafely))))
-        if (a.hasDeletableSystems()) add(Section(listOf(action(
+
+        // Everything that restarts, repairs, resets or reads the guest stays in one card.
+        val maintenance = buildList {
+            if (here && now.ios()) add(RowItem(
+                text(R.string.maintenance_title), mark = Mark.NEXT,
+                keywords = "backup restore update 升级 导入 导出 备份 恢复",
+            ) { a.startActivity(android.content.Intent(a, MaintenanceActivity::class.java)) })
+            if (here) {
+                add(RowItem(
+                    text(R.string.settings_restart_system), text(R.string.settings_restart_system_detail),
+                    action = true, keywords = "restart reboot 重启",
+                ) { a.maintain(now, Maintenance.RESTART) })
+                add(RowItem(
+                    text(R.string.settings_reparse_system), text(R.string.settings_reparse_system_detail),
+                    action = true, keywords = "reparse rebuild cache 解析 系统 缓存",
+                ) { a.maintain(now, Maintenance.REPARSE) })
+                if (now.ios()) add(RowItem(
+                    text(R.string.settings_guest_setup), text(R.string.settings_guest_setup_detail),
+                    action = true, keywords = "setup assistant 向导 激活",
+                ) { a.maintain(now, Maintenance.SETUP) })
+                if (now == Device.PHONE) add(action(
+                    R.string.safe_start, "crash boot 启动失败 崩溃", onClick = a::startSafely,
+                ))
+            }
+        }
+        if (maintenance.isNotEmpty()) add(Section(maintenance, header = text(R.string.settings_system_maintenance)))
+        if (now != Device.PHONE && a.hasDeletableSystems()) add(Section(listOf(action(
             R.string.settings_delete_system, "remove uninstall storage 存储 空间", danger = true, onClick = a::deleteSystem,
         ))))
     }

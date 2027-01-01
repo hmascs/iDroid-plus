@@ -103,6 +103,11 @@ enum PhoneProfile {
         return supported() ? releases[releases.length - 1] : null;
     }
 
+    /** Every system version this model can install and boot. */
+    FirmwareRelease[] allReleases() {
+        return releases.clone();
+    }
+
     /** Preserve pre-profile preferences, including partially completed setup, for iPhone 14. */
     String key(String base) {
         return this == IPHONE_14 ? base : base + "." + model;

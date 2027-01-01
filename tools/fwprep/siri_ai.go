@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/blacktop/go-plist"
 )
@@ -67,15 +68,68 @@ func enableSiriAI(root string, p deviceProfile) error {
 	return errors.Join(errs...)
 }
 
-func seedAssistantAIPrefs(root string, p deviceProfile) error {
-	lang, region, script := "en-US", "US", "Latn"
+// siriLanguage follows the device's own language when it is a language Siri AI supports.
+// Seeding a different Siri language leaves Siri AI unavailable until the model download
+// matches the device language, which never finishes offline. China presets still fall
+// back to Simplified Chinese, the mainland Apple Intelligence language.
+func siriLanguage(root string, p deviceProfile) (lang, region, script string) {
+	lang, region, script = "en-US", "US", "Latn"
 	if p.ChinaAI {
 		lang, region, script = "zh-CN", "CN", "Hans"
 	}
+	raw, err := os.ReadFile(filepath.Join(root, "private/var/mobile/Library/Preferences/.GlobalPreferences.plist"))
+	if err != nil {
+		return
+	}
+	var prefs map[string]any
+	if _, err := plist.Unmarshal(raw, &prefs); err != nil {
+		return
+	}
+	var first string
+	switch list := prefs["AppleLanguages"].(type) {
+	case []any:
+		if len(list) > 0 {
+			first, _ = list[0].(string)
+		}
+	case []string:
+		if len(list) > 0 {
+			first = list[0]
+		}
+	}
+	if first == "" {
+		return
+	}
+	switch {
+	case strings.HasPrefix(first, "zh-Hans") || first == "zh-CN" || first == "zh_CN":
+		lang, region, script = "zh-CN", "CN", "Hans"
+	case strings.HasPrefix(first, "zh-Hant") || first == "zh-TW" || first == "zh-HK":
+		lang, region, script = "zh-TW", "TW", "Hant"
+	case strings.HasPrefix(first, "en"):
+		lang, region, script = "en-US", "US", "Latn"
+	case strings.HasPrefix(first, "ja"):
+		lang, region, script = "ja-JP", "JP", "Jpan"
+	case strings.HasPrefix(first, "ko"):
+		lang, region, script = "ko-KR", "KR", "Kore"
+	case strings.HasPrefix(first, "fr"):
+		lang, region, script = "fr-FR", "FR", "Latn"
+	case strings.HasPrefix(first, "de"):
+		lang, region, script = "de-DE", "DE", "Latn"
+	case strings.HasPrefix(first, "es"):
+		lang, region, script = "es-ES", "ES", "Latn"
+	case strings.HasPrefix(first, "pt"):
+		lang, region, script = "pt-BR", "BR", "Latn"
+	}
+	return
+}
+
+func seedAssistantAIPrefs(root string, p deviceProfile) error {
+	lang, region, script := siriLanguage(root, p)
 	return mergePlist(filepath.Join(root, assistantBackedupPrefs), map[string]any{
 		// AFIsLinwoodUserSettingOn is !appleIntelligenceFallbackEnabled; the exact
 		// backed-up preference key is the human-readable one from AssistantServices.
 		"Enable Offline Mode For Apple Intelligence": false,
+		"AFIsLinwoodUserSettingOn":                   true,
+		"appleIntelligenceFallbackEnabled":           false,
 		"Session Language":                           lang,
 		"SiriLanguageCode":                           lang,
 		"SiriRegionIdentifier":                       region,

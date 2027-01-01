@@ -2,8 +2,10 @@
 
 package dev.idroid.panel
 
+import dev.idroid.panel.ui.ChoiceItem
 import dev.idroid.panel.ui.Item
 import dev.idroid.panel.ui.Mark
+import dev.idroid.panel.ui.Option
 import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
 
@@ -39,14 +41,22 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
             page(Pages.MAC_DESKTOP),
         )),
         systems(),
-        Section(listOfNotNull(
-            page(Pages.DISPLAY),
-            page(Pages.CONTROLS),
-            page(Pages.APPS),
-            page(Pages.HARDWARE),
-            page(Pages.LANGUAGE, AppLanguage.summary(a)),
-        )),
-        Section(listOfNotNull(page(Pages.SUPPORT), page(Pages.ABOUT, UpdateCheck.currentVersion(a)))),
+        Section(
+            listOfNotNull(
+                page(Pages.DISPLAY),
+                page(Pages.CONTROLS),
+                page(Pages.LANGUAGE, AppLanguage.summary(a)),
+            ),
+            header = a.getString(R.string.settings_cat_display_controls),
+        ),
+        Section(
+            listOfNotNull(page(Pages.APPS), page(Pages.HARDWARE)),
+            header = a.getString(R.string.settings_cat_apps_hardware),
+        ),
+        Section(
+            listOfNotNull(page(Pages.SUPPORT), page(Pages.ABOUT, UpdateCheck.currentVersion(a))),
+            header = a.getString(R.string.settings_cat_support_about),
+        ),
         Section(listOf(action(
             R.string.settings_shutdown_all, "kill stop power off 关机 停止 结束进程", danger = true, onClick = a::shutDownAll,
         ))),
@@ -67,7 +77,7 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
                 enabled = !system.active && !DownloadService.running() && !systemBusy,
                 keywords = "system ios 系统 多系统 切换",
             ) { a.switchSystem(system) }
-        }.toMutableList()
+        }.toMutableList<Item>()
         val pending = PhoneSystems.pendingInstall(a)
         if (pending != null) {
             val release = profile.release(pending)
@@ -145,16 +155,50 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
                 }
             }
         } else {
-            val release = profile.release(FirmwareRelease.IOS_18.build)
-            val already = release != null && installed.any { it.build == release.build }
-            if (release != null && !already && !PhoneSystems.installedAtKey(a, release.build)) rows += RowItem(
-                a.getString(R.string.settings_system_install_18),
-                a.getString(R.string.settings_system_install_18_detail),
-                mark = Mark.NEXT,
-                enabled = !DownloadService.running() && !DownloadService.cleaning() && !systemBusy,
-                keywords = "ios 18 18.6.2 22G100 ipsw 安装 添加 多系统",
-            ) { a.installIos18(release) }
+            val releases = profile.allReleases()
+            val available = releases.filter { release ->
+                installed.none { it.build == release.build } && !PhoneSystems.installedAtKey(a, release.build)
+            }
+            val installEnabled = !DownloadService.running() && !DownloadService.cleaning() && !systemBusy
+            fun present(release: FirmwareRelease) =
+                installed.any { it.build == release.build } || PhoneSystems.installedAtKey(a, release.build)
+            fun option(release: FirmwareRelease) = Option(
+                if (release.build == FirmwareRelease.IOS_18.build)
+                    a.getString(R.string.settings_system_version_experimental, release.version)
+                else "iOS ${release.version}",
+                listOfNotNull(
+                    release.build,
+                    Setup.bytes(release.downloadTotal()),
+                    if (present(release)) a.getString(R.string.welcome_installed) else null,
+                    if (release.build == FirmwareRelease.IOS_18.build)
+                        a.getString(R.string.welcome_phone_firmware_experimental) else null,
+                ).joinToString(" · "),
+            )
+            rows += ChoiceItem(
+                title = a.getString(R.string.settings_system_add),
+                value = a.getString(
+                    if (available.isEmpty()) R.string.settings_system_add_none else R.string.settings_system_add_value,
+                ),
+                options = { releases.map(::option) },
+                selected = -1,
+                note = a.getString(R.string.settings_system_add_note),
+                enabled = installEnabled,
+                icon = Device.PHONE.tile(),
+                keywords = "ios 18 18.6.2 27.2.1 27.3.1 22G100 24B156 24C101 ipsw 安装 添加 多系统 下拉 版本",
+            ) { i ->
+                val release = releases[i]
+                if (!present(release)) a.installIos18(release)
+                else a.say(a.getString(R.string.settings_system_already_installed, release.version))
+            }
         }
+        if (a.hasDeletableSystems()) rows += RowItem(
+            a.getString(R.string.settings_delete_system),
+            a.getString(R.string.settings_delete_system_hint),
+            icon = Device.PHONE.tile(),
+            action = true,
+            danger = true,
+            keywords = "remove uninstall storage 存储 空间 卸载 删除 多系统",
+        ) { a.deleteSystem() }
         return Section(
             rows, header = a.getString(R.string.settings_systems),
             footer = a.getString(R.string.settings_systems_footer),

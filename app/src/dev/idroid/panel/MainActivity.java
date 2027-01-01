@@ -511,6 +511,11 @@ public class MainActivity extends androidx.activity.ComponentActivity {
             finish();
             return;
         }
+        if (Setup.firstRunSkipped(this)) {  // after deleting the last system: settings, not setup
+            startActivity(new android.content.Intent(this, SettingsActivity.class));
+            finish();
+            return;
+        }
         if (!WatchActivity.companion && SystemMaintenance.redirect(this)) {
             finish();
             return;
@@ -1971,6 +1976,13 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         if (!bootCallbackCurrent(startLink, generation)) return;
         if (WatchActivity.companion) {
             Notices.show(this, R.string.companion_failed);
+            finish();
+            return;
+        }
+        if (Setup.firstRunSkipped(this)) {
+            startActivity(new android.content.Intent(this, SettingsActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
             finish();
             return;
         }

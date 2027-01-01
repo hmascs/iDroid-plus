@@ -69,7 +69,11 @@ final class PhoneSystems {
 
     /** The phone model's historical directory (files/ or files/p148). */
     static File base(Context c) {
-        return PhoneProfiles.home(c, PhoneProfiles.current(c));
+        return base(c, PhoneProfiles.current(c));
+    }
+
+    static File base(Context c, PhoneProfile profile) {
+        return PhoneProfiles.home(c, profile);
     }
 
     static boolean validKey(String key) {
@@ -83,7 +87,11 @@ final class PhoneSystems {
     }
 
     static File slotHome(Context c, String key) {
-        return slotIn(base(c), key);
+        return slotHome(c, PhoneProfiles.current(c), key);
+    }
+
+    static File slotHome(Context c, PhoneProfile profile, String key) {
+        return slotIn(base(c, profile), key);
     }
 
     static boolean installedAt(File home) {
@@ -91,19 +99,31 @@ final class PhoneSystems {
     }
 
     static boolean installedAtKey(Context c, String key) {
-        return validKey(key) && installedAt(slotHome(c, key));
+        return installedAtKey(c, PhoneProfiles.current(c), key);
+    }
+
+    static boolean installedAtKey(Context c, PhoneProfile profile, String key) {
+        return validKey(key) && installedAt(slotHome(c, profile, key));
     }
 
     /** The slot holding the original root; empty when the user never switched to another. */
     static String activeKey(Context c) {
-        String key = prefs(c).getString(key(c, ACTIVE), "");
+        return activeKey(c, PhoneProfiles.current(c));
+    }
+
+    static String activeKey(Context c, PhoneProfile profile) {
+        String key = prefs(c).getString(profile.key(ACTIVE), "");
         return validKey(key) ? key : "";
     }
 
     /** The directory (containing root/) of the system that boots now. */
     static File activeHome(Context c) {
-        File base = base(c);
-        String key = activeKey(c);
+        return activeHome(c, PhoneProfiles.current(c));
+    }
+
+    static File activeHome(Context c, PhoneProfile profile) {
+        File base = base(c, profile);
+        String key = activeKey(c, profile);
         if (!key.isEmpty()) {
             File slot = slotIn(base, key);
             if (installedAt(slot)) return slot;
@@ -229,11 +249,15 @@ final class PhoneSystems {
 
     /** Every installed system of this phone model, the original one first. */
     static List<Entry> installed(Context c) {
+        return installed(c, PhoneProfiles.current(c));
+    }
+
+    static List<Entry> installed(Context c, PhoneProfile profile) {
         List<Entry> out = new ArrayList<>();
-        File base = base(c);
-        String active = activeKey(c);
+        File base = base(c, profile);
+        String active = activeKey(c, profile);
         // A stale pointer to a deleted slot is treated as the original root.
-        if (!active.isEmpty() && !installedAt(slotHome(c, active))) active = "";
+        if (!active.isEmpty() && !installedAt(slotIn(base, active))) active = "";
         if (installedAt(base)) out.add(entry("", base, active.isEmpty()));
         File systems = new File(base, "systems");
         File[] slots = systems.isDirectory() ? systems.listFiles() : null;
@@ -256,8 +280,8 @@ final class PhoneSystems {
     /** The version that boots for a model (its active slot), for the phone model picker. */
     static String installedVersion(Context c, PhoneProfile profile) {
         File base = PhoneProfiles.home(c, profile);
-        String key = prefs(c).getString(profile.key(ACTIVE), "");
-        if (validKey(key) && !key.isEmpty()) {
+        String key = activeKey(c, profile);
+        if (!key.isEmpty()) {
             File slot = slotIn(base, key);
             if (installedAt(slot)) {
                 String version = Device.installedVersion(slot);
@@ -282,22 +306,26 @@ final class PhoneSystems {
      * unreachable behind a stale preference.
      */
     static void systemDeleted(Context c, File deletedHome) {
-        File base = base(c);
-        String active = activeKey(c);
-        File pointed = active.isEmpty() ? base : slotHome(c, active);
+        systemDeleted(c, PhoneProfiles.current(c), deletedHome);
+    }
+
+    static void systemDeleted(Context c, PhoneProfile profile, File deletedHome) {
+        File base = base(c, profile);
+        String active = activeKey(c, profile);
+        File pointed = active.isEmpty() ? base : slotIn(base, active);
         boolean deletedActive = pointed.equals(deletedHome)
                 || (!active.isEmpty() && !installedAt(pointed) && base.equals(deletedHome));
         if (!deletedActive) return;
         SharedPreferences p = prefs(c);
-        p.edit().remove(key(c, ACTIVE)).apply();
+        p.edit().remove(profile.key(ACTIVE)).apply();
         if (installedAt(base) && !base.equals(deletedHome)) return;
-        String fallback = fallbackSlot(c);
-        if (fallback != null) p.edit().putString(key(c, ACTIVE), fallback).apply();
+        String fallback = fallbackSlot(c, profile);
+        if (fallback != null) p.edit().putString(profile.key(ACTIVE), fallback).apply();
     }
 
     /** The newest remaining extra slot of this model, if one is installed. */
-    private static String fallbackSlot(Context c) {
-        File[] slots = new File(base(c), "systems").listFiles();
+    private static String fallbackSlot(Context c, PhoneProfile profile) {
+        File[] slots = new File(base(c, profile), "systems").listFiles();
         if (slots == null) return null;
         java.util.Arrays.sort(slots, (a, b) -> b.getName().compareTo(a.getName()));
         for (File slot : slots) {

@@ -32,8 +32,8 @@ import java.util.concurrent.TimeUnit;
  */
 final class Setup {
     private static final String PREFS = "setup";
-    private static final String DONE = "done", PHANTOM_ADB = "phantom-adb",
-            BATTERY_PROMPT_DISMISSED = "battery-prompt-dismissed";
+    private static final String DONE = "done", SKIPPED = "skipped-after-delete",
+            PHANTOM_ADB = "phantom-adb", BATTERY_PROMPT_DISMISSED = "battery-prompt-dismissed";
 
     /**
      * Free storage the whole installation needs, measured where the firmware goes: the
@@ -74,15 +74,37 @@ final class Setup {
      * guide does, and the scripts that open the app expect iOS.
      */
     static boolean needed(Context c) {
-        if (!Kernel.hasFirmware(c)) return true;
+        if (!Kernel.hasFirmware(c)) return !firstRunSkipped(c);
         if (new File(Kernel.home(c), "setup-by-script").exists()) return false;
         if (needsMacGuide(c)) return true;
         return !prefs(c).getBoolean(Device.current(c).setupKey(c, DONE), false) || phantom(c) == Phantom.ON;
     }
 
+    /**
+     * The user removed the last installed system from Settings and chose not to run the
+     * first-run guide again right away. The guide stays skipped until a system is installed
+     * or setup is completed; with the app's launcher it opens Settings instead.
+     */
+    static void skipFirstRun(Context c) {
+        Device d = Device.current(c);
+        prefs(c).edit()
+                .putBoolean(d.setupKey(c, DONE), true)
+                .putBoolean(d.setupKey(c, SKIPPED), true)
+                .apply();
+    }
+
+    static boolean firstRunSkipped(Context c) {
+        Device d = Device.current(c);
+        return !Kernel.hasFirmware(c) && prefs(c).getBoolean(d.setupKey(c, SKIPPED), false);
+    }
+
     static void markDone(Context c) {
-        prefs(c).edit().putBoolean(Device.current(c).setupKey(c, DONE), true).apply();
-        if (Device.current(c) == Device.MAC) {
+        Device d = Device.current(c);
+        prefs(c).edit()
+                .putBoolean(d.setupKey(c, DONE), true)
+                .remove(d.setupKey(c, SKIPPED))
+                .apply();
+        if (d == Device.MAC) {
             try {
                 macGuideSeenFile(c).createNewFile();
             } catch (IOException ignored) { }

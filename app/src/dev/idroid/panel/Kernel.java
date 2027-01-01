@@ -840,7 +840,7 @@ final class Kernel {
      * between the IPA worker's tasks (Installer.between), which leave a deleted system alone.
      */
     static synchronized boolean deleteSystem(Context c, Device d) {
-        return deleteAt(c, d, null);
+        return deleteAt(c, d, null, null);
     }
 
     /**
@@ -848,21 +848,32 @@ final class Kernel {
      * slots. A non-active slot can be deleted while another system keeps running.
      */
     static synchronized boolean deletePhoneSystem(Context c, String key) {
-        return deleteAt(c, Device.PHONE, key);
+        return deleteAt(c, Device.PHONE, PhoneProfiles.current(c), key);
     }
 
-    private static synchronized boolean deleteAt(Context c, Device d, String phoneKey) {
+    /** Deletes one slot of the chosen phone model, also while another model owns the running guest. */
+    static synchronized boolean deletePhoneSystem(Context c, PhoneProfile profile, String key) {
+        return deleteAt(c, Device.PHONE, profile, key);
+    }
+
+    private static synchronized boolean deleteAt(Context c, Device d, PhoneProfile profile, String phoneKey) {
         if (SystemMaintenance.active != null) return false;
-        if (d == Device.PHONE && phoneKey != null && !PhoneSystems.installedAtKey(c, phoneKey)) return false;
-        return WatchActivity.locked(c, () -> deleteLocked(c, d, phoneKey));
+        if (d == Device.PHONE && phoneKey != null) {
+            PhoneProfile target = profile != null ? profile : PhoneProfiles.current(c);
+            if (!PhoneSystems.installedAtKey(c, target, phoneKey)) return false;
+        }
+        return WatchActivity.locked(c, () -> deleteLocked(c, d, profile, phoneKey));
     }
 
-    private static boolean deleteLocked(Context c, Device d, String phoneKey) {
+    private static boolean deleteLocked(Context c, Device d, PhoneProfile profile, String phoneKey) {
+        PhoneProfile phoneProfile = d == Device.PHONE
+                ? (profile != null ? profile : PhoneProfiles.current(c)) : null;
+        boolean phoneCurrent = d != Device.PHONE || phoneProfile == PhoneProfiles.current(c);
         File home = d == Device.PHONE && phoneKey != null
-                ? PhoneSystems.slotHome(c, phoneKey) : d.home(c);
-        boolean phoneActive = d == Device.PHONE && home.equals(PhoneSystems.activeHome(c));
+                ? PhoneSystems.slotHome(c, phoneProfile, phoneKey) : d.home(c);
+        boolean phoneActive = d == Device.PHONE && home.equals(PhoneSystems.activeHome(c, phoneProfile));
         if (d == Device.PHONE) {
-            if (phoneActive) {
+            if (phoneCurrent && phoneActive) {
                 AndroidFolder.stop(d);
                 if (Device.current(c) == Device.PHONE) {
                     WifiLink.stop();
@@ -897,7 +908,7 @@ final class Kernel {
                     c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
                             .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
                 }
-                if (d == Device.PHONE) PhoneSystems.systemDeleted(c, home);
+                if (d == Device.PHONE) PhoneSystems.systemDeleted(c, phoneProfile, home);
             } else if (d == Device.MAC && name.equals("root")) {
                 IosFiles.rootsChanged(c);
             }
