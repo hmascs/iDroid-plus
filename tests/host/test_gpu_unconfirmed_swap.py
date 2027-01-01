@@ -338,30 +338,38 @@ class UnconfirmedSwap(unittest.TestCase):
 #include <mutex>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 struct Host {
  std::mutex present_lock_;
  uint32_t refused_surface_=0;
  enum { RGFX_STATUS_OK=0, RGFX_STATUS_INVALID_ARGUMENT=3, RGFX_STATUS_LOST=7 };
  enum class CopyState { kPending, kDrawn, kRefused };
- std::map<uint64_t, CopyState> copies_;
- std::map<uint64_t, uint32_t> presents_;
+ std::vector<std::pair<uint64_t, CopyState>> copies_;
+ std::vector<std::pair<uint64_t, uint32_t>> presents_;
  std::condition_variable copy_changed_;
  uint64_t shown_seqno_=0, shown_block_=0;
  unsigned presents_refused_=0;
  void say(const char*, ...) {}
+ template <typename T>
+ static size_t find_seq(const std::vector<std::pair<uint64_t, T>>& table, uint64_t seq) {
+  for (size_t i = 0; i < table.size(); ++i)
+   if (table[i].first == seq) return i;
+  return table.size();
+ }
 """ + function(HOST, '  bool present_answered(') + r"""
 };
 int main(){
  Host h;
  uint64_t seq=1;
- h.presents_[seq]=7;
- h.copies_[seq]=Host::CopyState::kPending;
+ h.presents_.emplace_back(seq, 7);
+ h.copies_.emplace_back(seq, Host::CopyState::kPending);
  // Block releases can also report loss on this ring. They keep their own reply.
  assert(!h.present_answered(seq+1,Host::RGFX_STATUS_LOST));
  assert(h.present_answered(seq,Host::RGFX_STATUS_INVALID_ARGUMENT));
- assert(h.copies_.at(seq)==Host::CopyState::kRefused && h.refused_surface_==7);
+ assert(h.copies_.at(0).second==Host::CopyState::kRefused && h.refused_surface_==7);
  ++seq;
- h.presents_[seq]=8;
+ h.presents_.emplace_back(seq, 8);
  pid_t child=fork();
  assert(child>=0);
  if(!child){
