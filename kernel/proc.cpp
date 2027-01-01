@@ -3048,6 +3048,12 @@ void ShedHistory::shed(const char* path, int64_t now_ns) {
   *to = {h, now_ns, 0};
 }
 
+// The swap/background policy stays off while the guest is booting: first boot starts every
+// daemon at once, and Android's ZRAM may already be busy with other apps. Three minutes
+// covers a cold boot and the first migration; severe memory still sheds through shed_budget.
+// Out here, not in the anonymous namespace below: proc.h declares it and locktest links it.
+bool swap_policy_active(int64_t uptime_ns) { return uptime_ns >= kSwapPolicyBootGraceNs; }
+
 namespace {
 
 // Kills a process jetsam picked for `tier`, if it may still go there: since then it may have
@@ -3109,11 +3115,6 @@ bool reap_picked_idle_exit(int32_t pid, pid_t host, int64_t now, int64_t min_idl
   p->killed_by = before;
   return false;
 }
-
-// The swap/background policy stays off while the guest is booting: first boot starts every
-// daemon at once, and Android's ZRAM may already be busy with other apps. Three minutes
-// covers a cold boot and the first migration; severe memory still sheds through shed_budget.
-bool swap_policy_active(int64_t uptime_ns) { return uptime_ns >= kSwapPolicyBootGraceNs; }
 
 void shed_under_pressure() {
   static std::atomic<int64_t> last_ns{0};
