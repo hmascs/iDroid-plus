@@ -1,6 +1,6 @@
 # 免 SEP 第三方硬件运行 iDroid 原生 iCloud 与独立 APNs 推送完整指南（方法论、脚本手册与跨项目移植清单）
 
-> **默认状态（2027-01-01）**：以下 Apple 账户 / iCloud 兼容钩子和 App Store 商店钩子均为显式实验开关。未放置 `/sdcard/Android/data/com.antutu.ABenchMark/files/enable_store_hooks.txt` 时，应用每次启动都会清理旧标记与 helper，`kernel/proc.cpp` 不向任何进程注入钩子；放置该开关文件后也只会向 App Store 进程注入商店钩子。如需启用本文的账户与 iCloud 兼容路径，还须在客体创建 `/private/var/idroid/sapd/apple_account_hooks.txt`。不创建这些开关时，系统设置使用固件原生的 `akd` / `appleaccountd` / `appleidsetupd` 流程登录，与参考/上游一致。
+> **默认状态（2027-01-02）**：以下 Apple 账户 / iCloud 兼容钩子和 App Store 商店钩子**默认开启**。只要 APK 带有 `idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、`idroid-fpdec`、`idroid-ldid` 五个文件，应用每次启动都会写入 `/private/var/idroid/sapd/anisette_url.txt` 与 `/private/var/idroid/sapd/apple_account_hooks.txt`，内核据此注入 App Store、Apple Account、iCloud、AuthKit 与 APNs 兼容进程，并注册 `dev.idroid.anisetted`。无 SEP 设备必须使用这条用户态兼容路径：固件原生 `akd` / `appleaccountd` / `appleidsetupd` 会探测硬件 BAA/ADI，无法完成登录。如确需改回固件原生路径，可在 `/sdcard/Android/data/com.antutu.ABenchMark/files/disable_store_hooks.txt` 放置开关，应用会调用 `StoreFiles.retireLegacy` 清理两个标记与五个 helper。
 
 本页已按 iDroid 的目录和部署方式改写。参考项目中的 `hot.py`、
 `redwood_bio_ctl`、`kernel/proc.cpp` 的进程名单 和 `libredwood26_store.dylib`

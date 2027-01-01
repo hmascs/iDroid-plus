@@ -507,10 +507,15 @@ final class GuestFiles {
     }
 
     /**
-     * Enables the bundled App Store login/download path only when the user has opted in and
-     * every piece it needs is installed: the local Anisette daemon, both injected libraries,
-     * the FairPlay CLI and its signing helper. The URL file is also the kernel's and store
-     * hooks' marker, so without the opt-in file, or without those pieces, the path stays off.
+     * Enables the bundled Apple Account / App Store compatibility path when every piece it
+     * needs is installed: the local Anisette daemon, both injected libraries, the FairPlay CLI
+     * and its signing helper. The two marker files are also the kernel's injection switches:
+     * anisette_url.txt enables the store / FairPlay hooks and starts the local Anisette
+     * daemon, while apple_account_hooks.txt adds the Apple Account, iCloud and AuthKit
+     * processes. On a device without a real SEP those account hooks exclude hardware BAA and
+     * feed AuthKit GSA/IDMSA headers from the software Anisette identity, which the native
+     * path cannot provide. The path is on by default; a file named disable_store_hooks.txt in
+     * the app's external files directory turns it off and restores the stock firmware path.
      */
     private static void appStoreLogin(Context c, File root) {
         File libexec = new File(root, "usr/libexec");
@@ -520,47 +525,30 @@ final class GuestFiles {
         };
         File dir = new File(root, "private/var/idroid/sapd");
         File url = new File(dir, "anisette_url.txt");
+        File accountHooks = new File(dir, "apple_account_hooks.txt");
         File manual = new File(dir, "nac_manual.txt");
-        // The hook path is opt-in. By default the guest keeps the firmware's own
-        // Apple Account / AuthKit path, which upstream signs in with; an existing
-        // install that enabled the experiment keeps it enabled with this file in
-        // the app's external files directory.
         File external = c.getExternalFilesDir(null);
-        if (external == null || !new File(external, "enable_store_hooks.txt").isFile()) {
+        if (external != null && new File(external, "disable_store_hooks.txt").isFile()) {
             StoreFiles.retireLegacy(root);
             return;
         }
         try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
             for (String name : needed) {
                 if (apk.getEntry("assets/daemons/" + name) == null || !new File(libexec, name).isFile()) {
-                    if (url.exists()) url.delete();
-                    if (manual.exists()) manual.delete();
+                    StoreFiles.retireLegacy(root);
                     return;
                 }
             }
         } catch (IOException e) {
             Log.w(TAG, "cannot check App Store assets", e);
-            if (url.exists()) url.delete();
-            if (manual.exists()) manual.delete();
+            StoreFiles.retireLegacy(root);
             return;
         }
         try {
             if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot make " + dir);
             chmod(dir, 0755);
-            File temp = new File(dir, ".anisette_url.txt.tmp");
-            try (FileOutputStream out = new FileOutputStream(temp)) {
-                out.write("http://127.0.0.1:6969\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                out.getFD().sync();
-            }
-            chmod(temp, 0644);
-            if (!temp.renameTo(url)) {
-                if (!temp.delete()) throw new IOException("cannot remove " + temp);
-                try (FileOutputStream out = new FileOutputStream(url)) {
-                    out.write("http://127.0.0.1:6969\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    out.getFD().sync();
-                }
-                chmod(url, 0644);
-            }
+            writeMarker(dir, "anisette_url.txt", "http://127.0.0.1:6969\n");
+            writeMarker(dir, "apple_account_hooks.txt", "1\n");
             // Manual Mac NAC signing is disabled. The request data changes on every
             // attempt, and signatures made on another Mac kept failing with
             // "not a signature for this data". Delete any old marker so the guest
@@ -575,7 +563,28 @@ final class GuestFiles {
         } catch (IOException e) {
             Log.w(TAG, "cannot enable App Store login", e);
             if (url.exists()) url.delete();
+            if (accountHooks.exists()) accountHooks.delete();
             if (manual.exists()) manual.delete();
+        }
+    }
+
+    /** Writes a small world-readable marker atomically (with a non-atomic fallback). */
+    private static void writeMarker(File dir, String name, String text) throws IOException {
+        File target = new File(dir, name);
+        File temp = new File(dir, "." + name + ".tmp");
+        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(bytes);
+            out.getFD().sync();
+        }
+        chmod(temp, 0644);
+        if (!temp.renameTo(target)) {
+            if (!temp.delete()) throw new IOException("cannot remove " + temp);
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(bytes);
+                out.getFD().sync();
+            }
+            chmod(target, 0644);
         }
     }
 

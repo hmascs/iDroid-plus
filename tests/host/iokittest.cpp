@@ -2663,13 +2663,31 @@ static void test_aks_ref_key_dispatch() {
            1);
   }
 
-  // Unknown AKS selector 43 op and non-symmetric key type return kIOReturnUnsupported
-  const auto bad_op = der_d({{"o", der_s("osgn")}});
+  // Unknown AKS selector 43 op and still-unsupported key types return kIOReturnUnsupported.
+  const auto bad_op = der_d({{"o", der_s("ozz")}});
   expect("AKS selector 43 unknown op returns kIOReturnUnsupported",
          call_method(aks_conn, 43, {0}, bad_op.data(), bad_op.size(), 256).ret, kUnsupported);
-  const auto ec_create = der_d({{"o", der_s("oc")}, {"bc", der_i(13)}, {"kt", der_i(4)}});
-  expect("AKS selector 43 non-symmetric key type returns kIOReturnUnsupported",
-         call_method(aks_conn, 43, {0}, ec_create.data(), ec_create.size(), 256).ret, kUnsupported);
+  const auto unsupported_kt = der_d({{"o", der_s("oc")}, {"bc", der_i(13)}, {"kt", der_i(6)}});
+  expect("AKS selector 43 unsupported key type returns kIOReturnUnsupported",
+         call_method(aks_conn, 43, {0}, unsupported_kt.data(), unsupported_kt.size(), 256).ret,
+         kUnsupported);
+
+  // ctkd's Apple Account key: P-256 reference key (kt=4) with an ACL is now created through
+  // the full selector-43 path, including the 32 KiB OOL reply libaks uses.
+  const auto ctkd_acl = der_d({{"acl", der_d({
+      {"ock", {0x01, 0x01, 0xff}},
+      {"odel", {0x01, 0x01, 0xff}},
+      {"osgn", {0x01, 0x01, 0xff}},
+      {"oa", {0x01, 0x01, 0xff}},
+      {"okd", {0x01, 0x01, 0xff}},
+  })}});
+  const auto ctkd_create = der_d({{"o", der_s("oc")}, {"bc", der_i(10)}, {"kt", der_i(4)},
+                                  {"ed", ctkd_acl}});
+  auto ec_rep = call_method(aks_conn, 43, {0}, ctkd_create.data(), ctkd_create.size(), 1024);
+  uint32_t ec_len = 0;
+  if (ec_rep.payload.size() >= 4) memcpy(&ec_len, ec_rep.payload.data(), 4);
+  expect("AKS selector 43 kt=4 create succeeds with ACL",
+         ec_rep.ret == 0 && ec_len > 0 && 4 + ec_len <= ec_rep.payload.size(), 1);
 }
 
 // The directory main() made for this run: tmpfile() would look for Android's, which the
