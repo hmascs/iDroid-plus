@@ -88,6 +88,24 @@ func TestPhoneSpoofOnlyOnIOS27Roots(t *testing.T) {
 	}
 }
 
+func TestWriteIdentityAirKeepsPhysicalPanel(t *testing.T) {
+	for _, tc := range []struct {
+		board, target, want string
+	}{
+		{"D27AP", "D27", "panel_width=1170\npanel_height=2532\npanel_ppi=460"},
+		{"D28AP", "D28", "panel_width=1284\npanel_height=2778\npanel_ppi=458"},
+	} {
+		lines := strings.Join(writtenIdentity(t, identityTree(map[string]string{
+			"model": airModel, "compatible": tc.board, "target-type": tc.target,
+		})), "\n")
+		for _, want := range []string{"machine=" + airModel, "board=" + tc.board, tc.want} {
+			if !strings.Contains(lines, want) {
+				t.Errorf("%s: identity %q lacks %q", tc.board, lines, want)
+			}
+		}
+	}
+}
+
 func TestInstallRegistryAppliesAirIdentityOnIOS27(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "System/Library/CoreServices")

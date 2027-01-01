@@ -83,6 +83,16 @@ func writeIdentity(dir string, dt *dtNode) error {
 	if p, ok := panels[model]; ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),
 			fmt.Sprintf("panel_ppi=%d", p[2]))
+	} else if model == airModel {
+		// A spoofed iPhone Air identity keeps the physical board in its DeviceTree.
+		// The Air model itself has no entry here, so recover the panel from the board.
+		if p, ok := map[string][3]int{
+			"D27AP": {1170, 2532, 460},
+			"D28AP": {1284, 2778, 458},
+		}[cstr(c)]; ok {
+			lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),
+				fmt.Sprintf("panel_ppi=%d", p[2]))
+		}
 	}
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
 }
