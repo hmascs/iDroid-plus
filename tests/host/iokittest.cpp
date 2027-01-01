@@ -698,6 +698,30 @@ static uint32_t u32At(const std::string& s, size_t at) {
   return v;
 }
 
+// Reads scalar output i from a method reply payload: u32 inband_len + padded inband +
+// u32 scalar_count + scalar_count * u64.
+static uint64_t scalarFrom(const std::string& payload, size_t i = 0) {
+  if (payload.size() < 8) return ~0ull;
+  uint32_t n = 0;
+  memcpy(&n, payload.data(), 4);
+  const size_t off = 4 + ((static_cast<size_t>(n) + 3) & ~size_t{3});
+  if (payload.size() < off + 4) return ~0ull;
+  uint32_t count = 0;
+  memcpy(&count, payload.data() + off, 4);
+  if (i >= count || payload.size() < off + 4 + (i + 1) * 8) return ~0ull;
+  uint64_t v = 0;
+  memcpy(&v, payload.data() + off + 4 + i * 8, 8);
+  return v;
+}
+
+static std::string inbandFrom(const std::vector<uint8_t>& payload) {
+  return inbandFrom(std::string(payload.begin(), payload.end()));
+}
+
+static uint64_t scalarFrom(const std::vector<uint8_t>& payload, size_t i = 0) {
+  return scalarFrom(std::string(payload.begin(), payload.end()), i);
+}
+
 static int failures;
 
 static void expect(const char* what, int32_t got, int32_t want) {
@@ -3341,6 +3365,46 @@ static void test_keystore() {
     expect("AppleKeyStore selector 23 uuid stable", inbandFrom(p) == inbandFrom(p2), 1);
     expect("AppleKeyStore selector 23 short buffer", call(23, 4, &p) != 0, 1);
   }
+  // selector 2/3/4/6：bag 生命周期。create_bag 返回标量 handle 0；save_bag 必须返回
+  // 非空 blob（否则 _KBSaveSystemBagHandle 会把 systembag 写成空数据）；load_bag 接受
+  // 新 blob、MobileKeyBag 用来查询系统 bag 的 4 字节魔数 "0dnh" 以及空数据，均映射到
+  // device handle 0；unload_bag 成功且无输出。
+  {
+    const auto created = call_method(conn, 2, {0, ~0ull, 0, 0, 0, 0, 0}, nullptr, 0, 0, 1);
+    expect("AppleKeyStore selector 2 create_bag", created.ret, 0);
+    expect("AppleKeyStore selector 2 handle is zero", scalarFrom(created.payload), 0);
+    expect("AppleKeyStore selector 2 bad scalar count",
+           call_method(conn, 2, {0, 0}, nullptr, 0, 0, 1).ret != 0, 1);
+
+    const auto saved = call_method(conn, 3, {0}, nullptr, 0, 4096, 0);
+    const std::string blob = inbandFrom(saved.payload);
+    expect("AppleKeyStore selector 3 save_bag", saved.ret, 0);
+    expect("AppleKeyStore selector 3 blob length", blob.size(), 40);
+    expect("AppleKeyStore selector 3 blob magic",
+           blob.size() >= 8 && memcmp(blob.data(), "IDROOTBG", 8) == 0, 1);
+    expect("AppleKeyStore selector 3 blob version", blob.size() >= 12 ? u32At(blob, 8) : 0, 1);
+    expect("AppleKeyStore selector 3 no-passcode flag",
+           blob.size() >= 16 ? u32At(blob, 12) : 0xff, 0);
+    expect("AppleKeyStore selector 3 short buffer rejected",
+           call_method(conn, 3, {0}, nullptr, 0, 8, 0).ret != 0, 1);
+
+    const auto loaded = call_method(conn, 6, {}, blob.data(), blob.size(), 0, 1);
+    expect("AppleKeyStore selector 6 load_bag", loaded.ret, 0);
+    expect("AppleKeyStore selector 6 handle is zero", scalarFrom(loaded.payload), 0);
+    const char sys_magic[4] = {'0', 'd', 'n', 'h'};
+    const auto sys = call_method(conn, 6, {}, sys_magic, sizeof sys_magic, 0, 1);
+    expect("AppleKeyStore selector 6 system magic", sys.ret, 0);
+    expect("AppleKeyStore selector 6 system handle is zero", scalarFrom(sys.payload), 0);
+    const auto empty = call_method(conn, 6, {}, nullptr, 0, 0, 1);
+    expect("AppleKeyStore selector 6 empty blob accepted", empty.ret, 0);
+    expect("AppleKeyStore selector 6 requires scalar output",
+           call_method(conn, 6, {}, blob.data(), blob.size(), 0, 0).ret != 0, 1);
+
+    const auto unloaded = call_method(conn, 4, {0}, nullptr, 0, 0, 0);
+    expect("AppleKeyStore selector 4 unload_bag", unloaded.ret, 0);
+    expect("AppleKeyStore selector 4 has no inband output", inbandFrom(unloaded.payload).size(), 0);
+    expect("AppleKeyStore selector 4 has no scalar output", scalarFrom(unloaded.payload), -1);
+  }
   // selector 8/32 lock 与 9 unlock：无密码设备成功；单用户设备上 per-user 句柄与设备
   // keybag 是同一份，因此用 0xfffffffc（-4）锁屏同样成功并可由 selector 9 解锁。
   {
@@ -3414,6 +3478,9 @@ static void test_sep_state_across_processes() {
     packed.append((4 - len % 4) % 4, '\0');
     return call_method(conn, 42, {}, packed.data(), packed.size(), 0).ret;
   };
+  auto set_system = [&](uint64_t addr, uint64_t len, uint64_t is_acm) -> int32_t {
+    return call_method(conn, 5, {0, 0, addr, len, is_acm}, nullptr, 0, 0).ret;
+  };
 
   expect("shared SEP starts with no passcode", state_bits(), 6u);
 
@@ -3429,6 +3496,23 @@ static void test_sep_state_across_processes() {
              WEXITSTATUS(status) == 0,
          1);
   expect("shared SEP: parent sees passcode state", state_bits(), 4u);
+  // selector 5（set_system）是 _KBChangeSystemNonSeSecret 在 selector 15 之后的必经确认步骤：
+  // 新密码匹配当前 verifier 时成功且不改解锁态；不匹配时 fail-closed 且不计失败次数。
+  expect("shared SEP: selector 5 confirms new passcode", set_system(pwd_addr, kPwdLen, 0), 0);
+  expect("shared SEP: selector 5 keeps unlocked state", state_bits(), 4u);
+  expect("shared SEP: selector 5 rejects mismatched secret", set_system(pwd_addr, kPwdLen - 1, 0),
+         static_cast<int32_t>(0xe00002e2));
+  expect("shared SEP: rejected selector 5 leaves state", state_bits(), 4u);
+  {
+    const auto saved = call_method(conn, 3, {0}, nullptr, 0, 4096, 0);
+    const std::string blob = inbandFrom(saved.payload);
+    expect("shared SEP: save_bag succeeds with passcode", saved.ret, 0);
+    expect("shared SEP: saved bag marks passcode set",
+           blob.size() >= 16 ? u32At(blob, 12) : 0xff, 1);
+    const auto loaded = call_method(conn, 6, {}, blob.data(), blob.size(), 0, 1);
+    expect("shared SEP: reloaded systembag yields device handle",
+           loaded.ret == 0 && scalarFrom(loaded.payload) == 0 ? 0 : 1, 0);
+  }
 
   // 密码校验器应落在 guest 数据卷的 /private/var/db/idroid/sep-keybag.bin：
   // 记录 104 字节、magic 正确、flags 指示已设密码（重启后靠它恢复锁定状态）。
@@ -3482,6 +3566,7 @@ static void test_sep_state_across_processes() {
   // 删除密码后回到无密码设备，父进程看到状态复原。
   expect("shared SEP: delete passcode", change_secret(pwd_addr, kPwdLen, 0, 0), 0);
   expect("shared SEP: deletion is visible to parent", state_bits(), 6u);
+  expect("shared SEP: selector 5 accepts empty secret after deletion", set_system(0, 0, 0), 0);
   {
     const std::string store =
         std::string(path::root()) + "/private/var/db/idroid/sep-keybag.bin";

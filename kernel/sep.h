@@ -1928,6 +1928,19 @@ class Keybag {
     return verify_secret(root, pwd, len, now, false);
   }
 
+  // 只读校验：不改变锁定态、失败计数或退避。selector 5（set_system）在 selector 15 已
+  // 提交新校验器后用它确认传入的新密码与当前 verifier 一致，避免把确认步骤计成一次
+  // 错误密码尝试。未设密码或无密码时返回 false，由调用方走首次设置/空操作路径。
+  bool passes_passcode(const RootKeys& root, const uint8_t* pwd, size_t len) const {
+    if (!passcode_set_ || len > kMaxPasscode) return false;
+    uint8_t candidate[kKeySize];
+    if (kdf_ == kKdfPbkdf2)
+      passcode_derive_v2(root, salt_, pwd, len, candidate, rounds_);
+    else
+      passcode_derive(root, salt_, pwd, len, candidate, rounds_);
+    return ct_equal(candidate, verifier_, kKeySize);
+  }
+
   // selector 8/32：无密码设备只记录 latch；有密码设备进入已锁定状态。
   // 单用户设备上 per-user 句柄与设备键袋是同一份，因此不按句柄拒绝。
   int32_t lock(uint64_t /*handle*/) {

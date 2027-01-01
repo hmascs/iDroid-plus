@@ -184,3 +184,44 @@
 - 根因：对照 24B156 `AppleKeyStore`/`MobileKeyBag` 反汇编，`keybagd` 的 `MKBKeyBagUnlockWithACM` 调 `_aks_unlock_bag_with_acm` → AppleKeyStore selector 12（5 标量 `handle, secret, len, isACM, opts`），锁屏调 `_aks_lock_bag` → selector 13。内核此前只有 selector 8/32 lock_device 与 selector 9 unlock_device，selector 12/13 被通配兜底当成成功、无任何 keybag 状态变化：keybagd 认为已解锁/已锁定，而软件 keybag 仍保持旧状态，导致设置密码后无法解锁、密码解锁失败、指纹 `BioUnlocked` 领空口令也无效。
 - 修复（`kernel/iokit.cpp`）：抽 `aks_read_unlock_secret`/`aks_unlock_keybag_with_secret`/`aks_lock_keybag`，selector 9/12 共用密码/ACM 句柄解析与解锁落盘通知，selector 8/32/13 共用锁定落盘通知与清除 ACM 验证态；selector 12 兼容 4/5 标量（`opts` 最低位也可表示 isACM）。
 - 测试：`tests/host/iokittest.cpp` 增加 selector 13→12 无密码往返与 ACM 设密后 13 锁（bits=5）→12 原始密码解锁（bits=4）断言；`ANDROID_NDK=/home/user/ndk/android-ndk-r29 scripts/test-host.sh build` 编译全通过（x86 本机无法运行 arm64 二进制，未真机验证；未构建/推送 APK）。
+
+## 2027-01-02 锁屏密码设置/修改/删除：补齐 AKS bag 生命周期 selector 2/3/4/5/6
+
+- 对照 24B156 `MobileKeyBag`/`AppleKeyStore` 反汇编，`_KBChangeSystemNonSeSecret` 的真实调用链是：
+  selector 15（change_secret_opts，已实现）→ `_KBSaveSystemBagHandle` 的 selector 3（save_bag）→
+  selector 5（set_system_with_opts）→ selector 105（epilogue，已实现）→ selector 4（unload_bag）；
+  `_KBLoadSystemKeyBag`/`MKBKeyBagCreateWithData` 走 selector 6（load_bag），`_MKBKeyBagCreateSystem`
+  走 selector 2（create_bag/create_bag_with_acm）。此前内核只实现了 selector 15/105，其余落到未匹配
+  分支的“成功、全零输出”兜底：
+  - selector 3 未实现导致 `_KBSaveSystemBagHandle` 拿到 `ptr=NULL,len=0`，把
+    `/private/var/keybags/systembag` 写成空数据，后续 `_KBLoadSystemKeyBag`/`MKBKeyBagCreateWithData`
+    读回失败，表现为设置/修改密码不可用或重启后 bag 丢失。
+  - selector 5 完全未实现，`_KBChangeSystemNonSeSecret` 的密码确认步骤没有执行。
+  - selector 2/4/6 未实现，create_bag 拿不到句柄、load_bag 只靠栈预清零碰巧得到 handle 0。
+- 实现（`kernel/iokit.cpp`）：
+  - selector 2：接受 7 个标量，响应标量输出第 1 个字返回 `sep::kDeviceHandle`（0）。
+  - selector 3：接受 1 个标量，检查 inband 输出容量后返回 40 字节非空 blob：
+    `IDROOTBG`(8) + version u32(4)=1 + flags u32(4，bit0=已设密码) + bag uuid(16) + lock_state u64(8)。
+    `_KBSaveSystemBagHandle` 只需把它作为不透明 NSData 包进 systembag 字典。
+  - selector 4：接受 1 个标量 handle，无输出成功。
+  - selector 5：接受 5 个标量 `[tempHandle, origHandle, newSecretPtr, newSecretLen, isACM]`，无输出。
+    selector 15 已提交新校验器，这里只做确认：新密码（isACM 时从 16B ACM 句柄经软件凭证库取回）
+    匹配当前 verifier 时成功并保持解锁态；不匹配返回 `kReturnNotPermitted`（fail-closed），且使用
+    `kernel/sep.h` 新增的只读 `Keybag::passes_passcode`，不增加失败计数/退避；无密码设备可直接按
+    该密码首次设置并落盘/广播。
+  - selector 6：无标量输入，inband 为 systembag blob，响应标量输出第 1 个字返回 handle 0；接受
+    新格式 blob、`_KBSaveSystemBagHandle` 在 enhanced-APFS 路径查询系统 bag 用的 4 字节固定魔数
+    `"0dnh"` 以及旧/空数据，避免启动或重载失败。
+- 27.3.1 对齐核对：27.3.1（24C101）与 27.2.1（24B156）的 `_aks_create_bag`、
+  `_aks_create_bag_with_acm`、`__create_bag`、`_aks_save_bag`、`_aks_unload_bag`、`_aks_load_bag`、
+  `_aks_set_system_with_opts`、`__aks_set_system_with_passcode`、`_aks_set_system*`、
+  `_aks_get_system` 归一化指令序列一致；`MobileKeyBag` 的 `_KBChangeSystemNonSeSecret`（110 条）、
+  `_KBSaveSystemBagHandle`（135 条）、`_MKBKeyBagCreateWithData`（23 条）、`_KBLoadSystemKeyBag`
+  （37 条）归一化指令序列也一致，因此同一实现对 27.2.1/27.3.1 通用。
+- 主机测试（`tests/host/iokittest.cpp`）：无密码 keybag 增加 selector 2 句柄 0、selector 3 非空
+  40 字节 blob/magic/version/短缓冲拒绝、selector 6 对新 blob/4B 魔数/空数据均返回 handle 0、
+  selector 4 成功无输出断言；跨进程设置密码用例增加 selector 5 正确新密码成功且不改解锁态、
+  错误密钥返回 `kIOReturnNotPermitted (0xe00002e2)` 且不改状态、删密后 selector 5 空密钥成功、
+  selector 3 的已设密码标志与 selector 6 重载返回 handle 0 断言。
+- `ANDROID_NDK=/home/user/ndk/android-ndk-r29 scripts/test-host.sh build` 全部 host 测试目标编译通过；
+  本机为 x86_64 无法运行 arm64 host 二进制，仍未真机验证，仅推送源码，不推送 APK。

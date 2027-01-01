@@ -8843,6 +8843,125 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // aks_keybag_init / 打开握手：成功、无输出（与公开的 AppleKeyStore 兼容层一致）。
         scalar_out = 0;
         inband_out = 0;
+      } else if (cls == "AppleKeyStore" && selector == 2) {
+        // aks_create_bag / aks_create_bag_with_acm：真实 libaks 发 7 个标量，响应
+        // 标量输出第 1 个 32 位字是新句柄。软件单 keybag 模型统一返回 device handle 0。
+        if (async || scalars.size() != 7) { out.ret = kIOReturnBadArgument; return true; }
+        if (scalar_out >= 1) oscal[0] = sep::kDeviceHandle;
+        inband_out = 0;
+      } else if (cls == "AppleKeyStore" && selector == 3) {
+        // aks_save_bag(handle, &outPtr, &outLen)：1 个标量，响应字节为 keybag blob。
+        // _KBSaveSystemBagHandle 把这段 NSData 包进 systembag 字典落盘，后续
+        // _aks_load_bag 再把它作为不透明数据交回。旧实现落到通配兜底返回空数据，
+        // 会把 /private/var/keybags/systembag 覆盖成空 blob，导致密码修改后 bag 丢失。
+        // 返回非空的 40 字节自描述块：
+        // magic "IDROOTBG"(8) + version u32(4) + flags u32(4) + uuid(16) + lock_state u64(8)。
+        if (async || scalars.size() != 1) { out.ret = kIOReturnBadArgument; return true; }
+        if (inband_out < 40) { out.ret = kIOReturnNoSpace; return true; }
+        uint8_t blob[40] = {};
+        memcpy(blob, "IDROOTBG", 8);
+        const uint32_t version = 1;
+        memcpy(blob + 8, &version, 4);
+        uint32_t flags = 0;
+        uint64_t state = 0;
+        {
+          shm::Hold hold(g_sep->keybag_lock);
+          if (sep_keybag().passcode_set()) flags |= 1u;
+          state = sep_keybag().lock_state(sep_now_seconds());
+        }
+        memcpy(blob + 12, &flags, 4);
+        uint8_t uuid[16];
+        sep::service_hash(sep_device_root(), sep::kSvcSks, uuid);
+        memcpy(blob + 16, uuid, 16);
+        memcpy(blob + 32, &state, 8);
+        inband_out = sizeof blob;
+        memcpy(obytes.data(), blob, sizeof blob);
+        scalar_out = 0;
+      } else if (cls == "AppleKeyStore" && selector == 4) {
+        // aks_unload_bag(handle)：1 个标量，无输出。软件模型的 bag 不占内核资源。
+        if (async || scalars.size() != 1) { out.ret = kIOReturnBadArgument; return true; }
+        scalar_out = 0;
+        inband_out = 0;
+        out.ret = 0;
+        return true;
+      } else if (cls == "AppleKeyStore" && selector == 5) {
+        // aks_set_system / aks_set_system_with_opts：真实调用发 5 个标量
+        // [tempHandle(selector 15 的标量输出), origHandle, newSecretPtr, newSecretLen,
+        //  isACM]，无标量/字节输出。selector 15 已把新校验器原子写入软件 keybag；
+        // 这里只做确认：无密码设备可直接按新密码首次设置，已有密码时新密码必须匹配
+        // 当前 verifier，不匹配返回 NotPermitted（fail-closed），且不计入密码失败次数。
+        if (async || scalars.size() != 5) { out.ret = kIOReturnBadArgument; return true; }
+        scalar_out = 0;
+        inband_out = 0;
+        std::vector<uint8_t> secret;
+        bool read_ok = true;
+        bool acm_unresolved = false;
+        const uint64_t secret_ptr = scalars[2], secret_len = scalars[3];
+        const bool is_acm = scalars[4] != 0;
+        if (secret_len) {
+          if (is_acm) {
+            if (secret_len != sep::kCredentialIdSize || !secret_ptr) {
+              read_ok = false;
+            } else {
+              std::vector<uint8_t> handle;
+              if (!sep_guest_read(secret_ptr, secret_len, handle, sep::kCredentialIdSize))
+                read_ok = false;
+              else if (!sep_scrd_get_passcode(handle.data(), secret))
+                acm_unresolved = true;
+            }
+          } else if (secret_len > sep::kMaxPasscode) {
+            read_ok = false;
+          } else if (!sep_guest_read(secret_ptr, secret_len, secret, sep::kMaxPasscode)) {
+            read_ok = false;
+          }
+        }
+        if (!read_ok) { out.ret = kIOReturnBadArgument; return true; }
+        bool had_passcode = false;
+        {
+          shm::Hold hold(g_sep->keybag_lock);
+          had_passcode = sep_keybag().passcode_set();
+        }
+        if (acm_unresolved) {
+          if (had_passcode) { out.ret = aks::kReturnNotPermitted; return true; }
+          secret.clear();  // 无密码设备的无效 ACM 句柄按空密码处理
+        }
+        int32_t r = 0;
+        bool changed = false;
+        {
+          shm::Hold hold(g_sep->keybag_lock);
+          if (had_passcode) {
+            if (!sep_keybag().passes_passcode(sep_device_root(), secret.data(), secret.size()))
+              r = aks::kReturnNotPermitted;
+          } else if (!secret.empty()) {
+            const uint64_t now = sep_now_seconds();
+            r = sep_keybag().set_passcode(sep_device_root(), nullptr, 0, secret.data(),
+                                          secret.size(), now);
+            if (!r) {
+              sep_keybag_save_locked();
+              changed = true;
+            }
+          }
+        }
+        if (r) { out.ret = r; return true; }
+        if (changed) {
+          std::vector<uint8_t> ignored;
+          sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, ignored);
+          aks_publish_lock_state();
+        }
+        out.ret = 0;
+        return true;
+      } else if (cls == "AppleKeyStore" && selector == 6) {
+        // aks_load_bag(blob, len, &handle)：无标量输入，inband 为 systembag blob，
+        // 响应通过标量输出第 1 个字返回 32 位 handle（真实 libaks 的 out 槽是 8 字节
+        // 标量缓冲）。软件单 keybag 模型接受任何 blob，包括启动时 _KBSaveSystemBagHandle
+        // 用来查询系统 bag 句柄的 4 字节固定魔数 "0dnh" 以及旧/空数据，统一返回
+        // device handle 0，避免启动或重载 systembag 失败。
+        if (async || !scalars.empty()) { out.ret = kIOReturnBadArgument; return true; }
+        if (scalar_out < 1) { out.ret = kIOReturnBadArgument; return true; }
+        inband_out = 0;
+        oscal[0] = sep::kDeviceHandle;
+        out.ret = 0;
+        return true;
       } else if (cls == "AppleKeyStore" && selector == 14 && scalar_out >= 1) {
         // aks_get_system -> 系统 keybag handle 0（keybagd 不需要 systembag.kb）。
         oscal[0] = sep::kDeviceHandle;
