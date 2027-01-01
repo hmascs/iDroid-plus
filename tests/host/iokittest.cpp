@@ -2991,7 +2991,7 @@ static void test_credential_manager() {
   expect("ACM empty buffer", acm_call(conn, set, 0, reply, logged), 0);
   expect("ACM truncated write", acm_call(conn, set.substr(0, 35), 0, reply, logged), kBadArg);
   expect("ACM delete", acm_call(conn, command(0x02) + context, 0, reply, logged), 0);
-  expect("ACM deleted id", acm_call(conn, set, 0, reply, logged), static_cast<int32_t>(0xe00002f0));
+  expect("ACM deleted id", acm_call(conn, set, 0, reply, logged), static_cast<int32_t>(0xe00002c7));
 
   // External-form lookup (0x12: 5 bytes; 0x25: 9 bytes with tracking word).
   for (uint8_t op : {uint8_t{0x12}, uint8_t{0x25}}) {
@@ -3009,8 +3009,11 @@ static void test_credential_manager() {
 
     std::string nz_req = zero_req;
     nz_req[12] = 0x5a;
-    expect("ACM rejects an unknown nonzero id", acm_call(conn, nz_req, 32, reply, logged),
-           static_cast<int32_t>(0xe00002f0));
+    expect("ACM accepts an unknown nonzero id like reference/upstream",
+           acm_call(conn, nz_req, 32, reply, logged), 0);
+    body = inbandFrom(reply);
+    expect("ACM unknown nonzero id still reports valid=1",
+           body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
     expect("ACM create for external form", acm_call(conn, command(0x24), 21, reply, logged), 0);
     const std::string id = inbandFrom(reply).substr(0, 16);
     expect("ACM export for external form", acm_call(conn, command(0x13) + id, 0, reply, logged), 0);
@@ -3021,6 +3024,25 @@ static void test_credential_manager() {
     expect("ACM external form non-zero id returns valid=1",
            body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
     expect("ACM remove external context", acm_call(conn, command(0x02) + id, 0, reply, logged), 0);
+  }
+
+  {
+    const std::string unknown(16, '\x7f');
+    expect("ACM export unknown context succeeds",
+           acm_call(conn, command(0x13) + unknown, 0, reply, logged), 0);
+    std::string rem_unknown = command(0x09) + unknown;
+    put32(rem_unknown, 5);
+    put32(rem_unknown, 0);
+    expect("ACM remove credentials for unknown context succeeds",
+           acm_call(conn, rem_unknown, 0, reply, logged), 0);
+    std::string get_unknown = command(0x29) + unknown;
+    put32(get_unknown, 13);
+    get_unknown.push_back(1);
+    put32(get_unknown, 0);
+    expect("ACM seed query for unknown context succeeds",
+           acm_call(conn, get_unknown, 4, reply, logged), 0);
+    expect("ACM seed query for unknown context returns 4 zero bytes",
+           u32At(inbandFrom(reply), 0), 0u);
   }
 
   // ACL constraint verification (0x0b and 0x20).

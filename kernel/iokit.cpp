@@ -9469,38 +9469,29 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 break;
               case 0x09: {
                 // RemoveCredentialsByType(handle, type, scope)：保留上下文，只清掉凭据。
+                // The software SEP vault is not persisted across boots; like reference/upstream,
+                // clearing credentials for an unknown or expired handle is a successful no-op.
                 if (inband.size() >= 32) {
                   uint32_t type = 0;
                   memcpy(&type, inband.data() + 24, 4);
                   const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
                   std::vector<uint8_t> scrd_out;
                   if (sep_transact(sep::kEndpointScrd, sep::kScrdExists, id, sep::kCredentialIdSize,
-                                   scrd_out) != sep::kOk) {
-                    out.ret = kIOReturnNotFound;
-                    return true;
+                                   scrd_out) == sep::kOk) {
+                    std::vector<uint8_t> req(sep::kCredentialIdSize + 4);
+                    memcpy(req.data(), id, sep::kCredentialIdSize);
+                    memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
+                    sep_transact(sep::kEndpointScrd, sep::kScrdClearData, req.data(), req.size(),
+                                 scrd_out);
                   }
-                  std::vector<uint8_t> req(sep::kCredentialIdSize + 4);
-                  memcpy(req.data(), id, sep::kCredentialIdSize);
-                  memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-                  sep_transact(sep::kEndpointScrd, sep::kScrdClearData, req.data(), req.size(),
-                               scrd_out);
                 }
                 inband_out = 0;
                 break;
               }
               case 0x13: {
-                // ContextActivate(handle)：上下文存在则成功。
+                // ContextGetExternalForm(handle)：外部形式就是标识符本身。旧上下文在重启后
+                // 可能不在软件凭证库里，仍应保持参考/上游的成功语义。
                 if (inband.size() >= 24) {
-                  bool ok = false;
-                  {
-                    std::vector<uint8_t> scrd_out;
-                    ok = sep_transact(sep::kEndpointScrd, sep::kScrdExists,
-                                      reinterpret_cast<const uint8_t*>(inband.data() + 8),
-                                      sep::kCredentialIdSize, scrd_out) == sep::kOk;
-                  }
-                  if (!ok) { out.ret = kIOReturnNotFound; return true; }
-                }
-                {
                   shm::Hold hold(g_acm->lock);
                   g_acm->contexts.export_id(inband.data(), inband.size(), proc::self_pid());
                 }
@@ -9518,13 +9509,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 inband_out = need;
                 obytes.assign(need, 0);
                 if (!non_zero) break;
-                std::vector<uint8_t> reply;
-                if (sep_transact(sep::kEndpointScrd, sep::kScrdExists,
-                                 reinterpret_cast<const uint8_t*>(inband.data() + 8),
-                                 sep::kCredentialIdSize, reply) != sep::kOk) {
-                  out.ret = kIOReturnNotFound;
-                  return true;
-                }
+                // 参考/上游对任意非零外部句柄返回 valid=1/tracking=1；上下文句柄会存进
+                // keychain 跨重启保留，而软件凭证库每次启动重建，不能因此拒绝旧句柄。
                 obytes[0] = 1;
                 if (need == 9) obytes[5] = 1;
                 break;
@@ -9542,7 +9528,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 if ((type == 5 || type == 7) && !len && inband.size() != 32) {
                   shm::Hold hold(g_acm->lock);
                   auto result = g_acm->contexts.set_empty(inband.data(), inband.size(), proc::self_pid());
-                  if (result == acm::DataReply::kMissing) { out.ret = kIOReturnNotFound; return true; }
+                  if (result == acm::DataReply::kMissing) {
+                    // Reference/upstream does not implement 0x28 and returns Unsupported;
+                    // an old context lost across boots must not turn into a fatal NotFound/BadArgument.
+                    out.ret = kIOReturnUnsupported;
+                    return true;
+                  }
                   if (result != acm::DataReply::kOk) { out.ret = kIOReturnBadArgument; return true; }
                 }
                 std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + len);
@@ -9552,7 +9543,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 std::vector<uint8_t> scrd_out;
                 if (sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(),
                                  scrd_out) != sep::kOk) {
-                  out.ret = kIOReturnBadArgument;
+                  out.ret = kIOReturnUnsupported;
                   return true;
                 }
                 inband_out = 0;
@@ -9650,11 +9641,17 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                     if (result == acm::DataReply::kOk) {
                       method_reply(obytes.data(), inband_out, oscal);
                       aks::crypto::secure_zero(obytes.data(), inband_out);
-                    } else if (result == acm::DataReply::kMissing) out.ret = kIOReturnNotFound;
-                    else if (result == acm::DataReply::kNoSpace) out.ret = kIOReturnNoSpace;
-                    else if (result == acm::DataReply::kRandomError) out.ret = kIOReturnNoResources;
-                    else out.ret = kIOReturnBadArgument;
-                    return true;
+                      return true;
+                    } else if (result == acm::DataReply::kMissing) {
+                      // 参考/上游对未知/重启后丢失的上下文返回 4 字节零并成功；
+                      // 不能把未持久化的软件凭证库缺失当成硬错误。
+                      found = false;
+                    } else {
+                      if (result == acm::DataReply::kNoSpace) out.ret = kIOReturnNoSpace;
+                      else if (result == acm::DataReply::kRandomError) out.ret = kIOReturnNoResources;
+                      else out.ret = kIOReturnBadArgument;
+                      return true;
+                    }
                   }
                   if ((raw_type >> 16) != 0) {
                     // 属性查询保持 fail-closed：返回 0 长度。
