@@ -28,11 +28,15 @@ func lensMaxFrameRate(rate int) int {
 	return 30
 }
 
-// The phone's capture profile (board D27). The guest provider reads this path on every device.
-const cameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
-
-// The iPad's (iPad14,1, board J310), which CMCapture itself reads there.
-const padCameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/J310/AVCaptureSession.plist"
+// The phone's capture profiles: board D27 (iPhone 14) and D28 (iPhone 14 Plus).
+// The guest provider reads the D27 path on every device, so a D28 profile is also
+// copied there after preparation.
+const (
+	cameraProfile     = "System/Library/PrivateFrameworks/CMCapture.framework/D27/AVCaptureSession.plist"
+	plusCameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/D28/AVCaptureSession.plist"
+	// The iPad's (iPad14,1, board J310), which CMCapture itself reads there.
+	padCameraProfile = "System/Library/PrivateFrameworks/CMCapture.framework/J310/AVCaptureSession.plist"
+)
 
 // The lens names the app's inventory uses, and what the guest provider makes of each: the stream
 // byte its open of the kernel's device sends the app (iDroidStream) and the Fig port type its
@@ -105,10 +109,16 @@ func cameraCmd(args []string) error {
 	}
 	root := args[0]
 	// An iPad root has its own board's profile (and, after this, our D27 copy of it).
+	// An iPhone 14 Plus root uses D28; the iPhone 14 uses D27. The guest provider always
+	// reads D27, so whichever phone profile was selected is copied there below.
 	path := filepath.Join(root, padCameraProfile)
 	if _, err := os.Stat(path); os.IsNotExist(err) {
-		path = filepath.Join(root, cameraProfile)
+		path = filepath.Join(root, plusCameraProfile)
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			path = filepath.Join(root, cameraProfile)
+		}
 	}
+	phoneProfile := path != filepath.Join(root, padCameraProfile)
 	original := path + ".idroid-original"
 	source, err := os.ReadFile(original)
 	if os.IsNotExist(err) {
@@ -149,9 +159,9 @@ func cameraCmd(args []string) error {
 			return err
 		}
 	}
-	if path == filepath.Join(root, cameraProfile) {
+	if phoneProfile {
 		if _, ok := lenses[telephotoCamera]; ok {
-			if err := prepareTelephotoSensor(root); err != nil {
+			if err := prepareTelephotoSensor(root, path); err != nil {
 				return err
 			}
 		}
@@ -162,7 +172,7 @@ func cameraCmd(args []string) error {
 	// The D27 guest selects robust panorama without a working robust processor.
 	// Its high-resolution result then lacks CropRect and Camera crashes on stop.
 	// Use the standard assembler for the bridged stream.
-	if path == filepath.Join(root, cameraProfile) && lenses["Back Camera"].Width > 0 {
+	if phoneProfile && lenses["Back Camera"].Width > 0 {
 		if err = seedCameraPreference(root, "com.apple.act.plist", "robustPano.enable", false); err != nil {
 			return err
 		}
@@ -466,8 +476,8 @@ func writeCameraFile(path string, data []byte) error {
 // telephoto device cloned from the back camera: its ModuleConfig, and a CameraSetup tuning
 // entry and default sensor ID for PortTypeBackTelephoto. The tuning values are the wide
 // lens's own; they are unused where the Apple ISP is off, but the lookup must succeed.
-func prepareTelephotoSensor(root string) error {
-	dir := filepath.Join(root, "System/Library/PrivateFrameworks/CMCapture.framework/D27")
+func prepareTelephotoSensor(root, profilePath string) error {
+	dir := filepath.Dir(profilePath)
 	raw, err := os.ReadFile(filepath.Join(dir, "BackWide-ModuleConfig.plist"))
 	if err != nil {
 		return err
