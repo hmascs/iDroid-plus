@@ -2,6 +2,7 @@
 
 package dev.idroid.panel
 
+import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
 
 /** Bringing apps, texts and files into the system. */
@@ -36,6 +37,30 @@ internal class AppsPage(a: SettingsActivity) : SettingsPage(a) {
         add(Section(
             listOf(link(R.string.folder_title, keywords = "files directory 文件 目录") { AndroidFolder.choose(a, device) }),
             footer = words(R.string.folder_detail),
+        ))
+        add(Section(
+            listOf(
+                RowItem(
+                    text(R.string.store_apns_import),
+                    value = text(
+                        if (StoreCredentials.hasApnsIdentity(a)) R.string.store_apns_status_ok
+                        else R.string.store_apns_status_missing),
+                    action = true,
+                    keywords = "apple id push notification apns p12 sapd 苹果 推送",
+                ) { StoreCredentials.pickApns(a) },
+                RowItem(
+                    text(R.string.store_cred_import),
+                    value = when (val count = StoreCredentials.countCredentials(a)) {
+                        0 -> text(R.string.store_cred_status_missing)
+                        1 -> text(R.string.store_cred_status_one)
+                        else -> text(R.string.store_cred_status_ok, count)
+                    },
+                    action = true,
+                    keywords = "appstore fairplay app store 商店 凭证",
+                ) { StoreCredentials.pickCredential(a) },
+            ),
+            header = text(R.string.store_section),
+            footer = text(R.string.store_footer),
         ))
     }
 }

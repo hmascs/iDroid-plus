@@ -126,6 +126,15 @@ if [ -f build/android/sapd ]; then
   "$STRIP" -o "$O/lib/arm64-v8a/libsapd.so" build/android/sapd
   mkdir -p "$O/assets"
   cat tools/sapd/NOTICES.txt >> "$O/assets/NOTICES.txt"
+  SAPD_ASSETS="build/sapd-home/Library/Caches/ipatool/sap/apple-assets-v2"
+  if [ -f "$SAPD_ASSETS/CommerceKit" ] && [ -f "$SAPD_ASSETS/CommerceCore" ] && \
+     [ -f "$SAPD_ASSETS/CoreFP" ] && [ -f "$SAPD_ASSETS/CoreFP.icxs" ]; then
+    mkdir -p "$O/assets/sapd"
+    cp "$SAPD_ASSETS/CommerceKit" "$SAPD_ASSETS/CommerceCore" \
+       "$SAPD_ASSETS/CoreFP" "$SAPD_ASSETS/CoreFP.icxs" "$O/assets/sapd/"
+  else
+    echo "build-apk.sh: no prefetched sapd Apple assets; sapd will download them at runtime"
+  fi
 else
   echo "build-apk.sh: no build/android/sapd: App Store Mescal/SAP signing unavailable"
 fi

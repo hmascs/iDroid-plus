@@ -157,6 +157,7 @@ class SettingsActivity : ScreenActivity() {
         InstallActivity.picked(this, requestCode, resultCode, data)
         AndroidFolder.picked(this, requestCode, resultCode, data)
         PhoneSystems.picked(this, requestCode, resultCode, data)
+        StoreCredentials.picked(this, requestCode, resultCode, data)
     }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")

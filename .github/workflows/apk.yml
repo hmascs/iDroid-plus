@@ -294,6 +294,9 @@ jobs:
           path: |
             work/unicorn-2.1.4.tar.gz
             build/unicorn/android
+            build/unicorn/host
+            build/host/sapd
+            build/sapd-home
             tools/sapd/target
           key: sapd-linux-${{ hashFiles('scripts/build-sapd.sh', 'tools/sapd/Cargo.lock', 'tools/sapd/patches/**', 'tools/sapd/build.rs', 'tools/sapd/src/**', '.github/workflows/apk.yml') }}
           restore-keys: sapd-linux-
@@ -301,6 +304,11 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
           JOBS=$(nproc) scripts/build-sapd.sh android
+          # Fetch the four pinned Apple SAP files on the runner so the phone does not have to
+          # reach swcdn.apple.com at first use; build-apk.sh bundles them under assets/sapd.
+          JOBS=$(nproc) scripts/build-sapd.sh host
+          build/host/sapd assets fetch build/sapd-home || \
+            echo "build-apk.sh: sapd Apple asset prefetch failed; phone will download at runtime"
 
       - name: GPU library
         if: steps.gpu-dist.outputs.cache-hit != 'true'
