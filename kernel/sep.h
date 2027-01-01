@@ -1928,6 +1928,24 @@ class Keybag {
     return verify_secret(root, pwd, len, now, false);
   }
 
+  // selector 42 的指纹路径：MKBUnlockDevice / MKBVerifyPasswordWithContext 在
+  // BioUnlocked 期间可能带着空密码或无法解析的 ACM 句柄调用 verify_password。
+  // 若此时仍有有效的 BioUnlocked 一次性令牌，就把它当作空密码解锁消费掉（与
+  // selector 9/12 的 unlock 一致）；否则空密码会被当成错误尝试并撤销令牌，导致
+  // 指纹匹配成功后仍无法解锁。
+  int32_t verify_or_bio_unlock(const RootKeys& root, const uint8_t* pwd, size_t len,
+                               uint64_t now) {
+    if (passcode_set_ && len == 0 && locked_ && bio_unlocked_active(now)) {
+      drop_bio_unlock();
+      locked_ = false;
+      unlocked_since_boot_ = true;
+      failed_attempts_ = 0;
+      lockout_until_ = 0;
+      return kOk;
+    }
+    return verify_secret(root, pwd, len, now, false);
+  }
+
   // 只读校验：不改变锁定态、失败计数或退避。selector 5（set_system）在 selector 15 已
   // 提交新校验器后用它确认传入的新密码与当前 verifier 一致，避免把确认步骤计成一次
   // 错误密码尝试。未设密码或无密码时返回 false，由调用方走首次设置/空操作路径。

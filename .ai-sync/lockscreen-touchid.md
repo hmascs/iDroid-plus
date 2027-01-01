@@ -225,3 +225,26 @@
   selector 3 的已设密码标志与 selector 6 重载返回 handle 0 断言。
 - `ANDROID_NDK=/home/user/ndk/android-ndk-r29 scripts/test-host.sh build` 全部 host 测试目标编译通过；
   本机为 x86_64 无法运行 arm64 host 二进制，仍未真机验证，仅推送源码，不推送 APK。
+
+## 2027-01-02 指纹解锁：BioUnlocked 令牌覆盖 selector 9/12/42 的 ACM 句柄与空密码
+
+- 对照 24B156 `MobileKeyBag` 反汇编，`_MKBUnlockDevice`/`_MKBUnlockDeviceForACMRef` 在非空密码或
+  带 ACMRef 时走 selector 42（`_aks_verify_password_with_opts`），空密码才走 selector 9；
+  `MKBKeyBagUnlockWithACM` 走 selector 12。之前指纹匹配布置 BioUnlocked 令牌后，若系统带着
+  空密码调用 selector 42，`Keybag::verify` 会把它当成错误密码，调用 `record_failure` 撤销令牌并
+  增加失败次数；若带的是 fingerprint 对应的 16 字节 ACM 句柄，selector 9/12/42 都因软件凭证库
+  里没有该 ACM 上下文的明文密码而返回 `kReturnNotPermitted`。两条路径都会让指纹匹配成功但
+  锁屏仍解不开。
+- 修复：
+  - `kernel/sep.h` 新增 `Keybag::verify_or_bio_unlock`：当 keybag 已设密码、处于锁定态、密码长度
+    为 0 且 `bio_unlocked_active(now)` 时，消费一次性 BioUnlocked 令牌并把 keybag 置为已解锁
+    （清失败计数与退避）；否则保持 selector 42 原本的只读校验语义。
+  - `kernel/iokit.cpp`：selector 42 改用 `verify_or_bio_unlock`；selector 9/12 共用的
+    `aks_unlock_keybag_with_secret` 与 selector 42 的 ACM 分支在 `acm_unresolved` 时检查
+    `bio_unlocked_active`，令牌有效则按空密码交给 `unlock()`/`verify_or_bio_unlock()` 消费，
+    令牌无效时仍对已设密码设备 fail-closed 返回 `kReturnNotPermitted`。
+- 主机测试（`tests/host/iokittest.cpp`）：跨进程设密用例增加：锁屏→布置 BioUnlocked→selector 42
+  空密码校验成功并解锁（bits 0x15→4）；未布置令牌时 selector 42 ACM 句柄返回 `0xe00002e2` 且
+  保持锁定；布置令牌后 selector 42/12/9 的 ACM 句柄均成功消费令牌并解锁（bits 0x15→4）。
+- `scripts/test-host.sh build` 重新编译通过 `build/host/iokittest` 与 `build/host/biometrictest`
+  （x86_64 环境仍无法运行 arm64 二进制，未真机验证；仅推送源码，不推送 APK）。

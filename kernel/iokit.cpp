@@ -1029,12 +1029,17 @@ static bool aks_read_unlock_secret(uint64_t ptr, uint64_t len, bool is_acm,
 static int32_t aks_unlock_keybag_with_secret(std::vector<uint8_t> pwd, bool acm_unresolved) {
   if (acm_unresolved) {
     bool has_passcode = false;
+    bool bio_ready = false;
     {
       shm::Hold hold(g_sep->keybag_lock);
+      const uint64_t now = sep_now_seconds();
       has_passcode = sep_keybag().passcode_set();
+      bio_ready = sep_keybag().bio_unlocked_active(now);
     }
-    if (has_passcode) return aks::kReturnNotPermitted;
-    pwd.clear();  // 无密码设备：无效 ACM 句柄按空密码处理
+    // 指纹匹配后布置的 BioUnlocked 令牌没有对应 ACM 上下文里的明文密码；
+    // 此时无效 ACM 句柄按一次性空密码解锁处理，交给 unlock() 消费令牌。
+    if (has_passcode && !bio_ready) return aks::kReturnNotPermitted;
+    pwd.clear();
   }
   int32_t ret = 0;
   {
@@ -9205,21 +9210,26 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         }
         if (acm_unresolved) {
           bool has_passcode = false;
+          bool bio_ready = false;
           {
             shm::Hold hold(g_sep->keybag_lock);
+            const uint64_t now = sep_now_seconds();
             has_passcode = sep_keybag().passcode_set();
+            bio_ready = sep_keybag().bio_unlocked_active(now);
           }
-          if (has_passcode) {
+          if (has_passcode && !bio_ready) {
             out.ret = aks::kReturnNotPermitted;
             return true;
           }
-          secret.clear();  // 无密码设备：无效 ACM 句柄按空密码校验
+          // 无密码设备或 BioUnlocked 令牌生效时：无效 ACM 句柄按空密码处理。
+          secret.clear();
         }
         {
           shm::Hold hold(g_sep->keybag_lock);
           const uint64_t now = sep_now_seconds();
           const bool blocked_before = sep_keybag().backoff_seconds(now) > 0;
-          out.ret = sep_keybag().verify(sep_device_root(), secret.data(), secret.size(), now);
+          out.ret =
+              sep_keybag().verify_or_bio_unlock(sep_device_root(), secret.data(), secret.size(), now);
           out.ret = aks_map_keybag_result(out.ret, blocked_before);
           sep_keybag_save_locked();  // 失败计数与退避随状态落盘
         }

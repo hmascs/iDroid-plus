@@ -3563,6 +3563,61 @@ static void test_sep_state_across_processes() {
   expect("shared SEP: unlock restores state bits", state_bits(), 4u);
   expect("shared SEP: correct passcode verifies", verify("123456", 6), 0);
 
+  // 指纹解锁：BioUnlocked 令牌（sls=7）生效期间，MobileKeyBag 会带空密码或无法
+  // 解析的 ACM 句柄走 selector 42/12/9。它们都必须消费令牌并解锁，而不是 fail-closed
+  // 或把空密码计成一次失败尝试。
+  {
+    uint8_t* scratch = static_cast<uint8_t*>(mem);
+    const uint64_t acm_addr = pwd_addr + 16;
+    memset(scratch + 16, 0xaa, 16);
+    uint32_t count = 1, slot_len = 16;
+    uint8_t* packed = scratch + 32;
+    memcpy(packed, &count, 4);
+    memcpy(packed + 4, &slot_len, 4);
+    memcpy(packed + 8, scratch + 16, 16);
+    const uint64_t packed_addr = pwd_addr + 32;
+
+    auto lock_device = [&]() -> int32_t {
+      return call_method(conn, 8, {1}, nullptr, 0, 0).ret;
+    };
+
+    expect("shared SEP: fingerprint setup locks device", lock_device(), 0);
+    expect("shared SEP: fingerprint setup state is locked", state_bits(), 5u);
+    expect("shared SEP: arm BioUnlocked token", iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: BioUnlocked state bits", state_bits(), 5u | 0x10u);
+    expect("shared SEP: selector 42 empty passcode consumes BioUnlocked", verify("", 0), 0);
+    expect("shared SEP: selector 42 fingerprint unlock state", state_bits(), 4u);
+
+    expect("shared SEP: lock for unresolved ACM verify", lock_device(), 0);
+    expect("shared SEP: unresolved ACM verify fails without BioUnlocked",
+           call_method(conn, 42, {1, 0, packed_addr, 24, 1}, nullptr, 0, 0).ret,
+           static_cast<int32_t>(0xe00002e2));
+    expect("shared SEP: rejected unresolved ACM verify keeps lock state", state_bits(), 5u);
+    expect("shared SEP: arm BioUnlocked for ACM verify",
+           iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: selector 42 unresolved ACM consumes BioUnlocked",
+           call_method(conn, 42, {1, 0, packed_addr, 24, 1}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 42 ACM fingerprint unlock state", state_bits(), 4u);
+
+    expect("shared SEP: lock bag for unresolved ACM unlock", call_method(conn, 13, {1}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 12 unresolved ACM fails without BioUnlocked",
+           call_method(conn, 12, {1, acm_addr, 16, 1, 0}, nullptr, 0, 0).ret,
+           static_cast<int32_t>(0xe00002e2));
+    expect("shared SEP: rejected selector 12 keeps lock state", state_bits(), 5u);
+    expect("shared SEP: arm BioUnlocked for unlock_bag",
+           iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: selector 12 unresolved ACM consumes BioUnlocked",
+           call_method(conn, 12, {1, acm_addr, 16, 1, 0}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 12 ACM fingerprint unlock state", state_bits(), 4u);
+
+    expect("shared SEP: lock device for unresolved ACM unlock_device", lock_device(), 0);
+    expect("shared SEP: arm BioUnlocked for unlock_device",
+           iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: selector 9 unresolved ACM consumes BioUnlocked",
+           call_method(conn, 9, {1, acm_addr, 16, 1}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 9 ACM fingerprint unlock state", state_bits(), 4u);
+  }
+
   // 删除密码后回到无密码设备，父进程看到状态复原。
   expect("shared SEP: delete passcode", change_secret(pwd_addr, kPwdLen, 0, 0), 0);
   expect("shared SEP: deletion is visible to parent", state_bits(), 6u);
