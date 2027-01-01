@@ -59,21 +59,22 @@ inline int32_t parse_verify_request(const uint8_t* in, size_t len, VerifySecretR
     return v;
   };
   const uint32_t count = word(0);
-  if (count < 1 || count > 2) return kReturnBadArgument;
+  if (count < 1 || count > 8) return kReturnBadArgument;
   const uint32_t slot0_len = word(4);
   constexpr uint32_t kMaxSecret = 128;
   if (slot0_len > kMaxSecret) return kReturnBadArgument;
   const size_t padded0 = (static_cast<size_t>(slot0_len) + 3u) & ~size_t{3};
   if (8 + padded0 > len) return kReturnBadArgument;
   out.secret.assign(in + 8, in + 8 + slot0_len);
-  size_t at = 8 + padded0;
-  if (count == 2) {
+  if (count >= 2) {
+    const size_t at = 8 + padded0;
     if (at + 4 > len) return kReturnBadArgument;
     const uint32_t slot1_len = word(at);
-    at += 4;
-    if (slot1_len != 16 || at + 16 > len) return kReturnBadArgument;
-    out.has_acm_handle = true;
-    memcpy(out.acm_handle, in + at, 16);
+    if (slot1_len > 128 || at + 4 + slot1_len > len) return kReturnBadArgument;
+    if (slot1_len == 16) {
+      out.has_acm_handle = true;
+      memcpy(out.acm_handle, in + at + 4, 16);
+    }
   }
   return kReturnSuccess;
 }

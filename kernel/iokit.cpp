@@ -8679,13 +8679,40 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         }
         if (out.ret) return true;
       } else if (cls == "AppleKeyStore" && selector == 9) {
-        // aks_unlock_device(handle, passcode, passcode_len)：密码可由标量给出 guest 指针
-        // （scalars[1], scalars[2]）或随 inband 传入。无密码设备仍无条件成功；有密码设备
-        // 校验 Keybag 中的 verifier，失败计入阶梯退避（5 次 1 分钟、7 次 5 分钟、9 次 15 分钟、10 次 1 小时）。
+        // aks_unlock_device(handle, passcode, passcode_len, isACM)：密码可由标量给出 guest
+        // 指针（scalars[1], scalars[2]）或随 inband 传入；scalars[3] 非 0 时指针指向 16 字节
+        // ACM 凭据句柄，需要先从软件凭证库取出该上下文保存的密码。无密码设备仍无条件成功；
+        // 有密码设备校验 Keybag 中的 verifier，失败计入阶梯退避。
         std::vector<uint8_t> pwd;
         bool read_ok = true;
-        if (scalars.size() >= 3 && scalars[1] && scalars[2]) {
-          read_ok = sep_guest_read(scalars[1], scalars[2], pwd);
+        if (scalars.size() >= 3 && scalars[1]) {
+          const uint64_t ptr = scalars[1], len = scalars[2];
+          const bool is_acm = scalars.size() >= 4 && scalars[3] != 0;
+          if (!len) {
+            pwd.clear();
+          } else if (is_acm) {
+            if (len != sep::kCredentialIdSize) {
+              read_ok = false;
+            } else {
+              std::vector<uint8_t> handle;
+              if (!sep_guest_read(ptr, len, handle, sep::kCredentialIdSize)) {
+                read_ok = false;
+              } else if (!sep_scrd_get_passcode(handle.data(), pwd)) {
+                bool has_passcode = false;
+                {
+                  shm::Hold hold(g_sep->keybag_lock);
+                  has_passcode = sep_keybag().passcode_set();
+                }
+                if (has_passcode) {
+                  out.ret = aks::kReturnCredentialNotFound;
+                  return true;
+                }
+                pwd.clear();
+              }
+            }
+          } else {
+            read_ok = sep_guest_read(ptr, len, pwd);
+          }
         } else if (!inband.empty()) {
           if (inband.size() <= sep::kMaxPasscode)
             pwd.assign(inband.begin(), inband.end());
@@ -8702,11 +8729,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (out.ret) return true;
         aks_publish_lock_state();
       } else if (cls == "AppleKeyStore" && selector == 15) {
-        // aks_change_secret / set passcode：11 或 12 个标量
-        //   handle, s1, s2, old(ptr,len), new(ptr,len), blob(ptr,len), pair4(ptr,len), [options]
+        // aks_change_secret / set passcode：7..12 个标量（真实 libaks 会要求 1 个标量输出）
+        //   handle, s1, s2, old(ptr,len), new(ptr,len), [blob(ptr,len)], [pair4(ptr,len)],
+        //   [options]
         // options bit2（0x4）时 old/new 按 16 字节 ACM 凭据句柄解释，从软件凭证库取密码。
-        if (async || scalar_out != 0 ||
-            (scalars.size() != 11 && scalars.size() != 12)) {
+        if (async || scalars.size() < 7 || scalars.size() > 12) {
           out.ret = kIOReturnBadArgument;
           return true;
         }
@@ -8729,12 +8756,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           if (!sep_guest_read(ptr, len, secret, sep::kMaxPasscode)) return kIOReturnBadArgument;
           return int32_t{0};
         };
-        // blob / pair4 只校验指针范围，不参与当前软件模型的密码派生。
-        if ((scalars[8] && !vm::range_in_guest(scalars[7], scalars[8])) ||
-            (scalars[10] && !vm::range_in_guest(scalars[9], scalars[10]))) {
-          out.ret = kIOReturnBadArgument;
-          return true;
-        }
+        // blob / pair4 等附加字段不参与当前软件模型的密码派生，按真实 libaks 的调用约定忽略。
         std::vector<uint8_t> old_pwd, new_pwd;
         int32_t rr = read_secret(scalars[3], scalars[4], old_pwd);
         if (!rr) rr = read_secret(scalars[5], scalars[6], new_pwd);
@@ -8763,38 +8785,114 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             std::vector<uint8_t> bio_out;
             sep_transact(sep::kEndpointSbio, sep::kSbioDelete, nullptr, 0, bio_out);
           }
+          // libaks 的 change-secret 事务从标量输出取得临时句柄；单用户软件模型直接回显
+          // 当前键袋句柄，后续 kAKSChangeSecretEpilogue 也按同一句柄成功完成。
+          if (scalar_out >= 1) oscal[0] = scalars[0];
           aks_publish_lock_state();
         }
         inband_out = 0;
         if (out.ret) return true;
+      } else if (cls == "AppleKeyStore" && selector == 105) {
+        // kAKSChangeSecretEpilogue：selector 15 已原子提交新密码校验器，收尾步骤直接成功。
+        if (async || inband_out != 0) {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        scalar_out = 0;
+        out.ret = 0;
+        return true;
       } else if (cls == "AppleKeyStore" && selector == 42) {
-        // aks_verify_password：inband 为 libaks 的 packed 布局
-        //   [u32 count][u32 slot0Len][slot0 padded 4B][u32 slot1Len=16][16B ACM handle]
-        // 只校验密码并更新失败计数/退避；成功且带 ACM 句柄时标记该上下文在 300 秒内可复用。
-        if (scalar_out != 0 || inband.empty()) { out.ret = kIOReturnBadArgument; return true; }
-        aks::VerifySecretRequest vr;
-        const int32_t pr = aks::parse_verify_request(
-            reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), vr);
-        if (pr) { out.ret = pr; return true; }
-        std::vector<uint8_t> secret = vr.secret;
-        if (vr.has_acm_handle && secret.empty()) {
-          std::vector<uint8_t> cred;
-          if (!sep_scrd_get_passcode(vr.acm_handle, cred)) {
-            out.ret = aks::kReturnCredentialNotFound;
+        // aks_verify_password_with_opts：5 个标量
+        //   handle, isMemento, packedPtr, packedLen, isACM
+        // packed 布局：[u32 count][u32 slot0Len][slot0 padded 4B][u32 slot1Len][slot1]。
+        // 兼容旧 inband 传法；isACM 时 slot0 是 16B ACM 句柄，否则 slot0 是原始密码、
+        // slot1（若为 16B）是成功后暂存密码的 ACM 句柄。
+        scalar_out = 0;
+        std::vector<uint8_t> packed;
+        const bool is_acm = scalars.size() >= 5 && scalars[4] != 0;
+        if (scalars.size() >= 4 && scalars[2] && scalars[3]) {
+          if (scalars[3] > 1024 ||
+              !sep_guest_read(scalars[2], scalars[3], packed, 1024)) {
+            out.ret = kIOReturnBadArgument;
             return true;
           }
-          secret = std::move(cred);
+        } else if (!inband.empty()) {
+          packed.assign(inband.begin(), inband.end());
+        } else {
+          out.ret = kIOReturnBadArgument;
+          return true;
+        }
+        aks::VerifySecretRequest vr;
+        const int32_t pr = aks::parse_verify_request(packed.data(), packed.size(), vr);
+        if (pr) { out.ret = pr; return true; }
+        std::vector<uint8_t> secret;
+        uint8_t verified_handle[16] = {};
+        bool has_verified_handle = false;
+        bool stash_handle = false;
+        if (is_acm) {
+          // ACM 模式：slot0 必须是 16 字节凭据句柄；查不到且设备已设密码即认证失败。
+          if (vr.secret.size() != sep::kCredentialIdSize) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          memcpy(verified_handle, vr.secret.data(), sep::kCredentialIdSize);
+          has_verified_handle = true;
+          if (!sep_scrd_get_passcode(verified_handle, secret)) {
+            bool has_passcode = false;
+            {
+              shm::Hold hold(g_sep->keybag_lock);
+              has_passcode = sep_keybag().passcode_set();
+            }
+            if (has_passcode) {
+              out.ret = aks::kReturnCredentialNotFound;
+              return true;
+            }
+            secret.clear();
+          }
+        } else {
+          secret = vr.secret;
+          if (secret.empty() && vr.has_acm_handle) {
+            // 旧 inband 兼容：slot0 为空、slot1 携带 ACM 句柄。
+            memcpy(verified_handle, vr.acm_handle, sep::kCredentialIdSize);
+            has_verified_handle = true;
+            if (!sep_scrd_get_passcode(verified_handle, secret)) {
+              bool has_passcode = false;
+              {
+                shm::Hold hold(g_sep->keybag_lock);
+                has_passcode = sep_keybag().passcode_set();
+              }
+              if (has_passcode) {
+                out.ret = aks::kReturnCredentialNotFound;
+                return true;
+              }
+            }
+          } else if (vr.has_acm_handle && !secret.empty()) {
+            memcpy(verified_handle, vr.acm_handle, sep::kCredentialIdSize);
+            has_verified_handle = true;
+            stash_handle = true;
+          }
         }
         {
           shm::Hold hold(g_sep->keybag_lock);
           out.ret = sep_keybag().verify(sep_device_root(), secret.data(), secret.size(), sep_now_seconds());
           sep_keybag_save_locked();  // 失败计数与退避随状态落盘
         }
-        if (out.ret == sep::kOk && vr.has_acm_handle) {
-          std::vector<uint8_t> req(sep::kCredentialIdSize + 16);
-          memcpy(req.data(), vr.acm_handle, sep::kCredentialIdSize);
+        if (out.ret == sep::kOk && has_verified_handle) {
           const uint64_t now = sep_now_seconds();
           const uint64_t ttl = sep::kVerifiedPassphraseTtl;
+          if (stash_handle) {
+            // 把本次验证通过的密码写入该 ACM 上下文（类型 5），后续 isACM 解锁可直接取用。
+            std::vector<uint8_t> set_req(sep::kCredentialIdSize + 4 + secret.size());
+            memcpy(set_req.data(), verified_handle, sep::kCredentialIdSize);
+            const uint32_t cred_type = sep::kCredTypePasscode;
+            memcpy(set_req.data() + sep::kCredentialIdSize, &cred_type, 4);
+            if (!secret.empty())
+              memcpy(set_req.data() + sep::kCredentialIdSize + 4, secret.data(), secret.size());
+            std::vector<uint8_t> ignored;
+            sep_transact(sep::kEndpointScrd, sep::kScrdSet, set_req.data(), set_req.size(), ignored);
+          }
+          std::vector<uint8_t> req(sep::kCredentialIdSize + 16);
+          memcpy(req.data(), verified_handle, sep::kCredentialIdSize);
           memcpy(req.data() + sep::kCredentialIdSize, &now, 8);
           memcpy(req.data() + sep::kCredentialIdSize + 8, &ttl, 8);
           std::vector<uint8_t> scrd_out;

@@ -145,3 +145,10 @@
   - `kernel/iokit.cpp` `case 2850/2869`：`interest_node` 在 `kIoObject` 时取 `node`，在 `kIoConnect` 时取 `conn->node`；当它为 `AppleKeyStore` 且 `type == "IOGeneralInterest"` 时，不管调用来自服务对象还是用户客户端连接，都创建 `g_interest` 记录（`c.node = interest_node`）并调用 `ensure_keybag_watcher(keybag_seen)`。
   - `kernel/ipc.h` / `kernel/ipc.cpp`：新增 `io_interest_create_connect(wake_port, connect)`，为 IOConnect 注册分配 `kobj = kIoConnect` 的服务引用端口，使 `aks_notify_lock_state()` 的 `io_interest_notify` 回调 `service` 参数仍是同一个用户客户端连接对象；`tests/host/iokittest.cpp` 补充对应桩函数。
   - 本地 `ANDROID_NDK=/home/user/ndk/android-ndk-r29 scripts/test-host.sh build` 已通过；待 CI 构建新 APK 后再交付真机验证。
+
+## 2027-01-01 passcode IOKit ABI 修复（27.2.1）
+- 用户反馈：关闭 Touch ID 时锁屏密码仍不可用。核对真实 libaks/AppleKeyStore 调用约定后发现三处阻断：
+  - selector 15（change secret）真实调用要求至少 1 个标量输出并返回 tempHandle；旧实现要求 `scalar_out == 0`，直接 BadArgument，导致设置/修改/删除密码失败。现接受 7..12 个标量，成功时回显句柄，并支持收尾 selector 105（0x69）成功返回。
+  - selector 9（unlock device）第 4 个标量 `isACM` 非 0 时密码指针是 16 字节 ACM 凭据句柄；旧实现把它当成 16 字节原始密码校验，导致密码解锁永远失败并累计退避。现按句柄从软件凭证库取密码；无密码设备且句柄未命中时按空密码处理。
+  - selector 42（verify password）真实调用通过 5 个标量 `handle,isMemento,packedPtr,packedLen,isACM` 传 packed 指针；旧实现只读 inband 而拒绝真实调用。现支持标量指针与旧 inband 两种来源，按 isACM 解析 slot0 句柄 / 原始密码，并在非 ACM 且 slot1 为 16B 时验证成功后暂存密码，兼容可变 slot1 长度与最多 8 个 slot。
+- 影响：设置密码、锁屏密码解锁、关闭/开启指纹时的密码回退都经过以上路径；这是“没开指纹密码也不可用”的直接原因，与 Touch ID 白屏问题相互独立。
