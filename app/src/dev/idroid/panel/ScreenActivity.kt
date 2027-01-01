@@ -34,7 +34,9 @@ import dev.idroid.panel.ui.IdroidTheme
 import dev.idroid.panel.ui.LocalAppLayout
 import dev.idroid.panel.ui.LocalGlassStrength
 import dev.idroid.panel.ui.LocalGlassTier
+import dev.idroid.panel.ui.LocalReduceMotion
 import dev.idroid.panel.ui.Palette
+import dev.idroid.panel.ui.reduceMotionEnabled
 import dev.idroid.panel.ui.ScreenNotices
 
 /** An activity drawn with Compose: in the app's language and colours, and up to the screen's edges. */
