@@ -3406,7 +3406,7 @@ static void test_sep_state_across_processes() {
     if (bad) memcpy(bad, "000000", 6);
     expect("shared SEP: change-secret with wrong old passcode",
            bad ? change_secret(bad_addr, 6, pwd_addr, kPwdLen) : 1,
-           static_cast<int32_t>(0xe007c006));
+           static_cast<int32_t>(0xe00002ce));
     expect("shared SEP: failed change-secret locks keybag", state_bits(), 5u);
     const std::string store =
         std::string(path::root()) + "/private/var/db/idroid/sep-keybag.bin";
@@ -3424,7 +3424,7 @@ static void test_sep_state_across_processes() {
 
   // 失败校验的锁定状态与失败计数也在共享 keybag 里。
   expect("shared SEP: wrong passcode rejected", verify("000000", 6),
-         static_cast<int32_t>(0xe007c006));
+         static_cast<int32_t>(0xe00002ce));
   expect("shared SEP: failed verify locks keybag", state_bits(), 5u);
   expect("shared SEP: selector 9 unlocks with passcode",
          call_method(conn, 9, {1, pwd_addr, kPwdLen}, nullptr, 0, 0).ret, 0);

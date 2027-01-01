@@ -684,7 +684,14 @@ constexpr size_t kCredentialMaxBytes = 128;
 constexpr size_t kMaxCredentialContexts = 32;
 constexpr uint64_t kVerifiedPassphraseTtl = 300;  // 与公开 ACM 实现一致的策略复用窗口
 constexpr uint32_t kCredTypePasscode = 5;
+// 0x7：ManagedConfiguration 的 MCExtractablePasscodeContextWrapper；profiled 在设置/修改
+// 密码时通过 ACMContextSetData(type=7) 写入新密码，libaks change-secret 再按 ACM 句柄读取。
+constexpr uint32_t kCredTypePasscodeExtractable = 7;
 constexpr uint32_t kCredTypePasscodeAlt = 13;  // 0xd：libaks credential handle 的取数类型
+inline bool is_passcode_cred_type(uint32_t type) {
+  return type == kCredTypePasscode || type == kCredTypePasscodeExtractable ||
+         type == kCredTypePasscodeAlt;
+}
 
 struct CredentialContext {
   bool used = false;
@@ -730,12 +737,17 @@ class CredentialVault {
   }
 
   // len == 0 清空该上下文保存的凭据；超过上限或类型无效时拒绝。
+  // 类型 5/7 都是密码载体：PreBoard 在无密码设备上可能写入零长度安全缓冲区，不能让它
+  // 抹掉同一上下文里已存在的真实密码；非空写入则在 5/7 间按密码类别名覆盖保存。
   bool set(const uint8_t id[kCredentialIdSize], uint32_t type, const uint8_t* data, size_t len) {
     if (len > kCredentialMaxBytes) return false;
     if (len && !data) return false;
     const int idx = find(id);
     if (idx < 0) return false;
     CredentialContext& c = ctxs_[idx];
+    if (is_passcode_cred_type(type) && len == 0 && c.len > 0 && is_passcode_cred_type(c.type)) {
+      return true;
+    }
     memset(c.data, 0, sizeof c.data);
     c.len = 0;
     c.type = type;
@@ -753,17 +765,23 @@ class CredentialVault {
     const int idx = find(id);
     if (idx < 0) return false;
     const CredentialContext& c = ctxs_[idx];
-    if (c.len == 0 || c.type != type || c.len > out_cap || !out) return false;
+    const bool same = c.type == type;
+    const bool pass_alias = is_passcode_cred_type(c.type) && is_passcode_cred_type(type);
+    if (c.len == 0 || !(same || pass_alias) || c.len > out_cap || !out) return false;
     memcpy(out, c.data, c.len);
     out_len = c.len;
     return true;
   }
 
-  // 密码类凭据查询：先按类型 5（passcode），再按类型 13（libaks 的备选取数类型）。
+  // 密码类凭据查询：类型 5（passcode）、7（MC extractable passcode）与 13（libaks 备选）。
   bool get_passcode(const uint8_t id[kCredentialIdSize], uint8_t* out, size_t out_cap,
                     size_t& out_len) const {
-    return get(id, kCredTypePasscode, out, out_cap, out_len) ||
-           get(id, kCredTypePasscodeAlt, out, out_cap, out_len);
+    static constexpr uint32_t kTypes[] = {kCredTypePasscode, kCredTypePasscodeExtractable,
+                                          kCredTypePasscodeAlt};
+    for (uint32_t t : kTypes) {
+      if (get(id, t, out, out_cap, out_len)) return true;
+    }
+    return false;
   }
 
   // 验证成功后标记该上下文在 ttl 秒内可复用（对应 ACM 的策略复用窗口）。
@@ -811,7 +829,7 @@ class CredentialVault {
     const int idx = find(id);
     if (idx < 0) return false;
     CredentialContext& c = ctxs_[idx];
-    if (type == 0 || type == c.type || type == 1 || type == 2 || type == kCredTypePasscode) {
+    if (type == 0 || type == c.type || type == 1 || type == 2 || is_passcode_cred_type(type)) {
       memset(c.data, 0, sizeof c.data);
       c.len = 0;
       c.type = 0;

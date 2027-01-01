@@ -40,6 +40,10 @@ constexpr int32_t kReturnPolicyError = static_cast<int32_t>(0xe007c008);
 constexpr int32_t kReturnPolicyInvalid = static_cast<int32_t>(0xe007c009);
 constexpr int32_t kReturnDecodeError = static_cast<int32_t>(0xe007c013);
 constexpr int32_t kReturnCredentialNotFound = static_cast<int32_t>(0xe007c01a);
+// 23G90/24B156 contract: wrong passcode is kIOReturnNotReadable, which MobileKeyBag
+// converts to its passcode-failed result; unresolved ACM handles fail closed.
+constexpr int32_t kReturnWrongPasscode = static_cast<int32_t>(0xe00002ce);
+constexpr int32_t kReturnNotPermitted = static_cast<int32_t>(0xe00002e2);
 
 // libaks kAKSVerifyPassword (selector 42) packed input:
 //   [u32 count][u32 slot0Len][slot0 bytes padded to 4B]

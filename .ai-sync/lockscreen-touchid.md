@@ -152,3 +152,13 @@
   - selector 9（unlock device）第 4 个标量 `isACM` 非 0 时密码指针是 16 字节 ACM 凭据句柄；旧实现把它当成 16 字节原始密码校验，导致密码解锁永远失败并累计退避。现按句柄从软件凭证库取密码；无密码设备且句柄未命中时按空密码处理。
   - selector 42（verify password）真实调用通过 5 个标量 `handle,isMemento,packedPtr,packedLen,isACM` 传 packed 指针；旧实现只读 inband 而拒绝真实调用。现支持标量指针与旧 inband 两种来源，按 isACM 解析 slot0 句柄 / 原始密码，并在非 ACM 且 slot1 为 16B 时验证成功后暂存密码，兼容可变 slot1 长度与最多 8 个 slot。
 - 影响：设置密码、锁屏密码解锁、关闭/开启指纹时的密码回退都经过以上路径；这是“没开指纹密码也不可用”的直接原因，与 Touch ID 白屏问题相互独立。
+
+## 2027-01-01 密码仍不可用：type=7 ACM 密码凭据 + options 位/返回码修正（27.2.1）
+
+- 用户实测 `19bcc2c2c` 后密码仍不可用。对照真实 24B156 libaks/MobileKeyBag 与 23G90 hackios 实现，发现上一版虽接通了 selector 9/15/42 的调用形态，但三处语义仍与真机不一致：
+  1. **密码写入 ACM 的类型是 7，不是 5**：`profiled`/ManagedConfiguration 通过 `ACMContextSetData(type=7)`（MCExtractablePasscodeContextWrapper）保存新密码，随后 `MKBKeyBagChangeSecretWithACM` 以 selector 15 `options=4` 把该 16B ACM 句柄交给 AKS。我们的 `sep_scrd_get_passcode` 只查 5/13，且软件凭据库单槽只保存一种类型，导致句柄查不到、`newSecret` 解析失败，设置密码被拒。现把类型 5/7/13 统一视为密码载体别名：`CredentialVault::get` 跨类型别名命中，`get_passcode` 依次查询 5/7/13，空长度 type=5/7 安全缓冲区不再抹掉已有密码；`sep_scrd_get_passcode` 也补上 type 7。
+  2. **selector 15 的 options 位含义**：bit0（0x1）表示 oldSecret 是 16B ACM/memento 句柄，bit2（0x4）表示 newSecret 是 16B ACM 句柄（keybagd 改密/关闭密码时可能两段都是句柄且只有 bit2）。旧代码只要 bit2 就把 old/new 都当句柄，且句柄查不到时直接 `CredentialNotFound`。现按位分别解析；old 仅 bit2 且长度为 16 时先探测 ACM 句柄，查不到再回退原始字节；new 为 ACM 句柄时查不到 fail-closed 返回 `NotPermitted`，不再把句柄字节当密码；无密码设备的无效旧句柄按空旧密码处理。
+  3. **返回码不符合 MobileKeyBag 映射**：错误密码应返回 `kIOReturnNotReadable (0xe00002ce)`（MKB 映射为密码错误），退避中返回 `kReturnPolicyError (0xe007c008)`（MKB 映射为 DeviceIsBlocked），未解析 ACM 句柄返回 `kIOReturnNotPermitted (0xe00002e2)`。旧版返回 `0xe007c006` 会被 MKB 当成 Unexpected error（-1），UI 既不能正确提示错误密码也不走标准退避；现 selector 9/15/42 统一按 `blocked_before` 和 `kAuthFailed` 映射。`MobileKeyBag.__MKBVerifyPasswordWithContext` 对 `0xe007c015` 的 ACM 重试分支仅作为“需要 ACM 上下文”的特殊返回，软件模型不返回该码。
+- 兼容性处理：selector 42 仍保留旧 inband-only（标量数 < 5）的 slot0 空+slot1 句柄兼容，但真实 5 标量 ABI 只把 slot1 当验证后挂载密码的 ACM 上下文；selector 42 非 ACM 验证成功后仍按 slot1 写回 type 5 并 `MarkVerified`。
+- 补齐 27.2.1 ACM 客户端可能用到的命令：`0x0d ContainsPassphraseCredentialWithPurpose`、`0x10 RemovePassphraseCredentialsByPurposeAndScope`、`0x35 LibCall_ACMContextCopyData`（keybagd 改密时复制凭据），并让 `0x28 ContextSetData` 的 dataType 与 GetData 一致地取低 16 位。
+- 本地验证：`akstest`、`septest`、`acmtest`、`biometrictest` 均通过（`SEP_TESTS_DONE failures=0` 等）；`kernel/iokit.cpp` 通过 g++ 语法检查；`tests/host/iokittest.cpp` 中旧错误码断言更新为 `0xe00002ce`。
