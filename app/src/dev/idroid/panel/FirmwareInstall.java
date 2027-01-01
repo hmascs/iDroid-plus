@@ -199,6 +199,8 @@ final class FirmwareInstall {
             }
             if (device.iphone()) PhoneSystems.finishedInstall(context, release.build);
             finishCleanup(release, firmware, tree);
+            if (upgrade != null && device.iphone())
+                PhoneSystems.afterUpgrade(context, home, release.build);
             status.done = total();
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");

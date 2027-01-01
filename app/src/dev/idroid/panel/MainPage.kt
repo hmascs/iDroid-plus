@@ -107,10 +107,10 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
                     status.phase == FirmwareInstall.Phase.RUNNING || running -> Mark.BUSY
                     else -> Mark.NEXT
                 },
-                enabled = !DownloadService.running(),
+                enabled = !DownloadService.running() && !DownloadService.cleaning() && !systemBusy,
                 keywords = "system install pending 安装 取消",
             ) {
-                if (!DownloadService.running()) {
+                if (!DownloadService.running() && !DownloadService.cleaning() && !systemBusy) {
                     Dialogs.builder(a)
                         .setTitle(a.getString(R.string.settings_system_pending_title, version))
                         .setMessage(detail)

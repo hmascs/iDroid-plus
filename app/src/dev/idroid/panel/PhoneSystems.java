@@ -193,6 +193,32 @@ final class PhoneSystems {
         if (build.equals(pendingInstall(c))) prefs(c).edit().remove(key(c, INSTALL)).commit();
     }
 
+    /**
+     * After an in-place upgrade of an extra slot, rename its directory to the new build so
+     * the old build key no longer hides a reinstall of that system. The original root keeps
+     * the empty key. Runs after the upgraded root is published and cleaned up.
+     */
+    static void afterUpgrade(Context c, File oldHome, String newBuild) {
+        if (!validKey(newBuild) || newBuild.isEmpty()) return;
+        String active = activeKey(c);
+        if (active.isEmpty()) return;
+        File base = base(c);
+        File current = slotIn(base, active);
+        if (!current.equals(oldHome) || !installedAt(current)) return;
+        String target = newBuild;
+        File dest = slotIn(base, target);
+        for (int n = 2; dest.exists(); n++) {
+            target = newBuild + "-" + n;
+            dest = slotIn(base, target);
+        }
+        if (!current.renameTo(dest)) return;
+        if (!prefs(c).edit().putString(key(c, ACTIVE), target).commit()) {
+            // Keep the files reachable even if the preference could not be written.
+            if (dest.renameTo(current)) return;
+            prefs(c).edit().putString(key(c, ACTIVE), target).apply();
+        }
+    }
+
     /** Makes another installed system the one that boots next. Caller stops the guest first. */
     static void select(Context c, String key) throws IOException {
         if (!validKey(key) || !installedAtKey(c, key))
