@@ -1916,6 +1916,9 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
       static const char* const fp_procs[] = {
           "installd", "installcoordinationd", "com.apple.MobileInstallationHelperService",
           "MobileInstallationHelperService", "mobile_installation_helper",
+          // Other roles implemented by the same idroid-fphooks.dylib (inject_fp26.c):
+          // FPDVolume HFSX->APFS/Home-role shim and the Files UI extension guard.
+          "fileproviderd", "LocalStorageFileProvider", "com.apple.DocumentManager.Service",
       };
       const char* custom_base = strrchr(path_buf, '/');
       custom_base = custom_base ? custom_base + 1 : path_buf;
