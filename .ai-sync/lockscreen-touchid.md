@@ -97,3 +97,6 @@
 - 代码已于此前合并上游 `tiann/iDroid` `v0.15.1`（`666fa2a1`，见 `git merge-base --is-ancestor v0.15.1 HEAD`），源码包含 0.15.1。
 - APK 的 `versionName` 由 `scripts/build-apk.sh` 的 `git describe --tags --match 'v[0-9]*' --match 'upstream-v[0-9]*'` 生成。`origin` 远端此前只有到 `v0.11.1` 的旧标签（上游 `v0.12.0`–`v0.15.1` 标签未推送到 `hmascs/iDroid-plus`），CI 的 `fetch-depth: 0` 只能看到 `v0.11.0-main-225b97c`，于是把基于 0.15.1 的提交显示成 `0.11.0-main-225b97c-…`。这不是代码退回 0.11。
 - 已补推 `v0.12.0`、`v0.13.0`、`v0.14.0`、`v0.14.1`、`v0.15.0`、`v0.15.1` 标签到 `origin`；后续 APK 构建版本名将显示为 `0.15.1-<提交数>-g<sha>`，versionCode 继续按提交数递增。
+
+- CI 结果（head `dc11e213`，APK run `53088745951`，https://github.com/hmascs/iDroid-plus/actions/runs/53088745951）：`ios-kept` ✅、`build` ✅；日志 `build-apk.sh: version 0.15.1-204-g46f8a109 (2583)`，签名证书 `72:D7:27:…:30:A7`；artifact `iDroid-plus-46f8a109`（122,759,448 字节）已下载，APK 127,773,958 字节，sha256 `a256c5f9494715398193ecae925f4e063a22f5110c76be6433cb5cb32ad6de16`（与 `.sha256` 一致），`keytool -printcert -jarfile` 证书指纹一致；`assets/touchid/libBKDM1.dylib`（169,648 字节）存在。APK 已复制到对话目录 `iDroid-plus-46f8a109.apk` + `.sha256`。
+- 本轮应用改动（启动不提示 27.3 升级、设置内可选并警告、默认 27.2.1、新装默认 27.2.1）已包含在该 APK 中；Test run `53088745941` 的 `checks` 仍为 main 既有红（`R.string.*`/`Notices` 桩类缺失），`plan`/`build-ikernel`/`fwprep` 通过，`build-host`/`guest` 结果以该 run 页面为准。
