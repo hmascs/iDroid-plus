@@ -624,6 +624,7 @@ type cameraLayout struct {
 	video, photo, videoStub, photoStub, mode, modeStub              cameraSite
 	format, formatStub, initial, menu, front4K, frontReno           cameraSite
 	filter, shouldSwitch, fourK                                     cameraSite
+	front4K24, front4K60, frontReno4K24, frontReno4K60              cameraSite
 	graph, configuration, epilogue, tripleSupported, videoSupported uint64
 	videoIvar, photoIvar, wideIvar                                  uint32
 }
@@ -648,6 +649,10 @@ var camera272 = cameraLayout{
 	menu:            cameraSite{0x1BF326BC8, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
 	front4K:         cameraSite{0x1BF3D1AB8, "535bcc2840f4eedca036faaf10134b2a32974230d03200984e2543a2c1fff5fc"},
 	frontReno:       cameraSite{0x1BF3D2404, "5bbeb73b40b72538b21d23daaa42b863e30f486836a30caaf3cec71a33c03530"},
+	front4K24:       cameraSite{0x1BF3D1AA8, "32852d465b123509d5b937566c51191e8b3e1d48df3614b4ab8f403a6554cb39"},
+	front4K60:       cameraSite{0x1BF3D1AD0, "6a4f1a962f868613e6936806601aa97f462be4272d6039e73d901c7f9868c768"},
+	frontReno4K24:   cameraSite{0x1BF3D23FC, "99e95b2d624118baf7db5d5e8af7351227463c455833d39b4656589df43e1c0c"},
+	frontReno4K60:   cameraSite{0x1BF3D240C, "3c1d9683ad0327d6ec6b16fd5d87e7ee5613610280c3cc0d70c623fe29971143"},
 	filter:          cameraSite{0x1BF2AA580, "fa6300aa1040430cd106e397954ba77086c394cb1de4bcc718240e2d6090dfc9"},
 	shouldSwitch:    cameraSite{0x1BF326D84, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
 	fourK:           cameraSite{0x1BF3CAA3C, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
@@ -681,6 +686,10 @@ var camera273 = cameraLayout{
 	menu:            cameraSite{0x1C0590C1C, "3c816572e3ed4c734f785d00c933e94ac57d2c712bb564142098f7e81849d960"},
 	front4K:         cameraSite{0x1C064527C, "a33cb409793fd02f49e855211168adf6683a1a7f696ba9b7cf82986156831304"},
 	frontReno:       cameraSite{0x1C0645C28, "f5edf695d284d85f0a83bc9ef3be3733c638700d096ec797bb431b97f8f90d5e"},
+	front4K24:       cameraSite{0x1C064526C, "34022679393051aa5f37ac6aa6d2c8fd0d27144e12264aa2081080691ae62a6e"},
+	front4K60:       cameraSite{0x1C0645294, "20243481d3a2d7b2270aac9d7fd1b1dc90dc89c7ef8feddb22c6c04b582912ac"},
+	frontReno4K24:   cameraSite{0x1C0645C20, "769e9706abee71bb5dd5cec953a02c6bea0bd40c70708321f9ccf37ef2c4af70"},
+	frontReno4K60:   cameraSite{0x1C0645C30, "8cb607fb3b0817a8f130c5ae62289c7c784aac613cab79465a42b7f25c0f766f"},
 	filter:          cameraSite{0x1C0521720, "a6bd9a4b0b23a8f165e6ab229cb7c3c5eb0a239cf360eeda538b089ce8848aa4"},
 	shouldSwitch:    cameraSite{0x1C0590DD8, "8a405df21b3ca6dcc6444e7cdb197382def9a4532625020442cb0f2917409993"},
 	fourK:           cameraSite{0x1C063E064, "fa69285c8fe99ce3eacb700ad30f117f2df9484ea328726d30ec1d955dd76bb4"},
@@ -706,8 +715,21 @@ func (t cameraSite) patch(words []uint32) codePatch {
 // asks NO where there is no inventory at all. Every target is identified by the SHA-256 of
 // the bytes each patch replaces; the replacement words below are this repository's own.
 func (t cameraLayout) camera4kPatches(p cameraPatchParams) []codePatch {
+	// The front camera has no 4K YUV stream in the Camera2 inventory: its profile has no
+	// UHD30 format, so CameraUI must not offer 4K there either. All of the model's front
+	// 4K capability getters (24/30/60 fps, plus the Reno aliases) answer from flags that say
+	// YES. In particular, leaving 4K60 on makes CameraUI try to switch to the front camera
+	// in the back camera's 4K60 video format, which the bridged front stream cannot satisfy.
+	front4K := []codePatch{
+		t.front4K.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.frontReno.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.front4K24.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.front4K60.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.frontReno4K24.patch([]uint32{0x52800000, 0xD65F03C0}),
+		t.frontReno4K60.patch([]uint32{0x52800000, 0xD65F03C0}),
+	}
 	if !p.video4k30 {
-		return []codePatch{t.fourK.patch([]uint32{0x52800000, 0xD65F03C0})}
+		return append([]codePatch{t.fourK.patch([]uint32{0x52800000, 0xD65F03C0})}, front4K...)
 	}
 	// CameraUI's format menu lists every resolution and frame rate found among the supported
 	// configurations, independent of the current selection. Filter the menu choices while
@@ -753,18 +775,11 @@ func (t cameraLayout) camera4kPatches(p cameraPatchParams) []codePatch {
 		0x52800000,                        // mov w0, #0
 		branch(filterStub+0x7C, epilogue), // b epilogue
 	}
-	patches := []codePatch{
-		// The front camera has no 4K YUV stream in the Camera2 inventory: its profile has no
-		// UHD30 format, so CameraUI must not offer 4K there either. Both front 4K30 capability
-		// getters answer from one flag of the model's capability set, which says YES:
-		// -[CAMCaptureCapabilities isFront4k30VideoSupported] and
-		// -[CAMCaptureCapabilities _isFrontReno4k30VideoSupported].
-		t.front4K.patch([]uint32{0x52800000, 0xD65F03C0}),
-		t.frontReno.patch([]uint32{0x52800000, 0xD65F03C0}),
+	patches := append(front4K,
 		// The digest covers all 32 replaced words, not just the zoom stubs' first eight.
 		t.filter.patch(stub),
 		t.shouldSwitch.patch([]uint32{branch(shouldSwitch, filterStub)}),
-	}
+	)
 	return patches
 }
 

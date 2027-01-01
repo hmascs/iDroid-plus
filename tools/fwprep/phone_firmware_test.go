@@ -89,7 +89,7 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 			}
 		}
 		selectCodePatches(dir)
-		if activeCacheUUID != tc.uuid || len(activePatches) != tc.static+21 {
+		if activeCacheUUID != tc.uuid || len(activePatches) != tc.static+25 {
 			t.Fatalf("%s: selected %d sites for %s", tc.build, len(activePatches), activeCacheUUID)
 		}
 		used := map[uint64]codePatch{}
@@ -189,8 +189,8 @@ func TestPhone18SharedCache(t *testing.T) {
 func TestPhonePlusInstallTargets(t *testing.T) {
 	for _, tc := range []struct {
 		build, version, system, cryptex, app string
-		size                               int64
-		treeSize                           uint64
+		size                                 int64
+		treeSize                             uint64
 	}{
 		{"22G100", "18.6.2", "043-19423-102.dmg.aea", "043-19182-102.dmg.aea", "043-18958-102.dmg", 9177265316, 48757},
 		{"24B156", "27.2.1", "141-10147-223.dmg.aea", "141-10943-234.dmg.aea", "141-08824-252.dmg", 11434857900, 49433},
