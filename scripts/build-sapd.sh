@@ -127,6 +127,8 @@ build_android() {
     export AR_aarch64_linux_android="$ndk_bin/llvm-ar"
     export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$cc_wrap"
     export SAPD_UNICORN_LIB="$u_build/libunicorn.a"
+    # Android 15+ requires 16 KiB ELF segment alignment; build-apk.sh verifies every .so.
+    export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384"
     cargo build --release --target aarch64-linux-android
   )
   cp tools/sapd/target/aarch64-linux-android/release/sapd "$ROOT/build/android/sapd"
