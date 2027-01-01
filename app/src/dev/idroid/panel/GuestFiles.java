@@ -133,8 +133,9 @@ final class GuestFiles {
         appStoreLogin(c, root);
         // Package LaunchDaemons are now managed dynamically at runtime by idroid-daemon;
         // fwprep job still cleans up any legacy synthetic entries from older boots.
+        boolean older = device == Device.PHONE && Device.olderIOS(c);
         boolean jobsReady = daemonJobs(c, root, false,
-                device == Device.PHONE ? (islandFill ? "yes" : "no") : null,
+                device == Device.PHONE && !older ? (islandFill ? "yes" : "no") : null,
                 device == Device.PHONE ? (lockScreen ? "yes" : "no") : null);
         if (!jobsReady && CarPlay.enabled(c)) {
             Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
@@ -143,7 +144,7 @@ final class GuestFiles {
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
-        if (device == Device.PHONE) dynamicIsland(c, root, island);
+        if (device == Device.PHONE && !older) dynamicIsland(c, root, island);
         if (enableCamera) {
             camera(c, root);
         }
@@ -503,7 +504,7 @@ final class GuestFiles {
      * exists; otherwise the new lens list would need an extra iOS restart to reach CameraUI.
      */
     private static void cameraCache(Context c, File root) {
-        if (Device.current(c) != Device.PHONE) return;
+        if (Device.current(c) != Device.PHONE || Device.olderIOS(c)) return;
         File cache = new File(root,
                 "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
         if (!new File(cache, "dyld_shared_cache_arm64e").isFile())
@@ -787,7 +788,7 @@ final class GuestFiles {
             if (packages) command.add("-packages");
             if (Device.current(c) == Device.VISION) command.add("-vision");
             if (CarPlay.enabled(c)) command.add("-carplay");
-            if (Device.current(c) == Device.PHONE && Device.WATCH.installed(c))
+            if (Device.current(c) == Device.PHONE && !Device.olderIOS(c) && Device.WATCH.installed(c))
                 command.add("-watch-companion");
             if (islandFill != null) {
                 command.add("-island-fill");
@@ -849,6 +850,7 @@ final class GuestFiles {
     }
 
     static boolean stopwatch(Context c, Device device, File root) {
+        if (device == Device.PHONE && Device.olderIOS(c)) return false;
         if (device != Device.PHONE && device != Device.WATCH) return false;
         String prefix = device == Device.PHONE ? "native-clock-phone/" : "native-clock-watch/";
         try (java.io.InputStream ignored = c.getAssets().open(prefix + "idroid-stopwatch.dylib")) {

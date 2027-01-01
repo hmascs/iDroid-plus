@@ -51,7 +51,7 @@ public final class WatchActivity extends MainActivity {
     }
 
     static boolean available(Context c) {
-        return Device.selected(c) == Device.PHONE && Device.PHONE.installed(c) && Device.WATCH.installed(c);
+        return Device.selected(c) == Device.PHONE && !Device.olderIOS(c) && Device.PHONE.installed(c) && Device.WATCH.installed(c);
     }
 
     // Kernel.class serializes callers in each process. A watch boot must not race
