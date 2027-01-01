@@ -420,6 +420,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.rapportd",
 		"com.apple.biomed", "com.apple.searchd", "com.apple.spotlight.IndexAgent",
 		"com.apple.accessoryd", "com.apple.fitcore", "com.apple.StatusKitAgent",
+		"com.apple.pfd",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	weather := map[string]any{
@@ -594,6 +595,9 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	}
 	if jobs[installerJobKey] == nil {
 		t.Error("installer job missing")
+	}
+	if pfd, ok := jobs[jobKey("com.apple.pfd")].(map[string]any); !ok || pfd["MachServices"] == nil || pfd["RunAtLoad"] == true {
+		t.Errorf("com.apple.pfd job = %#v, want its Mach services available on demand", jobs[jobKey("com.apple.pfd")])
 	}
 	if jobs[jobKey(fairplay)] != nil {
 		t.Error("fairplayd.A2 still holds its Mach services")

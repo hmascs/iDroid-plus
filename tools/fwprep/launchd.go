@@ -20,7 +20,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v52\n"
+const launchdPruneVersion = "p1-2-v53\n"
 
 const callServicesLabel = "com.apple.telephonyutilities.callservicesd"
 
@@ -223,9 +223,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.remoted",
 	"com.apple.centaurid",
 	"com.apple.symptomsd-diag", // Keep the APS diagnostics pipeline off, as upstream does.
-	// Keep the privacy-proxy daemon available: PAT issuance (NSPPrivateAccessTokenFetcher)
-	// talks to it over IPC. The iOS 27 App Store API-token service challenges for PAT.
-	"com.apple.pfd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.AccessibilityUIServer",
@@ -485,6 +482,10 @@ var launchdReenabledLabels = append([]string{
 	// through their Mach services. They need no eager startup (#3820).
 	"com.apple.deviceconfigurationd",
 	"com.apple.DeviceConfigurationAgent",
+	// The privacy-proxy daemon (PAT issuance, NSPPrivateAccessTokenFetcher): the iOS 27
+	// App Store API-token service and Apple Account requests challenge for a private
+	// access token over its IPC. It was accidentally left in the disabled list above.
+	"com.apple.pfd",
 }, accountServiceLabels...)
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
