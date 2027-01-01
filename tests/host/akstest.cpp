@@ -1035,6 +1035,59 @@ int main() {
           "registry: recreating a revoked key id is refused");
   }
 
+  // 7. Legacy aks.key compatibility: AES-KW/KWP wrapping and IDR2 ref-key ciphertexts.
+  {
+    uint8_t mk[kMasterKeySize];
+    for (size_t i = 0; i < sizeof mk; ++i) mk[i] = static_cast<uint8_t>(0x40 + i);
+    set_master_key_for_test(mk);
+    const uint64_t key = 0x0102030405060708ull;
+    std::vector<uint8_t> wrapped;
+    check(legacy_wrap_key(3, 8, reinterpret_cast<const uint8_t*>(&key), sizeof key, wrapped) ==
+              kReturnSuccess && wrapped.size() == sizeof key + 8,
+          "legacy wrap uses AES-KW (key length + 8)");
+    std::vector<uint8_t> unwrapped;
+    check(legacy_unwrap_key(3, 8, wrapped.data(), wrapped.size(), unwrapped) == kReturnSuccess &&
+              unwrapped.size() == sizeof key &&
+              memcmp(unwrapped.data(), &key, sizeof key) == 0,
+          "legacy unwrap recovers wrapped class key");
+    std::vector<uint8_t> wrong;
+    check(legacy_unwrap_key(3, 9, wrapped.data(), wrapped.size(), wrong) != kReturnSuccess,
+          "legacy unwrap rejects another class");
+
+    const auto create_legacy = make_dict({{"o", der_str("oc")},
+                                          {"bc", der_num(10)},
+                                          {"kt", der_num(0)},
+                                          {"ed", ed_empty}});
+    std::vector<uint8_t> blob;
+    g_rng_seed = 0x44;
+    check(ref_key_method(test_root(), 0, create_legacy.data(), create_legacy.size(), blob,
+                         fixed_rng) == kReturnSuccess,
+          "legacy compat: create ref-key with master key");
+    const std::vector<uint8_t> plain = {9, 8, 7, 6};
+    const auto enc = make_dict({{"o", der_str("oe")},
+                                {"rk", blob},
+                                {"d", der_data(plain)}});
+    std::vector<uint8_t> cipher;
+    check(ref_key_method(test_root(), 0, enc.data(), enc.size(), cipher, fixed_rng) ==
+              kReturnSuccess,
+          "legacy compat: encrypt ref-key payload");
+    DerView env;
+    check(read_exact_tlv({cipher.data(), cipher.size()}, kTagOctet, env) && env.len >= 4 &&
+              crypto::load_le32(env.data) == kRefCipherMagic,
+          "legacy compat: ref-key ciphertext uses IDR2 envelope");
+    const auto dec = make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", cipher}});
+    std::vector<uint8_t> opened;
+    check(ref_key_method(test_root(), 0, dec.data(), dec.size(), opened, fixed_rng) ==
+              kReturnSuccess,
+          "legacy compat: decrypt IDR2 ref-key payload");
+    DerView opened_view;
+    check(read_exact_tlv({opened.data(), opened.size()}, kTagOctet, opened_view) &&
+              opened_view.len == plain.size() &&
+              memcmp(opened_view.data, plain.data(), plain.size()) == 0,
+          "legacy compat: decrypted plaintext matches");
+    reset_master_key_for_test();
+  }
+
   if (failures) {
     fprintf(stderr, "akstest: %d failed\n", failures);
     return 1;

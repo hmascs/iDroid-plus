@@ -8865,6 +8865,25 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           out.ret = cr;  // akpu 类：无密码 NotFound、锁定态 PolicyError
           return true;
         }
+        // 与参考/上游一致：由 <root_parent>/aks.key 派生的 KEK 做 AES-KW/KWP 包装，使同一
+        // Data 卷的 keybag / keychain 包装密钥可被参考构建和旧版 iDroid+ 解开。
+        // 只有主密钥不可用（如独立主机测试）时才退回软件 SEP 封包。
+        if (aks::master_key_ready()) {
+          const int32_t handle = scalars.empty() ? 0 : static_cast<int32_t>(scalars[0]);
+          std::vector<uint8_t> wrapped;
+          const int32_t wr = aks::legacy_wrap_key(handle, key_class,
+                                                   reinterpret_cast<const uint8_t*>(inband.data()),
+                                                   inband.size(), wrapped);
+          if (wr != aks::kReturnSuccess) {
+            out.ret = wr;
+            return true;
+          }
+          if (inband_out < wrapped.size()) { out.ret = kIOReturnNoSpace; return true; }
+          inband_out = static_cast<uint32_t>(wrapped.size());
+          obytes.assign(wrapped.begin(), wrapped.end());
+          if (scalar_out >= 1) oscal[0] = key_class;
+          return true;
+        }
         std::vector<uint8_t> req(4 + inband.size());
         memcpy(req.data(), &key_class, 4);
         memcpy(req.data() + 4, inband.data(), inband.size());
@@ -8897,7 +8916,9 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
         uint32_t magic = 0;
+        uint32_t env[2] = {};
         if (inband.size() >= 4) memcpy(&magic, inband.data(), 4);
+        if (inband.size() >= 8) memcpy(env, inband.data(), 8);
         if (magic == sep::kSealedMagic) {
           // 新的 SEP 认证封包：经 mailbox 的 sks 端点校验设备根、保护类与 MAC 后解封。
           std::vector<uint8_t> req(4 + inband.size());
@@ -8912,17 +8933,28 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           if (inband_out < plain.size()) { out.ret = kIOReturnNoSpace; return true; }
           inband_out = static_cast<uint32_t>(plain.size());
           obytes.assign(plain.begin(), plain.end());
-        } else {
-          // 旧 'IDKW' 纯标记格式：保持对既有 wrapped key 的兼容。
-          uint32_t env[2] = {};
-          if (inband.size() >= 8) memcpy(env, inband.data(), 8);
-          if (inband.size() <= 8 || env[0] != kWrappedKeyMagic || env[1] != cls_wanted ||
-              inband_out < inband.size() - 8) {
-            out.ret = kIOReturnBadArgument;  // not a key wrapped here, or for another class
-            return true;
-          }
+        } else if (inband.size() > 8 && env[0] == kWrappedKeyMagic && env[1] == cls_wanted) {
+          // 旧/SEP 'IDKW' 纯标记格式：保持对既有 wrapped key 的兼容。
+          if (inband_out < inband.size() - 8) { out.ret = kIOReturnNoSpace; return true; }
           inband_out = static_cast<uint32_t>(inband.size() - 8);
           obytes.assign(inband.begin() + 8, inband.end());
+        } else if (aks::master_key_ready()) {
+          // 参考/上游 AES-KW/KWP 包装（由 aks.key 派生的 KEK）：旧 Data 卷 boot 时读回。
+          const int32_t handle = scalars.empty() ? 0 : static_cast<int32_t>(scalars[0]);
+          std::vector<uint8_t> plain;
+          if (aks::legacy_unwrap_key(handle, cls_wanted,
+                                       reinterpret_cast<const uint8_t*>(inband.data()),
+                                       inband.size(), plain) !=
+              aks::kReturnSuccess) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          if (inband_out < plain.size()) { out.ret = kIOReturnNoSpace; return true; }
+          inband_out = static_cast<uint32_t>(plain.size());
+          obytes.assign(plain.begin(), plain.end());
+        } else {
+          out.ret = kIOReturnBadArgument;  // not a key wrapped here, or for another class
+          return true;
         }
       } else if (cls == "AppleKeyStore" && (selector == 17 || selector == 35)) {
         // selector 35 (aks_get_extended_device_state) is read by SpringBoard's MobileKeyBag
