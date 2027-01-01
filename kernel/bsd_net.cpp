@@ -3400,6 +3400,38 @@ Sys send_result(int fd, const Address& dst, bool has_dst, bool dgram, long r, si
 
 // Darwin's msghdr has 32-bit vector and control lengths. The iovec array
 // itself has the native arm64 layout.
+// Refuse QUIC (UDP/443) to the outside network: iDroid's Android host path drops UDP/443,
+// so QUIC sessions stall until the client times out instead of racing a TCP fallback
+// (the App Store / Apple Account symptom is "Cannot Connect"/"couldn't contact the server").
+// Loopback (local daemons) and non-UDP sockets are unaffected.
+bool quic_udp443_blocked(int fd, const Address* dstOpt) {
+  sockaddr_storage fallback{};
+  socklen_t fallback_len = sizeof fallback;
+  const sockaddr* sa = nullptr;
+  if (dstOpt != nullptr && dstOpt->len != 0) {
+    sa = reinterpret_cast<const sockaddr*>(&dstOpt->storage);
+  } else {
+    if (getpeername(fd, reinterpret_cast<sockaddr*>(&fallback), &fallback_len) != 0) return false;
+    sa = reinterpret_cast<const sockaddr*>(&fallback);
+  }
+  uint16_t port = 0;
+  if (sa->sa_family == AF_INET) {
+    const auto* s4 = reinterpret_cast<const sockaddr_in*>(sa);
+    if ((ntohl(s4->sin_addr.s_addr) >> 24) == 127) return false;
+    port = s4->sin_port;
+  } else if (sa->sa_family == AF_INET6) {
+    const auto* s6 = reinterpret_cast<const sockaddr_in6*>(sa);
+    if (IN6_IS_ADDR_LOOPBACK(&s6->sin6_addr)) return false;
+    port = s6->sin6_port;
+  } else {
+    return false;
+  }
+  if (port != htons(443)) return false;
+  int type = 0;
+  socklen_t length = sizeof type;
+  return getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM;
+}
+
 Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   struct Header {
     uint64_t name;
@@ -3495,6 +3527,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     }
     bool dgram = local_dgram(fd);
     bool lo_udp = lo_routed(peer) || (dgram && lo_bound_port(fd) >= 0);
+    if (h.name && !lo_udp && quic_udp443_blocked(fd, &peer)) return Sys::fail(d::err(ENETUNREACH));
     // Datagram sendmsg() checks the host IPv6 route synchronously; skip the per-packet
     // global_ipv6_unreachable() probe socket so UDP/QUIC sends avoid 4 extra syscalls.
     if (h.control && h.control_len && !lo_udp) {
@@ -6849,6 +6882,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         }
       }
       bool dgram = !e && local_dgram(fd);
+      if (dgram && a[4] && quic_udp443_blocked(fd, &addr)) {
+        *out = Sys::fail(d::err(ENETUNREACH));
+        return true;
+      }
       std::vector<uint8_t> control;
       const SocketSendMode send_mode =
           e ? SocketSendMode{} : prepare_socket_send(fd, message_flags(a[3]), dgram);
