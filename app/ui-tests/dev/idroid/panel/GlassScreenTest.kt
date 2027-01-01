@@ -177,6 +177,26 @@ class GlassScreenTest {
         }
     }
 
+    @Test fun layoutChangeKeepsActiveSearch() {
+        Robolectric.buildActivity(SettingsActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val window = activity.window
+            settle()
+            val query = activity.getString(R.string.liquid_glass)
+            val field = window.nodes().first { it.config.contains(SemanticsActions.SetText) }
+            assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(query)))
+            settle()
+            // The display subpage changes the order of the tabs while its parent stays alive.
+            for (layout in listOf(AppLayout.CARDS, AppLayout.GROUPED)) {
+                layout.save(activity)
+                activity.changed()
+                settle()
+                assertEquals(query, window.nodes().single { it.config.contains(SemanticsActions.SetText) }
+                    .config.getOrNull(SemanticsProperties.EditableText)?.text)
+            }
+        }
+    }
+
     @Test fun searchSurvivesSwitchAndRecreation() {
         Robolectric.buildActivity(SettingsActivity::class.java).setup().use { controller ->
             val activity = controller.get()
