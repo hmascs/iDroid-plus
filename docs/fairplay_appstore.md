@@ -53,13 +53,15 @@ APNs 兼容进程也加入注入名单。缺少五个文件中的任意一个，
 注入任何钩子，`dev.idroid.anisetted` 作业也不会注册。
 
 默认注入名单是 `kernel/proc.cpp` 里的 `store_procs` / `fp_procs` / `account_hook_procs`：
-`AppStore`、`appstored`、`amsaccountsd`、`amsengagementd`、`storekitd`、`itunesstored`、
-`jetpackassetd`、`mobileactivationd`、`passd`、`itunescloudd`、`amsondevicestoraged`、
-`adprivacyd`、`promotedcontentd`、`absd`、`installd` 和安装协调进程；`apple_account_hooks.txt`
-存在时还会加入 `accountsd`、`appleaccountd`、`akd`、`Preferences`、`cdpd`、`cloudd`、
-`bird`、`cloudphotod`、`dataaccessd`、`calaccessd`、`com.apple.sbd`、
-`ProtectedCloudKeySyncing`、`apsd`、`ind`、`familycircled`。注入受 `anisette_url.txt`
-保护，目标进程内部按进程名启用对应功能。
+`AppStore`、`appstored`、`amsaccountsd`、`amsengagementd`、`storekitd`、
+`AMSUIAuthenticationViewService`、`AMSEngagementViewService`、`StoreKitUIService`、
+`StoreKitUISceneService`、`itunesstored`、`jetpackassetd`、`mobileactivationd`、`passd`、
+`itunescloudd`、`amsondevicestoraged`、`adprivacyd`、`promotedcontentd`、`absd`、
+`installd` 和安装协调进程；`apple_account_hooks.txt` 存在时还会加入 `accountsd`、
+`appleaccountd`、`akd`、`Preferences`、`AuthKitUIService`、`cdpd`、`cloudd`、`bird`、
+`cloudphotod`、`dataaccessd`、`calaccessd`、`com.apple.sbd`、`ProtectedCloudKeySyncing`、
+`apsd`、`ind`、`familycircled`。注入受 `anisette_url.txt` 保护，目标进程内部按进程名启用
+对应功能。
 
 ## 凭据仍然需要自己取得
 

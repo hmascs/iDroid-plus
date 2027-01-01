@@ -1878,17 +1878,19 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
         (!g || g->storehook_crashes.load(std::memory_order_acquire) < kStorehookCrashes)) {
       static const char* const store_procs[] = {
           "AppStore", "appstored", "amsaccountsd", "amsengagementd", "storekitd",
+          "AMSUIAuthenticationViewService", "AMSEngagementViewService",
+          "StoreKitUIService", "StoreKitUISceneService",
           "itunesstored", "jetpackassetd", "mobileactivationd", "passd",
           "itunescloudd", "amsondevicestoraged", "adprivacyd", "promotedcontentd",
           "absd", "installd", "installcoordinationd",
       };
-      // The Apple Account / iCloud compatibility hooks are experimental and
-      // override AuthKit/AppleAccount request handling. Leave system sign-in on
-      // the firmware's own path unless the user explicitly asks for them.
+      // Apple Account / iCloud compatibility hooks override AuthKit/AppleAccount
+      // request handling on non-SEP guests. GuestFiles writes this marker by
+      // default when the bundled helpers are present and removes it on opt-out.
       static const char* const account_hook_procs[] = {
-          "accountsd", "appleaccountd", "akd", "Preferences", "cdpd", "cloudd",
-          "bird", "cloudphotod", "dataaccessd", "calaccessd", "com.apple.sbd",
-          "ProtectedCloudKeySyncing", "apsd", "ind", "familycircled",
+          "accountsd", "appleaccountd", "akd", "Preferences", "AuthKitUIService",
+          "cdpd", "cloudd", "bird", "cloudphotod", "dataaccessd", "calaccessd",
+          "com.apple.sbd", "ProtectedCloudKeySyncing", "apsd", "ind", "familycircled",
       };
       const bool want_account_hooks =
           host_exists("/private/var/idroid/sapd/apple_account_hooks.txt");
