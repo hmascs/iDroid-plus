@@ -306,8 +306,10 @@
     <string name="settings_gpu_driver">GPU Driver</string>
     <string name="settings_gpu_driver_auto">Auto</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
-    <string name="settings_gpu_driver_panvk">PanVK</string>
+    <string name="settings_gpu_driver_panvk">Mali GPU (PanVK)</string>
     <string name="settings_gpu_driver_system">System</string>
+    <string name="settings_renderbox_gpu">SwiftUI GPU Rendering</string>
+    <string name="settings_renderbox_gpu_detail">Lets SwiftUI draw with the system GPU driver (RenderBox). If text disappears or apps open blank on a Qualcomm Adreno phone, keep this off (CPU rendering). Restart the iPhone system after changing it.</string>
     <string name="settings_turnip_mode">Turnip GPU Mode</string>
     <string name="settings_turnip_safe">Safe (No UBWC)</string>
     <string name="settings_turnip_ubwc_hint">UBWC On + Flag Hint</string>

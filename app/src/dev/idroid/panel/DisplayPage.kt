@@ -299,6 +299,18 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                 a.changed()
             },
         )))
+        if (device.ios()) add(Section(
+            footer = text(R.string.settings_renderbox_gpu_detail),
+            items = listOf(
+                SwitchItem(
+                    text(R.string.settings_renderbox_gpu), Gpu.renderBoxGpuEnabled(a),
+                    "swiftui renderbox gpu blank white empty text font 空白 白屏 字体 文字 渲染",
+                ) {
+                    Gpu.setRenderBoxGpu(a, it)
+                    a.changed()
+                },
+            ),
+        ))
         // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
         val cpu = Gpu.cpuChosen(a)
         offersCpu = offersCpu || cpu

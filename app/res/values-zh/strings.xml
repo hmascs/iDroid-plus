@@ -302,8 +302,10 @@
     <string name="settings_gpu_driver">GPU 驱动</string>
     <string name="settings_gpu_driver_auto">自动</string>
     <string name="settings_gpu_driver_turnip">Turnip</string>
-    <string name="settings_gpu_driver_panvk">PanVK</string>
+    <string name="settings_gpu_driver_panvk">Mali GPU（PanVK）</string>
     <string name="settings_gpu_driver_system">系统驱动</string>
+    <string name="settings_renderbox_gpu">SwiftUI GPU 渲染（RenderBox）</string>
+    <string name="settings_renderbox_gpu_detail">允许 SwiftUI 使用系统 GPU 驱动绘制。若在高通 Adreno 手机上出现文字消失、应用打开一片空白，请保持关闭（改用 CPU 渲染）。修改后需重启 iPhone 系统。</string>
     <string name="settings_turnip_mode">Turnip GPU 模式</string>
     <string name="settings_turnip_safe">安全模式（禁用 UBWC）</string>
     <string name="settings_turnip_ubwc_hint">启用 UBWC 和标志提示</string>
