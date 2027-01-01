@@ -738,6 +738,12 @@ class SetupActivity : ScreenActivity() {
         }
     }
 
+    private fun askDeleteDownload() = overlay.alert(
+        getString(R.string.firmware_delete), getString(R.string.firmware_delete_detail),
+        AlertButton(getString(android.R.string.cancel)),
+        AlertButton(getString(R.string.firmware_delete), danger = true) { deleteDownload() },
+    )
+
     private fun deleteDownload() {
         if (!DownloadService.running()) FirmwareDownload.delete(this)
         look()
@@ -937,8 +943,16 @@ class SetupActivity : ScreenActivity() {
                     else -> getString(R.string.install_starting)
                 },
                 listOf(Section(listOf(stages()))),
-                GuideAction(getString(R.string.local_cancel), quiet = true) { DownloadService.pause(this); lookSoon() }
-                    .takeIf { s.local },
+                GuideAction(getString(R.string.local_cancel), quiet = true) {
+                    overlay.alert(
+                        getString(R.string.local_cancel_confirm), getString(R.string.local_cancel_detail),
+                        AlertButton(getString(android.R.string.cancel)),
+                        AlertButton(getString(R.string.local_cancel_confirm_action), danger = true) {
+                            DownloadService.pause(this@SetupActivity)
+                            lookSoon()
+                        },
+                    )
+                }.takeIf { s.local },
                 note = getString(R.string.install_leave),
             ) { Done(s.permille / 1000f, null) }
             s.downloaded -> page(
@@ -948,7 +962,7 @@ class SetupActivity : ScreenActivity() {
                     Section(
                         listOfNotNull(
                             cleanup(),
-                            RowItem(getString(R.string.firmware_delete), danger = true) { deleteDownload() },
+                            RowItem(getString(R.string.firmware_delete), danger = true) { askDeleteDownload() },
                         ),
                     ),
                 ),

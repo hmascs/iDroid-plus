@@ -85,10 +85,20 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
                 keywords = "system install pending 安装 取消",
             ) {
                 if (!DownloadService.running()) {
-                    PhoneSystems.cancelInstall(a, pending)
-                    FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
-                    FirmwareInstall.status.error = null
-                    a.changed()
+                    val modal = Dialogs.sheet(a)
+                        .setTitle(a.getString(R.string.settings_system_cancel_title, version))
+                        .setMessage(R.string.settings_system_cancel_detail)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.settings_system_cancel_action) { _, _ ->
+                            if (!DownloadService.running()) {
+                                PhoneSystems.cancelInstall(a, pending)
+                                FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
+                                FirmwareInstall.status.error = null
+                                a.changed()
+                            }
+                        }.create()
+                    Dialogs.danger(modal)
+                    modal.show()
                 }
             }
         } else {

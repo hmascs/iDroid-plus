@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -118,6 +119,7 @@ fun Page(
     val density = LocalDensity.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val overlay = remember { Overlay() }
+    val reduce = LocalReduceMotion.current
     var barHeight by remember { mutableIntStateOf(0) }
     val header = with(density) { 54.dp.toPx() }
     var expanded by remember(pane, density) { mutableIntStateOf(0) }
@@ -132,7 +134,7 @@ fun Page(
     var leaving by remember { mutableStateOf(false) }
     val present = remember { Animatable(if (animateBack) 0f else 1f) }
     LaunchedEffect(Unit) {
-        if (animateBack) present.animateTo(1f, spring(.86f, 440f))
+        if (animateBack) present.animateTo(1f, if (reduce) snap() else spring(.86f, 440f))
     }
     val pop: (() -> Unit)? = onBack?.let { go ->
         {
@@ -140,7 +142,7 @@ fun Page(
             else if (!leaving && overlay.shown == null) {
                 leaving = true
                 scope.launch {
-                    present.animateTo(0f, spring(1f, 780f))
+                    present.animateTo(0f, if (reduce) snap() else spring(1f, 780f))
                     go()
                 }
             }
@@ -151,7 +153,7 @@ fun Page(
             events.collect { if (!leaving) present.snapTo(1f - it.progress.coerceIn(0f, 1f)) }
             pop?.invoke()
         } catch (_: CancellationException) {
-            if (!leaving) scope.launch { present.animateTo(1f, spring(.8f, 460f)) }
+            if (!leaving) scope.launch { present.animateTo(1f, if (reduce) snap() else spring(.8f, 460f)) }
         }
     }
     val motion = Modifier.fillMaxSize().blockInput(leaving).graphicsLayer {
@@ -164,8 +166,8 @@ fun Page(
             contentKey = { it.id }, modifier = motion,
             transitionSpec = {
                 val direction = if ((targetState.id > initialState.id) != rtl) 1 else -1
-                (slideInHorizontally(spring(.86f, 480f)) { direction * it / 7 } + fadeIn(spring(1f, 540f))) togetherWith
-                    (slideOutHorizontally(spring(.95f, 540f)) { -direction * it / 7 } + fadeOut(spring(1f, 760f)))
+                (slideInHorizontally(if (reduce) snap() else spring(.86f, 480f)) { direction * it / 7 } + fadeIn(if (reduce) snap() else spring(1f, 540f))) togetherWith
+                    (slideOutHorizontally(if (reduce) snap() else spring(.95f, 540f)) { -direction * it / 7 } + fadeOut(if (reduce) snap() else spring(1f, 760f)))
             },
             label = "settings page",
         ) { shown ->
@@ -205,8 +207,8 @@ fun Page(
                 visible = bar != null,
                 modifier = Modifier.align(Alignment.BottomCenter).sides().padding(bottom = bottom + 12.dp)
                     .column().onSizeChanged { barHeight = it.height }.blockInput(bar == null),
-                enter = slideInVertically(spring(.82f, 460f)) { it } + fadeIn(spring(1f, 500f)),
-                exit = slideOutVertically(spring(.92f, 520f)) { it } + fadeOut(spring(1f, 620f)),
+                enter = slideInVertically(if (reduce) snap() else spring(.82f, 460f)) { it } + fadeIn(if (reduce) snap() else spring(1f, 500f)),
+                exit = slideOutVertically(if (reduce) snap() else spring(.92f, 520f)) { it } + fadeOut(if (reduce) snap() else spring(1f, 620f)),
             ) {
                 val initial = remember { bar }
                 (bar ?: initial)?.invoke()

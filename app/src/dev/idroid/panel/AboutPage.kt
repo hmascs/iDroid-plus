@@ -4,6 +4,7 @@ package dev.idroid.panel
 
 import android.content.Context
 import android.util.TypedValue
+import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.compose.foundation.layout.Arrangement
@@ -95,8 +96,17 @@ internal class AboutPage(a: SettingsActivity) : SettingsPage(a) {
     override fun Header() = Column(
         Modifier.fillMaxWidth().padding(top = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
     ) {
-        // In the shape that the launcher gives it.
-        AndroidView({ ImageView(it).apply { setImageDrawable(a.applicationInfo.loadIcon(a.packageManager)) } }, Modifier.size(84.dp))
+        // In the shape that the launcher gives it; a missing or broken icon falls back to the
+        // bundled mark rather than an empty square.
+        AndroidView({ c ->
+            ImageView(c).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                val icon = runCatching { a.applicationInfo.loadIcon(a.packageManager) }.getOrNull()
+                    ?: runCatching { c.getDrawable(R.drawable.ic_launcher_foreground) }.getOrNull()
+                if (icon != null) setImageDrawable(icon) else setImageResource(R.drawable.ic_launcher_foreground)
+            }
+        }, Modifier.size(84.dp))
         Text("iDroid+", Modifier.padding(top = 8.dp), Type.title)
         Text(
             a.getString(R.string.settings_version, UpdateCheck.currentVersion(a)), style = Type.subhead,

@@ -5,6 +5,7 @@ package dev.idroid.panel.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -83,6 +84,7 @@ fun Guide(page: GuidePage, back: String, overlay: Overlay) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val inlineNote = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 560 ||
         LocalDensity.current.fontScale > 1.25f
+    val reduce = LocalReduceMotion.current
     var foot by remember { mutableIntStateOf(0) }
     // Before the screen's own, which closes an alert first.
     BackHandler(page.onBack != null) { page.onBack?.invoke() }
@@ -91,8 +93,8 @@ fun Guide(page: GuidePage, back: String, overlay: Overlay) {
             page, Modifier.fillMaxSize(),
             transitionSpec = {
                 val way = if (targetState.step > initialState.step != rtl) 1 else -1
-                (slideInHorizontally(spring(.86f, 420f)) { way * it / 3 } + fadeIn(spring(1f, 460f))) togetherWith
-                    (slideOutHorizontally(spring(.86f, 420f)) { -way * it / 3 } + fadeOut(spring(1f, 640f)))
+                (slideInHorizontally(if (reduce) snap() else spring(.86f, 420f)) { way * it / 3 } + fadeIn(if (reduce) snap() else spring(1f, 460f))) togetherWith
+                    (slideOutHorizontally(if (reduce) snap() else spring(.86f, 420f)) { -way * it / 3 } + fadeOut(if (reduce) snap() else spring(1f, 640f)))
             },
             contentKey = { it.step },
         ) { shown ->

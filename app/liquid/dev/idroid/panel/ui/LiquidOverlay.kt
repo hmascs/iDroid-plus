@@ -4,6 +4,7 @@ package dev.idroid.panel.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -75,8 +76,10 @@ internal fun ModalAction(label: String, main: Boolean, danger: Boolean, enabled:
     }
     val ink = if (danger) palette.danger else if (main) Color.White else palette.ink
     var pressing by remember { mutableStateOf(false) }
+    val reduce = LocalReduceMotion.current
     val scale by animateFloatAsState(if (pressing && enabled) .965f else 1f,
-        spring(if (pressing) 1f else .68f, if (pressing) 1050f else 540f), label = "alert press")
+        if (reduce) snap() else spring(if (pressing) 1f else .68f, if (pressing) 1050f else 540f),
+        label = "alert press")
     // Observe the press without consuming it. Glasmio owns activation and keyboard semantics.
     GlasmioAlertButton(
         text = label, role = role, enabled = enabled, onClick = click,

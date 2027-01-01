@@ -11,6 +11,7 @@ import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -44,6 +45,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.idroid.panel.ui.LocalPalette
+import dev.idroid.panel.ui.LocalReduceMotion
 import dev.idroid.panel.ui.QuietButton
 import dev.idroid.panel.ui.QuickIcon
 import kotlin.concurrent.thread
@@ -190,7 +192,9 @@ internal class GuestQuickActions(private val activity: MainActivity, private val
         val danger = LocalPalette.current.danger
         var started by remember { mutableLongStateOf(0L) }
         var fill by remember { mutableFloatStateOf(0f) }
-        val scale = animateFloatAsState(if (started == 0L) 1f else .96f, spring(.7f, 500f))
+        val scale = animateFloatAsState(
+            if (started == 0L) 1f else .96f, if (LocalReduceMotion.current) snap() else spring(.7f, 500f),
+        )
         LaunchedEffect(started) {
             while (started != 0L) withFrameMillis {
                 fill = ((SystemClock.uptimeMillis() - started).toFloat() / HOLD_MS).coerceIn(0f, 1f)

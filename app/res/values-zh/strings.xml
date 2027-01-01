@@ -127,6 +127,8 @@
     <string name="time_left">剩余约 %1$s</string>
     <string name="notification_title_install">正在准备 iOS 固件</string>
     <string name="firmware_delete">删除下载</string>
+    <string name="firmware_delete_detail">删除已下载的固件？已安装的系统和数据会保留，下次安装需要重新下载固件。</string>
+    <string name="firmware_deleted">已删除下载。</string>
     <string name="staging_clean">清理未完成的安装</string>
     <string name="staging_title">清理 %1$s 未完成的安装？</string>
     <string name="staging_detail">仅删除已解包的临时文件。保留下载进度、本地 IPSW、已安装的系统及其数据。</string>
@@ -199,6 +201,9 @@
     <string name="local_open">打开本地 IPSW</string>
     <string name="local_install">正在从本地 IPSW 准备系统</string>
     <string name="local_cancel">取消准备</string>
+    <string name="local_cancel_confirm">取消准备？</string>
+    <string name="local_cancel_detail">将停止从本地 IPSW 准备系统。已安装的系统和数据会保留。</string>
+    <string name="local_cancel_confirm_action">停止准备</string>
     <string name="local_hint">需要这个版本的原始 iPhone 14 IPSW。可能仍需联网向 Apple 获取少量密钥。</string>
 
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
@@ -212,12 +217,16 @@
     <string name="settings_system_switch_failed">切换系统失败</string>
     <string name="settings_system_pending">正在安装 iOS %1$s</string>
     <string name="settings_system_pending_waiting">正在准备安装，点按可取消。</string>
+    <string name="settings_system_cancel_title">取消 iOS %1$s 的安装？</string>
+    <string name="settings_system_cancel_detail">将停止准备新系统，当前系统和数据不受影响。</string>
+    <string name="settings_system_cancel_action">取消安装</string>
     <string name="settings_system_install_started">已开始安装 iOS %1$s，安装完成后可在主界面选择并切换。</string>
     <string name="settings_system_install_unavailable">当前无法安装此系统。</string>
     <string name="settings_system_install_18">安装 iOS 18.6.2（实验）</string>
     <string name="settings_system_install_18_detail">选择本地的 iPhone 14（iPhone14,7）18.6.2（22G100）IPSW 文件。这是上游实验性支持，可能不稳定。</string>
 <string name="settings_search_hint">搜索设置项</string>
 <string name="settings_search_empty">没有匹配的设置项</string>
+<string name="settings_empty">这里暂时没有可配置的项目</string>
     <string name="settings_version">版本 %1$s</string>
     <string name="settings_update">检查更新</string>
     <string name="settings_beta">接收测试版</string>

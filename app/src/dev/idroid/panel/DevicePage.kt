@@ -18,6 +18,7 @@ import dev.idroid.panel.ui.Option
 import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SwitchItem
+import dev.idroid.panel.ui.confirmHaptic
 import java.io.IOException
 
 /** Which device iDroid is, and what belongs to the system on it. */
@@ -149,7 +150,7 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
                 if (beside) marginStart = gap else topMargin = gap
             })
         }
-        val dialog = Dialogs.builder(a).setTitle(R.string.settings_serial)
+        val dialog = Dialogs.sheet(a).setTitle(R.string.settings_serial)
             .setMessage(a.getString(R.string.settings_serial_detail, system, unset)).setView(row)
             .setNegativeButton(android.R.string.cancel, null).setPositiveButton(android.R.string.ok, null).show()
         // Not the dialog's own answer: it stays open for a number that is none.
@@ -164,6 +165,7 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
             } catch (e: IOException) {
                 return@setOnClickListener a.say(a.getString(R.string.settings_serial_failed, e.message))
             }
+            confirmHaptic(a.window.decorView)
             dialog.dismiss()
             a.changed()
         }

@@ -41,7 +41,7 @@ class MaintenanceActivity : ScreenActivity() {
         if (it != null) begin(Task.VERIFY, it)
     }
     private val restore = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (it != null) confirm(R.string.maintenance_import, R.string.maintenance_restore) { begin(Task.IMPORT, it) }
+        if (it != null) confirm(R.string.maintenance_import, R.string.maintenance_restore, danger = true) { begin(Task.IMPORT, it) }
     }
 
     private fun begin(action: Task, uri: Uri? = null, metered: Boolean = false) {
@@ -67,10 +67,12 @@ class MaintenanceActivity : ScreenActivity() {
         else if (launch) openGuest() else finish()
     }
 
-    private fun confirm(title: Int, message: Int, yes: () -> Unit) {
-        Dialogs.builder(this).setTitle(title).setMessage(message)
+    private fun confirm(title: Int, message: Int, danger: Boolean = false, yes: () -> Unit) {
+        val modal = Dialogs.sheet(this).setTitle(title).setMessage(message)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok) { _, _ -> yes() }.show()
+            .setPositiveButton(getString(title)) { _, _ -> yes() }.create()
+        if (danger) Dialogs.danger(modal)
+        modal.show()
     }
 
     private fun update(version: String) {
@@ -207,7 +209,7 @@ class MaintenanceActivity : ScreenActivity() {
             val recovery = buildList<RowItem> {
                 fun action(task: Task, title: Int, danger: Boolean) {
                     add(RowItem(getString(title), action = true, danger = danger) {
-                        confirm(title, if (danger) R.string.maintenance_delete else R.string.maintenance_swap) { begin(task) }
+                        confirm(title, if (danger) R.string.maintenance_delete else R.string.maintenance_swap, danger) { begin(task) }
                     })
                 }
                 if (system) {

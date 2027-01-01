@@ -59,6 +59,15 @@ private fun prefs(c: Context) = c.getSharedPreferences("app-appearance", Context
 internal val LocalAppLayout = staticCompositionLocalOf { AppLayout.GROUPED }
 internal val LocalGlassStrength = staticCompositionLocalOf { GlassPrefs.DEFAULT_STRENGTH }
 
+/** True when Android's Remove animations / animator scale is off; custom motion should snap. */
+internal val LocalReduceMotion = staticCompositionLocalOf { false }
+
+internal fun reduceMotionEnabled(context: Context): Boolean = try {
+    Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+} catch (_: Exception) {
+    false
+}
+
 private val paleBlobs = listOf(
     Color(0xFFA9D4FF), Color(0xFFF6C7DD), Color(0xFFD3C8FF),
     Color(0xFFBDEBD6), Color(0xFFFFDDB0), Color(0xFFBEE6F5),

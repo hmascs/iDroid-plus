@@ -128,6 +128,8 @@
     <string name="time_left">about %1$s left</string>
     <string name="notification_title_install">Preparing the iOS firmware</string>
     <string name="firmware_delete">Delete the download</string>
+    <string name="firmware_delete_detail">Delete the downloaded firmware? Installed systems and their data are kept; the next install will download the firmware again.</string>
+    <string name="firmware_deleted">Download deleted.</string>
     <string name="staging_clean">Clear unfinished installation</string>
     <string name="staging_title">Clear unfinished installation for %1$s?</string>
     <string name="staging_detail">This deletes only the unpacked temporary files. You can resume the download or use your local IPSW again. Installed systems and their data are kept.</string>
@@ -200,6 +202,9 @@
     <string name="local_open">Open local IPSW</string>
     <string name="local_install">Preparing from local IPSW</string>
     <string name="local_cancel">Cancel preparation</string>
+    <string name="local_cancel_confirm">Cancel preparation?</string>
+    <string name="local_cancel_detail">The current preparation from the local IPSW will stop. Installed systems and their data are kept.</string>
+    <string name="local_cancel_confirm_action">Stop preparation</string>
     <string name="local_hint">The original iPhone 14 IPSW of this version. A few keys may still be fetched from Apple.</string>
 
     <!-- The settings (SettingsActivity), from a long press on the app's icon. -->
@@ -213,12 +218,16 @@
     <string name="settings_system_switch_failed">Could not switch the system</string>
     <string name="settings_system_pending">Installing iOS %1$s</string>
     <string name="settings_system_pending_waiting">Preparing the install. Tap to cancel.</string>
+    <string name="settings_system_cancel_title">Cancel iOS %1$s installation?</string>
+    <string name="settings_system_cancel_detail">Preparing the new system will stop. The current system and its data are not affected.</string>
+    <string name="settings_system_cancel_action">Cancel installation</string>
     <string name="settings_system_install_started">Installing iOS %1$s. Choose it on the main page once installed.</string>
     <string name="settings_system_install_unavailable">This system cannot be installed now.</string>
     <string name="settings_system_install_18">Install iOS 18.6.2 (experimental)</string>
     <string name="settings_system_install_18_detail">Pick a local iPhone 14 (iPhone14,7) 18.6.2 (22G100) IPSW. Expect rough edges: this is the upstream experiment.</string>
 <string name="settings_search_hint">Search settings</string>
-<string name="settings_search_empty">No matching settings</string>
+    <string name="settings_search_empty">No matching settings</string>
+    <string name="settings_empty">Nothing to configure here</string>
     <string name="settings_version">Version %1$s</string>
     <string name="settings_update">Check for updates</string>
     <string name="settings_beta">Beta builds</string>
@@ -241,7 +250,7 @@
     <string name="settings_cat_support">Feedback and diagnostics</string>
     <string name="settings_cat_about">About and updates</string>
     <string name="settings_advanced">Advanced</string>
-    <string name="settings_device_profile">Device model & Siri AI</string>
+    <string name="settings_device_profile">Device model &amp; Siri AI</string>
     <string name="settings_device_profile_note">Applies on the next boot. China presets switch the sales model to a mainland CH/A iPhone and force Siri AI / Apple Intelligence eligibility on iOS 27.</string>
     <string name="device_profile_air_cn">China iPhone Air · Siri AI (China mainland)</string>
     <string name="device_profile_pro17_cn">China iPhone 17 Pro · Siri AI (China mainland)</string>

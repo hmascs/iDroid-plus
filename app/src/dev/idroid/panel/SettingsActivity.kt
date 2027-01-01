@@ -13,6 +13,7 @@ import android.view.Display
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.rememberScrollState
@@ -43,14 +44,17 @@ import androidx.lifecycle.ViewModelProvider
 import dev.idroid.panel.ui.ActionBar
 import dev.idroid.panel.ui.AppLayout
 import dev.idroid.panel.ui.AlertButton
+import dev.idroid.panel.ui.EmptyState
 import dev.idroid.panel.ui.LocalOverlay
 import dev.idroid.panel.ui.LocalPalette
+import dev.idroid.panel.ui.LocalReduceMotion
 import dev.idroid.panel.ui.Mark
 import dev.idroid.panel.ui.Page
 import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.SearchField
 import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.SectionCard
+import dev.idroid.panel.ui.Signs
 import dev.idroid.panel.ui.SettingsTabs
 import dev.idroid.panel.ui.Text
 import kotlinx.coroutines.CancellationException
@@ -188,6 +192,7 @@ class SettingsActivity : ScreenActivity() {
     override fun Content() {
         val selected = entry
         val current = page
+        val reduce = LocalReduceMotion.current
         val landing = landing()
         val states = rememberSaveableStateHolder()
         val mainScroll = rememberScrollState()
@@ -217,15 +222,15 @@ class SettingsActivity : ScreenActivity() {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     AnimatedVisibility(
                         showRestart,
-                        enter = expandVertically(spring(.86f, 510f)),
-                        exit = shrinkVertically(spring(1f, 600f)),
+                        enter = expandVertically(if (reduce) snap() else spring(.86f, 510f)),
+                        exit = shrinkVertically(if (reduce) snap() else spring(1f, 600f)),
                     ) {
                         val before = remember { waiting }
                         Restart(if (waiting > 0) waiting else before)
                     }
                     if (tabbed) SettingsTabs(selected, changeTab) {
                         keyboard.clearFocus()
-                        scope.launch { scroll.animateScrollTo(0, spring(.92f, 400f)) }
+                        scope.launch { scroll.animateScrollTo(0, if (reduce) snap() else spring(.92f, 400f)) }
                     }
                 }
             }
@@ -249,7 +254,8 @@ class SettingsActivity : ScreenActivity() {
                 states.SaveableStateProvider("${selected.name}@$index") {
                     if (selected == Pages.MAIN) Main(rows, point) else {
                         current.Header()
-                        rows.forEach { SectionCard(it, point) }
+                        if (rows.isEmpty()) EmptyState(Signs.Info, getString(R.string.settings_empty))
+                        else rows.forEach { SectionCard(it, point) }
                     }
                 }
             }
@@ -290,7 +296,11 @@ class SettingsActivity : ScreenActivity() {
             query = it
             focus = null
         }
-        if (!typed) return sections.forEach { SectionCard(it, point) }
+        if (!typed) {
+            if (sections.isEmpty()) EmptyState(Signs.Info, getString(R.string.settings_empty))
+            else sections.forEach { SectionCard(it, point) }
+            return
+        }
         if (failed) return SectionCard(Section(listOf(
             RowItem(getString(R.string.ui_retry), getString(R.string.search_failed), mark = Mark.FAILED,
                 action = true) { attempt++ },
@@ -298,10 +308,7 @@ class SettingsActivity : ScreenActivity() {
         val rows = found ?: return SectionCard(Section(listOf(
             RowItem(getString(R.string.search_loading), mark = Mark.BUSY),
         )))
-        if (rows.isEmpty()) return Text(
-            getString(R.string.settings_search_empty), Modifier.fillMaxWidth().padding(top = 80.dp),
-            color = LocalPalette.current.secondary, align = TextAlign.Center,
-        )
+        if (rows.isEmpty()) return EmptyState(Signs.Search, getString(R.string.settings_search_empty))
         SectionCard(Section(rows.map { row ->
             RowItem(row.title, row.place, row.page.icon, Mark.NEXT) {
                 if (row.page != Pages.MAIN) open(row.page, row.title) else {

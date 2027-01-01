@@ -46,6 +46,8 @@ abstract class ScreenActivity : ComponentActivity() {
         private set
     internal var layout by mutableStateOf(AppLayout.GROUPED)
         private set
+    internal var reduceMotion by mutableStateOf(false)
+        private set
 
     private var availableTier by mutableStateOf(GlassTier.SOLID)
     private val main = Handler(Looper.getMainLooper())
@@ -60,6 +62,11 @@ abstract class ScreenActivity : ComponentActivity() {
     private val blurSetting = object : ContentObserver(main) {
         override fun onChange(selfChange: Boolean) = refreshTier()
     }
+    private val motionSetting = object : ContentObserver(main) {
+        override fun onChange(selfChange: Boolean) {
+            reduceMotion = reduceMotionEnabled(this@ScreenActivity)
+        }
+    }
 
     private fun refreshTier() {
         // A zero slider value temporarily selects SOLID without another settings lookup.
@@ -71,11 +78,17 @@ abstract class ScreenActivity : ComponentActivity() {
         ContextCompat.registerReceiver(this, saver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
             ContextCompat.RECEIVER_NOT_EXPORTED)
         contentResolver.registerContentObserver(Settings.Global.getUriFor("disable_window_blurs"), false, blurSetting)
+        contentResolver.registerContentObserver(Settings.Secure.getUriFor("high_text_contrast_enabled"), false, blurSetting)
+        contentResolver.registerContentObserver(Settings.Secure.getUriFor("accessibility_high_text_contrast_enabled"), false, blurSetting)
+        contentResolver.registerContentObserver(Settings.Secure.getUriFor("reduce_transparency"), false, blurSetting)
+        contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE), false, motionSetting)
+        reduceMotion = reduceMotionEnabled(this)
         refreshTier()
     }
 
     override fun onStop() {
         contentResolver.unregisterContentObserver(blurSetting)
+        contentResolver.unregisterContentObserver(motionSetting)
         unregisterReceiver(saver)
         super.onStop()
     }
@@ -100,6 +113,7 @@ abstract class ScreenActivity : ComponentActivity() {
                 LocalGlassTier provides tier,
                 LocalGlassStrength provides glassStrength,
                 LocalAppLayout provides layout,
+                LocalReduceMotion provides reduceMotion,
             ) {
                 IdroidTheme(dark) {
                     Content()
@@ -118,6 +132,7 @@ abstract class ScreenActivity : ComponentActivity() {
     internal fun changed() {
         look = ThemePrefs.mode(this)
         layout = AppLayout.of(this)
+        reduceMotion = reduceMotionEnabled(this)
         if (!pendingStrength) glassStrength = GlassPrefs.strength(this)
         refreshTier()
         revision++
