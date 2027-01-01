@@ -55,8 +55,8 @@ enum PhoneProfile {
                     new long[] {52406L, 9162870L, 2483027968L, 8589934592L},
                     new long[] {0x858565baL, 0x95dc7b37L, 0xaa1028ceL, 0x85428a58L})),
 
-    final String model, name, chip;
-    final int width, height, ppi;
+    public final String model, name, chip;
+    public final int width, height, ppi;
     private final FirmwareRelease[] releases;
 
     PhoneProfile(String model, String name, String chip, int width, int height, int ppi,
