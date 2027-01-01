@@ -2525,7 +2525,7 @@ bool is_protected_daemon(const char* path) {
       "/usr/libexec/idroid-dns",
       "/usr/libexec/idroid-location",
       "/usr/libexec/idroid-cellular",
-      "/usr/libexec/idroid-anisette",
+      "/usr/libexec/idroid-anisetted",
       "/usr/libexec/idroid-nacd",
       "/usr/libexec/cameracaptured",
   };
@@ -2556,12 +2556,18 @@ bool is_protected_daemon(const char* path) {
       "PerfPowerServices",    "seld",                "aonsensed",        "dhcp6d",
       "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-daemon",
       "idroid-installd",      "idroid-dns",          "idroid-location",  "idroid-cellular",
-      "idroid-anisette",      "idroid-nacd",         "cameracaptured",
+      "idroid-anisetted",     "idroid-nacd",         "cameracaptured",
       // App Store install pipeline: helpers idle while a download runs and are otherwise
       // shed by swap pressure, invalidating the install before the app lands.
       "com.apple.MobileInstallationHelperService",
       "com.apple.StreamingUnzipService",
       "installcoordinationd",
+      // Apple Account and App Store services. They sit idle between login/store requests and
+      // are shed by swap/idle pressure at healthy memory levels, after which sign-in hangs and
+      // the App Store reports "Cannot Connect" until launchd restarts them.
+      "akd",                  "accountsd",           "appleaccountd",    "appleidsetupd",
+      "appstored",            "itunesstored",        "amsaccountsd",     "amsengagementd",
+      "storekitd",            "itunescloudd",
       // tvOS core shell, home screen, and system UI daemons.
       "PineBoard",            "HeadBoard",           "BreadBoard",       "TVSystemUIService",
       // macOS core session, input, display, directory, and sandbox daemons.
