@@ -51,7 +51,7 @@ final class PhoneProfiles {
     }
 
     static boolean installed(Context c, PhoneProfile profile) {
-        return profile != null && profile.supported() && new File(home(c, profile), "root/sbin/launchd").isFile();
+        return profile != null && profile.supported() && PhoneSystems.installedIn(home(c, profile));
     }
 
     private static boolean busy(Context c) {

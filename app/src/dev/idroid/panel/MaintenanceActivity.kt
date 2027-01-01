@@ -89,7 +89,9 @@ class MaintenanceActivity : ScreenActivity() {
 
     /** The releases a system update can prepare: those newer than the installed build. */
     private fun choosable(installed: String): List<FirmwareRelease> =
-        listOf(FirmwareRelease.IOS_272, FirmwareRelease.IOS_273).filter {
+        // fwprep -upgrade only accepts the 24C101 target; older slots such as iOS 18.6.2
+        // (22G100) and 27.2.1 (24B156) therefore update straight to 27.3.1.
+        listOf(FirmwareRelease.IOS_273).filter {
             installed.matches(Regex("[0-9]+(\\.[0-9]+){1,3}")) && UpdateVersion.compare(it.version, installed) > 0
         }
 

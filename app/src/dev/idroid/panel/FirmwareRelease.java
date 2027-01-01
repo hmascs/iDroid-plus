@@ -85,6 +85,11 @@ final class FirmwareRelease {
                 size, new String[] {"Firmware/all_flash/" + tree, app, os, system}, sizes, crc);
     }
 
+    /** Whether the app itself can download this release from Apple (as opposed to a picked local IPSW). */
+    boolean downloadable() {
+        return ipswUrl != null && !ipswUrl.isEmpty() && crc != null;
+    }
+
     boolean isPhone() {
         return crc != null;
     }

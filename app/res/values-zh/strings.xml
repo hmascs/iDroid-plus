@@ -203,6 +203,30 @@
 
     <!-- 设置（SettingsActivity），长按 App 图标进入。 -->
     <string name="settings_title">设置</string>
+    <string name="settings_systems">系统</string>
+    <string name="settings_systems_footer">同一机型可并存多套系统。点按另一套即可切换，切换时当前系统会重启进入所选系统。</string>
+    <string name="settings_system_active">当前</string>
+    <string name="settings_system_version">iOS %1$s</string>
+    <string name="settings_system_unknown">已安装系统</string>
+    <string name="settings_system_switch_detail">切换前会先关闭当前系统，再以 %1$s 重新启动；每套系统的应用和数据互不影响。</string>
+    <string name="settings_system_switch_failed">切换系统失败</string>
+    <string name="settings_system_pending">正在安装 iOS %1$s</string>
+    <string name="settings_system_pending_waiting">正在准备安装，点按可取消。</string>
+    <string name="settings_system_install_started">已开始安装 iOS %1$s，安装完成后可在主界面选择并切换。</string>
+    <string name="settings_system_install_unavailable">当前无法安装此系统。</string>
+    <string name="settings_system_install_18">安装 iOS 18.6.2（实验）</string>
+    <string name="welcome_phone_firmware_ios18">iOS %1$s（实验）</string>
+    <string name="welcome_phone_firmware_experimental">实验性系统，部分功能可能不可用</string>
+    <string name="settings_system_install_18_detail">适用于六款受支持 iPhone 机型的 iOS 18.6.2（22G100）实验系统。可从 Apple 下载或选择本地 IPSW 安装，会与当前系统并存；仍属实验性支持，部分功能可能不可用。</string>
+    <string name="settings_system_install_18_download">从 Apple 下载</string>
+    <string name="settings_system_install_18_download_detail">约 %1$s · 建议使用 Wi‑Fi · 在当前系统旁添加 iOS 18.6.2</string>
+    <string name="settings_system_install_18_local">选择本地 IPSW</string>
+    <string name="settings_system_install_18_local_detail">选择当前 iPhone 机型已下载的 18.6.2（22G100）IPSW</string>
+    <string name="settings_system_install_18_metered">当前是计费网络，仍要下载 iOS 18.6.2（%1$s）吗？</string>
+    <string name="settings_system_install_no_space">可用空间不足，无法添加另一套系统。大约需要 %1$s，请清理空间后重试。</string>
+    <string name="settings_system_pending_title">安装 iOS %1$s</string>
+    <string name="settings_system_pending_cancel">取消安装</string>
+    <string name="settings_system_install_18_started">正在下载 iOS %1$s，安装完成后可在主界面选择并切换。</string>
 <string name="settings_search_hint">搜索设置项</string>
 <string name="settings_search_empty">没有匹配的设置项</string>
     <string name="settings_version">版本 %1$s</string>

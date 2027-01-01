@@ -11,7 +11,24 @@ import dev.idroid.panel.ui.Section
 internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
     override val title = R.string.settings_title
 
-    override fun shown() = SystemDeletion.resume(a)
+    private val installing = object : Runnable {
+        override fun run() {
+            if (a.isFinishing || a.isDestroyed) return
+            a.changed()
+            if (DownloadService.running()) a.window.decorView.postDelayed(this, 1000)
+        }
+    }
+
+    override fun shown() {
+        SystemDeletion.resume(a)
+        a.window.decorView.removeCallbacks(installing)
+        if (DownloadService.running()) a.window.decorView.postDelayed(installing, 1000)
+        else if (PhoneSystems.pendingInstall(a) != null) a.changed()
+    }
+
+    override fun left() {
+        a.window.decorView.removeCallbacks(installing)
+    }
 
     override fun sections(): List<Section> = listOfNotNull(
         Section(listOf(RowItem(
@@ -21,6 +38,7 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
             RowItem(device.name(a), listOfNotNull(device.system, device.installedVersion(a)).joinToString(" "), device.tile(), Mark.NEXT) { a.open(Pages.DEVICE) },
             page(Pages.MAC_DESKTOP),
         )),
+        systems(),
         Section(listOfNotNull(
             page(Pages.DISPLAY),
             page(Pages.CONTROLS),
@@ -33,6 +51,102 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
             R.string.settings_shutdown_all, "kill stop power off 关机 停止 结束进程", danger = true, onClick = a::shutDownAll,
         ))),
     )
+
+    /** Installed systems of this iPhone model, and the experimental iOS 18.6.2 install; empty for other devices. */
+    private fun systems(): Section? {
+        if (device != Device.PHONE) return null
+        val profile = PhoneProfiles.current(a)
+        val installed = PhoneSystems.installed(a)
+        val rows = installed.map { system ->
+            RowItem(
+                system.label(a),
+                listOfNotNull(system.build, if (system.active) a.getString(R.string.settings_system_active) else null)
+                    .joinToString(" · "),
+                icon = Device.PHONE.tile(),
+                selected = system.active,
+                enabled = !system.active && !DownloadService.running() && !systemBusy,
+                keywords = "system ios 系统 多系统 切换",
+            ) { a.switchSystem(system) }
+        }.toMutableList()
+        val pending = PhoneSystems.pendingInstall(a)
+        if (pending != null) {
+            val release = profile.release(pending)
+            val version = release?.version ?: pending
+            val total = release?.downloadTotal() ?: 0L
+            val status = FirmwareInstall.status
+            val download = FirmwareDownload.status
+            val running = DownloadService.running() || DownloadService.installing()
+            val detail = when {
+                status.phase == FirmwareInstall.Phase.RUNNING -> FirmwareInstall.stepText(a, status.step)
+                status.phase == FirmwareInstall.Phase.FAILED -> status.error ?: a.getString(R.string.install_failed, pending)
+                DownloadService.installing() -> FirmwareInstall.stepText(a, status.step)
+                download.phase == FirmwareDownload.Phase.DOWNLOADING && total > 0 ->
+                    a.getString(R.string.firmware_progress, Setup.bytes(download.done), Setup.bytes(total)) +
+                        if (download.speed > 0) " · " + a.getString(R.string.firmware_speed,
+                            Setup.bytes(download.speed.toLong()),
+                            Setup.duration(a, ((total - download.done).coerceAtLeast(0) / download.speed).toLong()))
+                        else ""
+                download.phase == FirmwareDownload.Phase.WAITING && download.metered ->
+                    a.getString(R.string.firmware_waiting_wifi, a.getString(R.string.firmware_resume))
+                download.phase == FirmwareDownload.Phase.WAITING -> a.getString(R.string.firmware_waiting, download.retryIn)
+                download.phase == FirmwareDownload.Phase.VERIFYING -> a.getString(R.string.firmware_verifying)
+                download.phase == FirmwareDownload.Phase.PAUSED -> a.getString(R.string.firmware_paused)
+                download.phase == FirmwareDownload.Phase.FAILED ->
+                    a.getString(R.string.firmware_error,
+                        if (download.noSpace) a.getString(R.string.firmware_no_space) else download.error ?: "")
+                download.phase == FirmwareDownload.Phase.DONE -> a.getString(R.string.firmware_downloaded)
+                running -> a.getString(R.string.firmware_connecting)
+                else -> a.getString(R.string.settings_system_pending_waiting)
+            }
+            val failed = status.phase == FirmwareInstall.Phase.FAILED ||
+                (download.phase == FirmwareDownload.Phase.FAILED && !running)
+            rows += RowItem(
+                a.getString(R.string.settings_system_pending, version), detail,
+                mark = when {
+                    failed -> Mark.FAILED
+                    status.phase == FirmwareInstall.Phase.RUNNING || running -> Mark.BUSY
+                    else -> Mark.NEXT
+                },
+                enabled = !DownloadService.running() && !DownloadService.cleaning() && !systemBusy,
+                keywords = "system install pending 安装 取消",
+            ) {
+                if (!DownloadService.running() && !DownloadService.cleaning() && !systemBusy) {
+                    Dialogs.builder(a)
+                        .setTitle(a.getString(R.string.settings_system_pending_title, version))
+                        .setMessage(detail)
+                        .setNegativeButton(R.string.settings_system_pending_cancel) { _, _ ->
+                            val app = a.applicationContext
+                            PhoneSystems.cancelAndDiscard(app, pending)
+                            FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
+                            FirmwareInstall.status.error = null
+                            FirmwareDownload.resetStatus()
+                            FirmwareDownload.status.phase = FirmwareDownload.Phase.IDLE
+                            FirmwareDownload.status.error = null
+                            FirmwareDownload.status.noSpace = false
+                            a.changed()
+                        }
+                        .setPositiveButton(R.string.firmware_resume) { _, _ ->
+                            if (release != null) a.resumeIos18(release)
+                        }
+                        .show()
+                }
+            }
+        } else {
+            val release = profile.release(FirmwareRelease.IOS_18.build)
+            val already = release != null && installed.any { it.build == release.build }
+            if (release != null && !already && !PhoneSystems.installedAtKey(a, release.build)) rows += RowItem(
+                a.getString(R.string.settings_system_install_18),
+                a.getString(R.string.settings_system_install_18_detail),
+                mark = Mark.NEXT,
+                enabled = !DownloadService.running() && !DownloadService.cleaning() && !systemBusy,
+                keywords = "ios 18 18.6.2 22G100 ipsw 安装 添加 多系统",
+            ) { a.installIos18(release) }
+        }
+        return Section(
+            rows, header = a.getString(R.string.settings_systems),
+            footer = a.getString(R.string.settings_systems_footer),
+        )
+    }
 
     private fun page(page: Pages, value: String? = null): Item? {
         val made = page.make(a)

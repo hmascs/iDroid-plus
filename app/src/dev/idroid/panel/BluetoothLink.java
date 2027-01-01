@@ -53,6 +53,11 @@ final class BluetoothLink {
                 && c.getPackageManager().hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE);
     }
 
+    /** Whether the active phone system's bluetoothd takes the transport (ikernel implements iOS 27's). */
+    static boolean guest(Context c) {
+        return Device.current(c) == Device.PHONE && !Device.olderIOS(c);
+    }
+
     static boolean permitted(Context c) {
         return supported(c)
                 && c.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
@@ -79,7 +84,7 @@ final class BluetoothLink {
     }
 
     static BluetoothLink open(Activity c, Runnable powerOn, Runnable reconcile, BluetoothPairing pairing) {
-        if (!supported(c) || Device.current(c) != Device.PHONE) return null;
+        if (!supported(c) || !guest(c)) return null;
         try {
             return new BluetoothLink(c, powerOn, reconcile, pairing);
         } catch (ErrnoException | IOException | RuntimeException e) {

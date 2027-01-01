@@ -8,8 +8,6 @@
     <string name="report_retry">无法读取日志，点按重试。</string>
     <string name="welcome_phone_firmware">iOS 版本</string>
     <string name="welcome_phone_firmware_detail">各版本分别保存下载进度。重新选择版本可以继续上一次下载。</string>
-    <string name="welcome_phone_firmware_ios18">iOS %1$s（实验）</string>
-    <string name="welcome_phone_firmware_experimental">实验性系统，部分功能可能不可用</string>
     <string name="firmware_service_failed">无法开始准备固件。请保持 iDroid 打开并重试。</string>
     <string name="layout_title">界面布局</string>
     <string name="layout_grouped">分组列表</string>

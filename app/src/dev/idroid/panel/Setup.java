@@ -217,6 +217,29 @@ final class Setup {
         return storageOk(c, storageNeededLocal(c));
     }
 
+    /**
+     * Free storage for adding another system beside the installed one. The guide's
+     * storageNeededWhole includes a whole phone's data and is waived once a root exists, so an
+     * extra slot needs its own check: the downloaded images not yet on storage plus the root
+     * fwprep unpacks from them (Device.installWeights), and a margin for the first boot. A
+     * local IPSW is read in place, so it needs no image copies on storage.
+     */
+    static long slotStorageNeeded(Context c, boolean local) {
+        Device d = Device.current(c);
+        FirmwareRelease release = d.downloadFirmware(c);
+        long total = release.downloadTotal();
+        long have = local ? 0 : Math.max(0L, Math.min(FirmwareDownload.have(c), total));
+        long unpacked = 0;
+        for (long weight : d.installWeights) unpacked += weight;
+        long download = local ? 0 : Math.max(0L, total - have);
+        return Math.max(0L, unpacked + download + (4L << 30));
+    }
+
+    static boolean slotStorageOk(Context c, boolean local) {
+        return freeStorage(c) >= slotStorageNeeded(c, local)
+                || new File(Kernel.home(c), "setup-ignore-space").exists();
+    }
+
     private static boolean storageOk(Context c, long needed) {
         return Kernel.hasFirmware(c) || freeStorage(c) >= needed
                 || new File(Kernel.home(c), "setup-ignore-space").exists();

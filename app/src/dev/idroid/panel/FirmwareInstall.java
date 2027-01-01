@@ -121,12 +121,16 @@ final class FirmwareInstall {
         status.startedAt = System.nanoTime();
         status.error = null;
         status.phase = Phase.RUNNING;
-        File home = device.home(context), root = new File(home, "root"), staging = FirmwareStaging.dir(home);
+        // A new system is installed in its own slot (PhoneSystems); an update stays in the active home.
+        File home = device.downloadHome(context), root = new File(home, "root"), staging = FirmwareStaging.dir(home);
         File firmware = release.directory(home);
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
         File socketPath = local == null ? null : new File(home, "ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
         try (ParcelFileDescriptor fd = local == null ? null : context.getContentResolver().openFileDescriptor(local, "r")) {
+            // A new system's slot directory does not exist before its first install.
+            if (!home.isDirectory() && !home.mkdirs() && !home.isDirectory())
+                throw new IOException("Cannot create " + home);
             if (local != null && fd == null) throw new IOException("Cannot open local IPSW");
             ProcessBuilder b = new ProcessBuilder(Pin.wrap(libs + "/libfwprep.so", "install",
                     "-firmware", firmware.getPath(),
@@ -193,7 +197,10 @@ final class FirmwareInstall {
                 if (local == null) cleanupMarker(firmware).createNewFile();
                 if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
             }
+            if (device.iphone()) PhoneSystems.finishedInstall(context, release.build);
             finishCleanup(release, firmware, tree);
+            if (upgrade != null && device.iphone())
+                PhoneSystems.afterUpgrade(context, home, release.build);
             status.done = total();
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");

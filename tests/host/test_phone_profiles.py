@@ -58,6 +58,14 @@ class GuestFiles {
     static File cancelled;
     static void cancelAppCryptexBackfill(File root) { cancelled = root; }
 }
+class PhoneSystems {
+    static boolean installedIn(File base) {
+        if (new File(base, "root/sbin/launchd").isFile()) return true;
+        File[] slots = new File(base, "systems").listFiles();
+        if (slots != null) for (File s : slots) if (new File(s, "root/sbin/launchd").isFile()) return true;
+        return false;
+    }
+}
 class AndroidFolder { static void stop(Device d) { assert d == Device.PHONE; } }
 class FirmwareDownload { static int resets; static void resetStatus() { ++resets; } }
 class FirmwareInstall {

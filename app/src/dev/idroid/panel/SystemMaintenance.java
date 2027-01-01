@@ -75,6 +75,7 @@ final class SystemMaintenance {
 
     static void start(Context c, Device d, Task task, Uri uri, boolean anyNetwork) {
         if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
+                || PhoneSystems.pendingInstall(c) != null
                 || Device.current(c) != d || !d.installed(c)) {
             if (active == null)
                 result = new Outcome(d, d.model(c), task, Status.FAILED, c.getString(R.string.settings_device_busy));

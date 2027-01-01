@@ -232,7 +232,7 @@ final class Kernel {
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
         // Let iOS own its Bluetooth switch even before Android grants radio access.
-        boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
+        boolean bluetooth = BluetoothLink.guest(c) && !safe && BluetoothLink.supported(c);
         boolean regularPhone = bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
         CarPlay.configure(c, regularPhone && carPlay == BootStats.CarPlayMode.DISPLAY);
         if (bluetooth) {
@@ -259,7 +259,7 @@ final class Kernel {
         // installation (postinst /bin/sh scripts and in-session terminal spawns) works without
         // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
         // stays gated separately below on an installed bootstrap + explicit opt-in.
-        boolean packages = !safe && (device.ios() || device == Device.TV);
+        boolean packages = !safe && (device.ios() || device == Device.TV) && !Device.olderIOS(c);
         PhoneDisplay display = null, lighter = null;
         boolean autoQuality = false;
         String macPanelSpec = null;
@@ -676,6 +676,21 @@ final class Kernel {
         });
     }
 
+    /** Boots another installed system of this iPhone model (PhoneSystems) after stopping the running one. */
+    static synchronized void switchPhoneSystem(Context c, String key) throws IOException {
+        if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
+                || SystemDeletion.running || SystemMaintenance.active != null)
+            throw new IOException(c.getString(R.string.settings_device_busy));
+        if (!PhoneSystems.installedAtKey(c, key)) throw new IOException("No such system");
+        if (Device.current(c) == Device.PHONE && key.equals(PhoneSystems.activeKey(c))) return;
+        switchTo(c, Device.PHONE);
+        PhoneSystems.select(c, key);
+        FirmwareDownload.resetStatus();
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        FirmwareInstall.status.error = null;
+        SystemMaintenance.result = null;
+    }
+
     static synchronized void switchPhone(Context c, PhoneProfile profile) throws IOException {
         if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
                 || SystemDeletion.running || SystemMaintenance.active != null)
@@ -816,20 +831,46 @@ final class Kernel {
      * between the IPA worker's tasks (Installer.between), which leave a deleted system alone.
      */
     static synchronized boolean deleteSystem(Context c, Device d) {
-        if (SystemMaintenance.active != null) return false;
-        return WatchActivity.locked(c, () -> deleteLocked(c, d));
+        return deleteAt(c, d, null);
     }
 
-    private static boolean deleteLocked(Context c, Device d) {
-        AndroidFolder.stop(d);
-        if (d == Device.current(c)) {
-            WifiLink.stop();
-            switchLocked(c, d);
-        } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
-            WatchActivity.retire(c);
-            killAll(false, true);
+    /**
+     * Takes one installed slot of the current iPhone model away without touching its other
+     * slots. A non-active slot can be deleted while another system keeps running.
+     */
+    static synchronized boolean deletePhoneSystem(Context c, String key) {
+        return deleteAt(c, Device.PHONE, key);
+    }
+
+    private static synchronized boolean deleteAt(Context c, Device d, String phoneKey) {
+        if (SystemMaintenance.active != null) return false;
+        if (d == Device.PHONE && phoneKey != null && !PhoneSystems.installedAtKey(c, phoneKey)) return false;
+        return WatchActivity.locked(c, () -> deleteLocked(c, d, phoneKey));
+    }
+
+    private static boolean deleteLocked(Context c, Device d, String phoneKey) {
+        File home = d == Device.PHONE && phoneKey != null
+                ? PhoneSystems.slotHome(c, phoneKey) : d.home(c);
+        boolean phoneActive = d == Device.PHONE && home.equals(PhoneSystems.activeHome(c));
+        if (d == Device.PHONE) {
+            if (phoneActive) {
+                AndroidFolder.stop(d);
+                if (Device.current(c) == Device.PHONE) {
+                    WifiLink.stop();
+                    switchLocked(c, d);
+                }
+            }
+        } else {
+            AndroidFolder.stop(d);
+            if (d == Device.current(c)) {
+                WifiLink.stop();
+                switchLocked(c, d);
+            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
+                WatchActivity.retire(c);
+                killAll(false, true);
+            }
         }
-        File home = d.home(c), trash = trash(c);
+        File trash = trash(c);
         GuestFiles.cancelAppCryptexBackfill(new File(home, "root"));
         trash.mkdirs();
         boolean moved = true;
@@ -843,8 +884,11 @@ final class Kernel {
                 Log.w(TAG, "cannot move " + f + " aside");
                 moved = false;
             } else if ((d == Device.PHONE || d == Device.WATCH) && name.equals("root")) {
-                c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
-                        .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
+                if (d == Device.WATCH || phoneActive) {
+                    c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                            .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
+                }
+                if (d == Device.PHONE) PhoneSystems.systemDeleted(c, home);
             } else if (d == Device.MAC && name.equals("root")) {
                 IosFiles.rootsChanged(c);
             }
@@ -854,7 +898,9 @@ final class Kernel {
 
     /** Deletes what deleteSystem moved aside, a deletion an ended app left too; returns whether all is gone. */
     static boolean finishDeleting(Context c) {
-        return FirmwareInstall.deleteTree(trash(c));
+        boolean done = FirmwareInstall.deleteTree(trash(c));
+        if (done) PhoneSystems.prune(c);
+        return done;
     }
 
     /** Whether ikernel.args leaves the app's own panel socket enabled. */

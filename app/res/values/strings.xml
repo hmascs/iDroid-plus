@@ -204,6 +204,30 @@
 
     <!-- The settings (SettingsActivity), from a long press on the app's icon. -->
     <string name="settings_title">Settings</string>
+    <string name="settings_systems">Systems</string>
+    <string name="settings_systems_footer">One iPhone model can hold several systems side by side. Tap another to switch; the running system restarts into it.</string>
+    <string name="settings_system_active">Current</string>
+    <string name="settings_system_version">iOS %1$s</string>
+    <string name="settings_system_unknown">Installed system</string>
+    <string name="settings_system_switch_detail">The running system is powered off before %1$s starts again. Each system keeps its own apps and data.</string>
+    <string name="settings_system_switch_failed">Could not switch the system</string>
+    <string name="settings_system_pending">Installing iOS %1$s</string>
+    <string name="settings_system_pending_waiting">Preparing the install. Tap to cancel.</string>
+    <string name="settings_system_install_started">Installing iOS %1$s. Choose it on the main page once installed.</string>
+    <string name="settings_system_install_unavailable">This system cannot be installed now.</string>
+    <string name="settings_system_install_18">Install iOS 18.6.2 (experimental)</string>
+    <string name="welcome_phone_firmware_ios18">iOS %1$s (experimental)</string>
+    <string name="welcome_phone_firmware_experimental">experimental; some services may not work</string>
+    <string name="settings_system_install_18_detail">iOS 18.6.2 (22G100) experimental system for the six supported iPhone models. Download it from Apple or pick a local IPSW; it installs beside the current system. Some services may not work.</string>
+    <string name="settings_system_install_18_download">Download from Apple</string>
+    <string name="settings_system_install_18_download_detail">About %1$s · Wi-Fi recommended · adds iOS 18.6.2 beside the current system</string>
+    <string name="settings_system_install_18_local">Choose local IPSW</string>
+    <string name="settings_system_install_18_local_detail">Pick a downloaded 18.6.2 (22G100) IPSW for the current iPhone model</string>
+    <string name="settings_system_install_18_metered">This is a metered connection. Download iOS 18.6.2 (%1$s) anyway?</string>
+    <string name="settings_system_install_no_space">Not enough free storage to add another system. About %1$s is needed; free some space and try again.</string>
+    <string name="settings_system_pending_title">Install iOS %1$s</string>
+    <string name="settings_system_pending_cancel">Cancel install</string>
+    <string name="settings_system_install_18_started">Downloading iOS %1$s. Choose it on the main page once installed.</string>
 <string name="settings_search_hint">Search settings</string>
 <string name="settings_search_empty">No matching settings</string>
     <string name="settings_version">Version %1$s</string>

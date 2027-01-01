@@ -8,8 +8,6 @@
     <string name="report_retry">Could not read the log. Tap to try again.</string>
     <string name="welcome_phone_firmware">iOS version</string>
     <string name="welcome_phone_firmware_detail">Each version keeps its own download. You can return to a paused download by selecting its version again.</string>
-    <string name="welcome_phone_firmware_ios18">iOS %1$s (experimental)</string>
-    <string name="welcome_phone_firmware_experimental">experimental; some services may not work</string>
     <string name="firmware_service_failed">Could not start firmware preparation. Try again while iDroid is open.</string>
     <string name="layout_title">App layout</string>
     <string name="layout_grouped">Grouped Lists</string>
