@@ -289,6 +289,19 @@ jobs:
           tar -xf build/ios/ios.tar -C build
           tar -tf build/ios/ios.tar | cut -d/ -f1-3 | sort -u
 
+      - uses: actions/cache@v6
+        with:
+          path: |
+            work/unicorn-2.1.4.tar.gz
+            build/unicorn/android
+            tools/sapd/target
+          key: sapd-linux-${{ hashFiles('scripts/build-sapd.sh', 'tools/sapd/Cargo.lock', 'tools/sapd/patches/**', 'tools/sapd/build.rs', 'tools/sapd/src/**', '.github/workflows/apk.yml') }}
+          restore-keys: sapd-linux-
+      - name: App Store SAP signer (sapd)
+        run: |
+          rustup target add aarch64-linux-android
+          JOBS=$(nproc) scripts/build-sapd.sh android
+
       - name: GPU library
         if: steps.gpu-dist.outputs.cache-hit != 'true'
         run: |

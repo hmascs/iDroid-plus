@@ -121,6 +121,14 @@ if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"
   cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
 fi
+# App Store SAP/Mescal signer (scripts/build-sapd.sh): packaged beside libgpuhost.so as libsapd.so.
+if [ -f build/android/sapd ]; then
+  "$STRIP" -o "$O/lib/arm64-v8a/libsapd.so" build/android/sapd
+  mkdir -p "$O/assets"
+  cat tools/sapd/NOTICES.txt >> "$O/assets/NOTICES.txt"
+else
+  echo "build-apk.sh: no build/android/sapd: App Store Mescal/SAP signing unavailable"
+fi
 if [ -f app/libs/LICENSES.txt ]; then
   mkdir -p "$O/assets"
   cat app/libs/LICENSES.txt >> "$O/assets/NOTICES.txt"
