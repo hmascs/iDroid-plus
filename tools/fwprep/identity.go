@@ -20,7 +20,11 @@ const phoneModel = "iPhone14,7"
 
 // The built-in panels, in pixels and pixels an inch, by model (Apple's published sizes).
 var panels = map[string][3]int{
-	phonePlusDevice: {1284, 2778, 458},
+	phonePlusDevice:     {1284, 2778, 458},
+	phone13ProMaxDevice: {1284, 2778, 458},
+	phoneSE3Device:      {750, 1334, 326},
+	phone14ProDevice:    {1179, 2556, 460},
+	phone14ProMaxDevice: {1290, 2796, 460},
 	// Monocular guest display, not the resolution of either physical panel.
 	visionDevice:        {1920, 1080, 264},
 	"HomeAccessory17,1": {1088, 1088, 220},

@@ -58,9 +58,14 @@ final class FirmwareRelease {
 
     private static FirmwareRelease phone(String version, String build, String folder, long size,
                                          String app, String os, String system, long[] sizes, long[] crc) {
+        return phone("iPhone14,7", "DeviceTree.d27ap.im4p", version, build, folder, size, app, os, system, sizes, crc);
+    }
+
+    static FirmwareRelease phone(String model, String tree, String version, String build, String folder, long size,
+                                 String app, String os, String system, long[] sizes, long[] crc) {
         return new FirmwareRelease(version, build,
-                "https://updates.cdn-apple.com/2026FallFCS/" + folder + "/iPhone14,7_" + version + "_" + build + "_Restore.ipsw",
-                size, new String[] {"Firmware/all_flash/DeviceTree.d27ap.im4p", app, os, system}, sizes, crc);
+                "https://updates.cdn-apple.com/2026FallFCS/" + folder + "/" + model + "_" + version + "_" + build + "_Restore.ipsw",
+                size, new String[] {"Firmware/all_flash/" + tree, app, os, system}, sizes, crc);
     }
 
     boolean isPhone() {

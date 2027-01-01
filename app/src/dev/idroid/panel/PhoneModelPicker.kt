@@ -37,9 +37,9 @@ internal fun phoneModels(
         context.getString(R.string.phone_compatibility),
         context.getString(R.string.phone_compatibility_detail, others.joinToString(" · ") { it.name }),
     )
-    val content = if (layout == AppLayout.CARDS) listOf(
-        CustomItem(title, "hardware profile iPhone model 机型", rows.map { it.title }, standalone = true) { DeviceCards(rows) },
-        restrictions,
-    ) else rows + restrictions
+    val content = if (layout == AppLayout.CARDS) buildList {
+        add(CustomItem(title, "hardware profile iPhone model 机型", rows.map { it.title }, standalone = true) { DeviceCards(rows) })
+        if (others.isNotEmpty()) add(restrictions)
+    } else if (others.isEmpty()) rows else rows + restrictions
     return Section(content, header = title, footer = context.getString(R.string.phone_models_detail))
 }

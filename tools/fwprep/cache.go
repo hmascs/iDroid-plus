@@ -1819,6 +1819,9 @@ func selectCodePatches(dir string) {
 			replaced.Unlock()
 		}
 	}
+	if p, ok := phoneCachePatches(activeCacheUUID); ok {
+		activePatches = p
+	}
 	// Keep generated patches and static slices independent. prepareCache
 	// filters the active set in place before the inventory pass.
 	if id == phoneCacheUUID || id == phone273CacheUUID {
@@ -2006,7 +2009,9 @@ func saveCPUFile(main, dir, id, name string) error {
 	var out strings.Builder
 	fmt.Fprintf(&out, "uuid %s\n", id)
 	patches := codePatches
-	if layout := cacheLayout(id); layout == phone273CacheUUID {
+	if p, ok := phoneCachePatches(id); ok {
+		patches = p
+	} else if layout := cacheLayout(id); layout == phone273CacheUUID {
 		patches = patchesByCache[layout]
 	}
 	for _, p := range patches {

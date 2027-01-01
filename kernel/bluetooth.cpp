@@ -26,9 +26,12 @@
 namespace idroid::bluetooth {
 
 bool supported(const char* machine, const char* build, const char* socket) {
-  // iPhone18,4 是 iPhone Air 销售身份伪装下的同一台 iPhone14,7 硬件（见 fwprep/iphone_air.go），
-  // 两套机型字符串共用同一 H4 传输与控制器行为。
-  const bool phone = !strcmp(machine, "iPhone14,7") || !strcmp(machine, "iPhone18,4");
+  // iPhone18,4 是 iPhone Air 销售身份伪装下的同一台 iPhone14,7 硬件（见 fwprep/iphone_air.go）；
+  // 其余为 iPhone 13 Pro Max、SE 3、14 Pro、14 Pro Max 等已适配机型。
+  const bool phone = !strcmp(machine, "iPhone14,7") || !strcmp(machine, "iPhone18,4") ||
+                     !strcmp(machine, "iPhone14,8") || !strcmp(machine, "iPhone14,3") ||
+                     !strcmp(machine, "iPhone14,6") || !strcmp(machine, "iPhone15,2") ||
+                     !strcmp(machine, "iPhone15,3");
   return phone && (!strcmp(build, "24B156") || !strcmp(build, "24C101")) &&
          socket && *socket == '/' && strlen(socket) < sizeof(sockaddr_un::sun_path);
 }

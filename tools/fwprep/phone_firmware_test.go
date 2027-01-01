@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -72,7 +73,14 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		{phoneDevice, phoneBuild, phone273CacheUUID, camera273, camera272, 51},
 		{phonePlusDevice, phone272Build, phonePlus272CacheUUID, camera272, camera273, len(codePatches)},
 		{phonePlusDevice, phoneBuild, phonePlus273CacheUUID, camera273, camera272, 51},
-		{phoneDevice, phone272Build, phoneCacheUUID, camera272, camera273, len(codePatches)},
+		{phone13ProMaxDevice, phone272Build, phone13ProMax272CacheUUID, camera272, camera273, len(codePatches)},
+		{phone13ProMaxDevice, phoneBuild, phone13ProMax273CacheUUID, camera273, camera272, 51},
+		{phoneSE3Device, phone272Build, phoneSE3272CacheUUID, camera272, camera273, len(codePatches)},
+		{phoneSE3Device, phoneBuild, phoneSE3273CacheUUID, camera273, camera272, 51},
+		{phone14ProDevice, phone272Build, phone14Pro272CacheUUID, camera272, camera273, len(codePatches)},
+		{phone14ProDevice, phoneBuild, phone14Pro273CacheUUID, camera273, camera272, 51},
+		{phone14ProMaxDevice, phone272Build, phone14ProMax272CacheUUID, camera272, camera273, len(codePatches)},
+		{phone14ProMaxDevice, phoneBuild, phone14ProMax273CacheUUID, camera273, camera272, 51},
 	} {
 		id, err := hex.DecodeString(tc.uuid)
 		if err != nil || len(id) != 16 {
@@ -81,7 +89,8 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		if err := os.WriteFile(main, append(make([]byte, 0x58), id...), 0600); err != nil {
 			t.Fatal(err)
 		}
-		for _, model := range []string{phoneDevice, phonePlusDevice, "unknown"} {
+		for _, model := range []string{phoneDevice, phonePlusDevice, phone13ProMaxDevice, phoneSE3Device,
+			phone14ProDevice, phone14ProMaxDevice, "unknown"} {
 			for _, build := range []string{phone272Build, phoneBuild, "unknown"} {
 				if err := checkPhoneCache(dir, model, build); (err == nil) != (model == tc.model && build == tc.build) {
 					t.Fatalf("cache %s %s checked as %s %s: %v", tc.model, tc.build, model, build, err)
@@ -164,7 +173,32 @@ func TestPhonePlusInstallTargets(t *testing.T) {
 			t.Errorf("upgrade to %s: %v", tc.build, err)
 		}
 	}
-	for _, model := range []string{"iPhone14,3", "iPhone14,6", "iPhone15,2", "iPhone15,3", "iPhone14,8/.."} {
+	for _, tc := range []struct {
+		model, tree string
+		size        int64
+		treeSize    uint64
+		system      string
+		cryptex     string
+	}{
+		{"iPhone14,3", "DeviceTree.d64ap.im4p", 11548936426, 48941, "141-09734-223.dmg.aea", "141-10360-236.dmg.aea"},
+		{"iPhone14,6", "DeviceTree.d49ap.im4p", 11104859103, 48315, "141-08816-224.dmg.aea", "141-09479-234.dmg.aea"},
+		{"iPhone15,2", "DeviceTree.d73ap.im4p", 11595753374, 50817, "141-10354-223.dmg.aea", "141-09733-235.dmg.aea"},
+		{"iPhone15,3", "DeviceTree.d74ap.im4p", 11569906998, 52387, "141-09780-223.dmg.aea", "141-10350-235.dmg.aea"},
+	} {
+		fw, err := installFirmware(tc.model, phone272Build, false)
+		if err != nil || fw.ipswSize != tc.size || fw.deviceTree != tc.tree || fw.deviceTreeSize != tc.treeSize ||
+			fw.systemImage != tc.system || fw.cryptexImage != tc.cryptex || fw.appCryptexImage != "141-08824-252.dmg" {
+			t.Fatalf("%s 24B156: firmware = %+v, err = %v", tc.model, fw, err)
+		}
+		if _, err := installFirmware(tc.model, phone272Build, true); err == nil {
+			t.Fatalf("%s accepted upgrade to 24B156", tc.model)
+		}
+		fw, err = installFirmware(tc.model, phoneBuild, true)
+		if err != nil || fw.ipswSize == 0 || fw.deviceTree != tc.tree || fw.deviceTreeSize == 0 {
+			t.Fatalf("%s 24C101 upgrade: firmware = %+v, err = %v", tc.model, fw, err)
+		}
+	}
+	for _, model := range []string{"iPhone14,8/.."} {
 		if _, err := installFirmware(model, phoneBuild, false); err == nil {
 			t.Fatalf("accepted unverified device %s", model)
 		}
@@ -202,4 +236,112 @@ func TestPlusOverlayIdentity(t *testing.T) {
 			t.Fatalf("wrong overlay or aliased uuid: %q %v", got, err)
 		}
 	}
+}
+
+// TestPhoneCacheVariantTables checks the generated per-cache tables without firmware:
+// each table keeps its base table's sites, carries the cache's own icon/poster words and
+// relocated H264 site, and reproduces the hard-coded SpringBoard words for the base cache.
+func TestPhoneCacheVariantTables(t *testing.T) {
+	at := func(table []codePatch, addr uint64) codePatch {
+		t.Helper()
+		for _, p := range table {
+			if p.addr == addr {
+				return p
+			}
+		}
+		t.Fatalf("patch at %#x not found", addr)
+		return codePatch{}
+	}
+	base272, base273 := codePatches, phone273CodePatches()
+	for _, tc := range []struct {
+		base   []codePatch
+		addr   uint64
+		words  []uint32
+		icon   uint64
+		poster uint64
+	}{
+		{base272, 0x227045778, springBoardSnapshotPatch(0x227045778, 0x268144BC0, 0x268144C28),
+			0x1C2059ED8, posterPC},
+		{base273, 0x22A90DF84, springBoardSnapshotPatch(0x22A90DF84, 0x26811D3A0, 0x26811D420),
+			0x1C30CAED8, 0x21F7971A0},
+	} {
+		if got := at(tc.base, tc.addr).words; !reflect.DeepEqual(got, tc.words) {
+			t.Fatalf("base SpringBoard words at %#x = %#x, want %#x", tc.addr, got, tc.words)
+		}
+		if len(tc.base) == 0 {
+			t.Fatal("empty base table")
+		}
+	}
+	// The shared 14 Pro / 14 Pro Max caches must generate identical tables.
+	for _, pair := range [][2]string{
+		{phone14Pro272CacheUUID, phone14ProMax272CacheUUID},
+		{phone14Pro273CacheUUID, phone14ProMax273CacheUUID},
+	} {
+		a, ok := phoneCachePatches(pair[0])
+		if !ok {
+			t.Fatalf("no patch table for %s", pair[0])
+		}
+		b, ok := phoneCachePatches(pair[1])
+		if !ok || !reflect.DeepEqual(a, b) {
+			t.Fatalf("tables for %s and %s differ", pair[0], pair[1])
+		}
+	}
+	for id, spec := range phoneCacheSpecs {
+		table, ok := phoneCachePatches(id)
+		if !ok {
+			t.Fatalf("no patch table for %s", id)
+		}
+		base := base272
+		if spec.base == phone273CacheUUID {
+			base = base273
+		}
+		if len(table) != len(base) {
+			t.Fatalf("%s: %d sites, base has %d", id, len(table), len(base))
+		}
+		iconAddr, posterAddr, sbAddr := uint64(0x1C2059ED8), uint64(posterPC), uint64(0x227045778)
+		if spec.base == phone273CacheUUID {
+			iconAddr, posterAddr, sbAddr = 0x1C30CAED8, 0x21F7971A0, 0x22A90DF84
+		}
+		if got := at(table, iconAddr).words; !reflect.DeepEqual(got, layeredIconCacheAt(spec.icon)) {
+			t.Fatalf("%s: icon words not rebuilt", id)
+		}
+		if got := at(table, posterAddr).words; !reflect.DeepEqual(got, posterSnapshotAt(spec.poster)) {
+			t.Fatalf("%s: poster words not rebuilt", id)
+		}
+		if spec.h264Addr != 0 {
+			oldAddr := uint64(0x2460E7C48)
+			if spec.base == phone273CacheUUID {
+				oldAddr = 0x24B156C48
+			}
+			for _, p := range table {
+				if p.addr == oldAddr {
+					t.Fatalf("%s: old H264 site %#x was not relocated", id, oldAddr)
+				}
+			}
+			if p := at(table, spec.h264Addr); p.sum != spec.sums[spec.h264Addr] || p.cpuSubcache == "" {
+				t.Fatalf("%s: relocated H264 site is incomplete: %+v", id, p)
+			}
+		}
+		if spec.sbDisplay != 0 {
+			if got := at(table, sbAddr).words; !reflect.DeepEqual(got, springBoardSnapshotPatch(sbAddr, spec.sbDisplay, spec.sbOrigin)) {
+				t.Fatalf("%s: SpringBoard words not rebuilt", id)
+			}
+		} else if got, want := at(table, sbAddr).words, at(base, sbAddr).words; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: SpringBoard words changed unexpectedly", id)
+		}
+	}
+	// 13 Pro Max 27.3 changes the poster string only; its base sum stays valid.
+	if got, want := at(mustTable(t, phone13ProMax273CacheUUID), 0x21F7971A0).sum,
+		at(base273, 0x21F7971A0).sum; got != want {
+		t.Fatalf("13 Pro Max 27.3 poster sum = %s, want base %s", got, want)
+	}
+}
+
+func mustTable(t *testing.T, id string) []codePatch {
+	t.Helper()
+	table, ok := phoneCachePatches(id)
+	if !ok {
+		t.Fatalf("no patch table for %s", id)
+	}
+	return table
 }
