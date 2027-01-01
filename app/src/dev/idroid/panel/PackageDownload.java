@@ -54,6 +54,11 @@ final class PackageDownload {
     interface Fetcher {
         /** The body of the file at an https URL. */
         InputStream open(String url) throws IOException;
+
+        /** Candidate URLs to try, first the preferred one. Defaults to the single requested URL. */
+        default List<String> candidates(String url) {
+            return java.util.Collections.singletonList(url);
+        }
     }
 
     private PackageDownload() { }
@@ -170,32 +175,65 @@ final class PackageDownload {
         }
     }
 
+    /** Mainland GitHub proxies tried before direct GitHub for release assets. */
+    static final String[] GITHUB_MIRRORS = {
+        "https://gh-proxy.com/",
+        "https://ghfast.top/",
+        "https://ghproxy.net/",
+        "https://github.moeyy.xyz/",
+    };
+
+    static List<String> mirrorCandidates(String url) {
+        List<String> out = new ArrayList<>();
+        if (url.startsWith("https://github.com/")) {
+            for (String base : GITHUB_MIRRORS) {
+                String candidate = base + url;
+                if (!out.contains(candidate)) out.add(candidate);
+            }
+        }
+        String custom = System.getProperty("idroid.bootstrap.mirror", "");
+        for (String base : custom.split("[,;]")) {
+            base = base.trim();
+            if (base.isEmpty()) continue;
+            String candidate = base.endsWith("/") ? base + url : base + "/" + url;
+            if (!out.contains(candidate)) out.add(candidate);
+        }
+        if (!out.contains(url)) out.add(url);
+        return out;
+    }
+
     static Fetcher https(String userAgent) {
-        return url -> {
-            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-            boolean handedOff = false;
-            try {
-                c.setConnectTimeout(20000);
-                c.setReadTimeout(30000);
-                c.setRequestProperty("User-Agent", userAgent);
-                int code = c.getResponseCode();
-                // A redirect to http is not followed, so what answers is an https server.
-                if (code != 200) {
-                    throw new IOException(new URL(url).getHost() + " answered " + code);
-                }
-                InputStream stream = new FilterInputStream(c.getInputStream()) {
-                    @Override public void close() throws IOException {
-                        try {
-                            super.close();
-                        } finally {
-                            c.disconnect();
-                        }
+        return new Fetcher() {
+            @Override public List<String> candidates(String url) {
+                return mirrorCandidates(url);
+            }
+
+            @Override public InputStream open(String url) throws IOException {
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                boolean handedOff = false;
+                try {
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(30000);
+                    c.setRequestProperty("User-Agent", userAgent);
+                    int code = c.getResponseCode();
+                    // A redirect to http is not followed, so what answers is an https server.
+                    if (code != 200) {
+                        throw new IOException(new URL(url).getHost() + " answered " + code);
                     }
-                };
-                handedOff = true;
-                return stream;
-            } finally {
-                if (!handedOff) c.disconnect();
+                    InputStream stream = new FilterInputStream(c.getInputStream()) {
+                        @Override public void close() throws IOException {
+                            try {
+                                super.close();
+                            } finally {
+                                c.disconnect();
+                            }
+                        }
+                    };
+                    handedOff = true;
+                    return stream;
+                } finally {
+                    if (!handedOff) c.disconnect();
+                }
             }
         };
     }
@@ -230,17 +268,29 @@ final class PackageDownload {
                 }
             }
             File part = new File(dir, item.name + ".part");
-            Files.deleteIfExists(part.toPath());
-            try (InputStream in = fetcher.open(item.url);
-                 OutputStream out = Files.newOutputStream(part.toPath(),
-                         StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                String got = sha256(in, out, item.size, buf, cancelled, progress, done, total);
-                if (!item.sha256.equals(got)) {
-                    throw new IOException(item.name + " is not the expected file (SHA-256 differs)");
-                }
-            } catch (IOException | RuntimeException e) {
+            IOException lastError = null;
+            boolean fetched = false;
+            for (String candidate : fetcher.candidates(item.url)) {
+                if (cancelled.get()) throw new InterruptedIOException("cancelled");
                 Files.deleteIfExists(part.toPath());
-                throw e;
+                try (InputStream in = fetcher.open(candidate);
+                     OutputStream out = Files.newOutputStream(part.toPath(),
+                             StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                    String got = sha256(in, out, item.size, buf, cancelled, progress, done, total);
+                    if (!item.sha256.equals(got)) {
+                        throw new IOException(item.name + " is not the expected file (SHA-256 differs)");
+                    }
+                    fetched = true;
+                    break;
+                } catch (IOException | RuntimeException e) {
+                    Files.deleteIfExists(part.toPath());
+                    if (cancelled.get()) throw new InterruptedIOException("cancelled");
+                    if (e instanceof IOException) lastError = (IOException) e;
+                    else lastError = new IOException(e);
+                }
+            }
+            if (!fetched) {
+                throw lastError != null ? lastError : new IOException("no download source for " + item.name);
             }
             Files.move(part.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
             done += item.size;

@@ -498,6 +498,10 @@ Sys csops(Ctx&, const uint64_t* a, bool with_audit_token) {
         if (!s) return Sys::fail(d::err(open_err ? open_err : EIO));
         flags = codesign_parse::status_flags_for(gpath, s->parsed);
       }
+      // Dyld refuses DYLD_INSERT_LIBRARIES for a restricted main binary. The App Store /
+      // install hook dylibs are injected into Apple platform daemons, so report those
+      // processes as unrestricted once ikernel has inserted the hooks.
+      if (proc::storehooks_injected(target_pid)) flags &= ~(0x800u | 0x2000u);
       if (uaddr == 0 && usize == 0) return Sys::ok();
       if (usize < 4) return Sys::fail(d::ERANGE_);
       if (!copy_out(uaddr, &flags, 4)) return Sys::fail(d::EFAULT_);

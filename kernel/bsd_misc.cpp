@@ -419,6 +419,23 @@ uint32_t received_persona(uint32_t sent) {
   return persona_for_receiver(t->info, t->n, own, sent);
 }
 
+bool persona_adopt_any() {
+  const uint32_t own_id = proc::self_persona();
+  if (own_id == proc::kNoPersona) return proc::cred().euid == 0;
+  PersonaTable* t = personas();
+  if (!t) return false;
+  shm::Hold h(t->lock);
+  for (int i = 0; i < t->n; ++i) {
+    uint32_t id = 0;
+    int32_t type = 0;
+    memcpy(&id, t->info[i] + 4, 4);
+    if (id != own_id) continue;
+    memcpy(&type, t->info[i] + 8, 4);
+    return type == 4 /*PERSONA_SYSTEM*/ || type == 6 /*PERSONA_SYSTEM_PROXY*/;
+  }
+  return false;
+}
+
 int32_t audit_auid_of(int32_t asid) {
   auto* t = audit_table();
   shm::Hold h(t->lock);
@@ -732,6 +749,8 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         else g_iopol[scope][type].store(policy, std::memory_order_relaxed);
       } else if (a[0] == 1) {
         int32_t v = scope == 1 ? t_iopol[type] : g_iopol[scope][type].load(std::memory_order_relaxed);
+        // XNU iOS default for IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES (3) at process scope is OFF (1).
+        if (type == 3 && scope != 1 && v == 0) v = 1;
         if (!copy_out(a[1] + 8, &v, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
       } else {
         *out = Sys::fail(d::EINVAL_);

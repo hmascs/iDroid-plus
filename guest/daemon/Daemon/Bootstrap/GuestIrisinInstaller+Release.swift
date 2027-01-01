@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -6,6 +7,94 @@ import Foundation
 
 extension GuestIrisinInstaller {
     static let releaseURL = URL(string: "https://api.github.com/repos/Lakr233/Irisin/releases/latest")!
+
+    /// GitHub release CDN is slow or unreachable from mainland China. Try GitHub proxies first,
+    /// keeping direct GitHub as the last candidate so a valid proxy route is preferred but not
+    /// mandatory. A custom list can be supplied in bootstrap_mirror.txt (one base URL per line)
+    /// or IDROID_BOOTSTRAP_MIRROR.
+    static let defaultMirrorBases = [
+        "https://gh-proxy.com/",
+        "https://ghfast.top/",
+        "https://ghproxy.net/",
+        "https://github.moeyy.xyz/",
+    ]
+
+    static func mirrorBases() -> [String] {
+        var bases: [String] = []
+        func add(_ raw: String) {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty, !value.hasPrefix("#"), !value.hasPrefix("repo "),
+                  !bases.contains(value) else { return }
+            bases.append(value)
+        }
+        if let env = ProcessInfo.processInfo.environment["IDROID_BOOTSTRAP_MIRROR"] {
+            add(env)
+        }
+        if let text = try? String(contentsOfFile: "/private/var/idroid/bootstrap_mirror.txt", encoding: .utf8) {
+            for line in text.split(whereSeparator: { $0.isNewline }) {
+                add(String(line))
+            }
+        }
+        for base in defaultMirrorBases { add(base) }
+        return bases
+    }
+
+    static func mirroredURL(_ original: URL, base: String) -> URL? {
+        let trimmed = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmed.isEmpty else { return nil }
+        if base.contains("{url}") {
+            let encoded = original.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? original.absoluteString
+            return URL(string: base.replacingOccurrences(of: "{url}", with: encoded))
+        }
+        return URL(string: trimmed + "/" + original.absoluteString)
+    }
+
+    /// Optional repository URL rewrites, e.g. a line `repo <original-prefix> <mirror-prefix>`
+    /// in bootstrap_mirror.txt (or IDROID_BOOTSTRAP_REPO_MIRROR="orig=mirror;..."). Irisin's
+    /// default source list is applied later and derives package URLs from these sources.
+    static func repoMirrorMap() -> [(from: String, to: String)] {
+        var out: [(from: String, to: String)] = []
+        func add(_ from: String, _ to: String) {
+            let f = from.trimmingCharacters(in: .whitespacesAndNewlines)
+            let t = to.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !f.isEmpty, !t.isEmpty, f != t, !out.contains(where: { $0.from == f }) else { return }
+            out.append((f, t))
+        }
+        if let env = ProcessInfo.processInfo.environment["IDROID_BOOTSTRAP_REPO_MIRROR"] {
+            for pair in env.split(separator: ";") {
+                let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                if parts.count == 2 { add(parts[0], parts[1]) }
+            }
+        }
+        if let text = try? String(contentsOfFile: "/private/var/idroid/bootstrap_mirror.txt", encoding: .utf8) {
+            for rawLine in text.split(whereSeparator: { $0.isNewline }) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard line.hasPrefix("repo ") else { continue }
+                let parts = line.dropFirst("repo ".count).split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if parts.count >= 2 { add(String(parts[0]), String(parts[1])) }
+            }
+        }
+        return out
+    }
+
+    static func rewriteRepositorySource(_ source: String) -> String {
+        var out = source
+        for pair in repoMirrorMap() where out.contains(pair.from) {
+            out = out.replacingOccurrences(of: pair.from, with: pair.to)
+        }
+        return out
+    }
+
+    static func candidateURLs(for original: URL) -> [URL] {
+        var out: [URL] = []
+        for base in mirrorBases() {
+            if let url = mirroredURL(original, base: base), !out.contains(url) {
+                out.append(url)
+            }
+        }
+        if !out.contains(original) { out.append(original) }
+        return out
+    }
 
     struct Asset {
         let tag: String
@@ -41,7 +130,7 @@ extension GuestIrisinInstaller {
     }
 
     static func releaseAsset(architecture: String) throws -> Asset {
-        let data = try fetch(releaseURL)
+        let data = try fetchReleaseData()
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = json["tag_name"] as? String,
               tag.range(of: "^v[0-9]+(\\.[0-9]+){2,3}$", options: .regularExpression) != nil,
@@ -64,6 +153,43 @@ extension GuestIrisinInstaller {
 // MARK: - HTTPS
 
 extension GuestIrisinInstaller {
+    private static func fetchReleaseData() throws -> Data {
+        var lastError: Error = URLError(.unknown)
+        for url in candidateURLs(for: releaseURL) {
+            do {
+                let data = try fetchOnce(url, reportDownload: false, requestTimeout: 20, resourceTimeout: 30)
+                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      json["tag_name"] is String, json["assets"] is [[String: Any]]
+                else {
+                    lastError = GuestAPIError.operationFailed("Mirror did not return a GitHub release response: \(url.host ?? "unknown")")
+                    continue
+                }
+                return data
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    static func fetchVerifiedPackage(_ url: URL, digest: String, reportDownload: Bool) throws -> Data {
+        var lastError: Error = URLError(.unknown)
+        for candidate in candidateURLs(for: url) {
+            if reportDownload {
+                updatePackageProgress(detail: "Downloading Irisin from \(candidate.host ?? "mirror")… ", progressPermille: nil)
+            }
+            do {
+                let data = try fetchOnce(candidate, reportDownload: reportDownload)
+                let got = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                if got == digest { return data }
+                lastError = GuestAPIError.operationFailed("The download from \(candidate.host ?? "mirror") did not match its checksum")
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
     private final class HTTPResult: @unchecked Sendable {
         let semaphore = DispatchSemaphore(value: 0)
         var value: Result<(Data, URLResponse), Error>?
@@ -106,12 +232,14 @@ extension GuestIrisinInstaller {
         throw lastError
     }
 
-    private static func fetchOnce(_ url: URL, reportDownload: Bool) throws -> Data {
+    private static func fetchOnce(_ url: URL, reportDownload: Bool,
+                                  requestTimeout: TimeInterval = 90,
+                                  resourceTimeout: TimeInterval = 300) throws -> Data {
         let configuration = URLSessionConfiguration.ephemeral
         // A slow route to the CDN may take longer than half a minute to answer, and a package
         // of a few megabytes longer than three minutes to arrive: wait for it, then try again.
-        configuration.timeoutIntervalForRequest = 90
-        configuration.timeoutIntervalForResource = 300
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
         // A guest that has just booted may not have a route yet.
         configuration.waitsForConnectivity = true
         let session = URLSession(configuration: configuration)
@@ -124,7 +252,7 @@ extension GuestIrisinInstaller {
             result.finish(data: data, response: response, error: error)
         }
         task.resume()
-        let deadline = Date().addingTimeInterval(310)
+        let deadline = Date().addingTimeInterval(resourceTimeout + 10)
         while result.semaphore.wait(timeout: .now() + 0.2) != .success {
             if reportDownload {
                 downloadProgress(received: task.countOfBytesReceived,

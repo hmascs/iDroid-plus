@@ -6210,6 +6210,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         if (args.out_ptr && !copy_out(args.out_ptr, &out, sizeof out)) return Sys::fail(d::EFAULT_);
         return Sys::ok();
       }
+      if (strcmp(policy, "AMFI") == 0 && call == 96) {
+        // amfi_interface_query_bootarg_state: set non-enforcing flags (0x86) so ExtensionKit
+        // accepts /System/Library/xpc/extensions.plist without requiring AMFI IOKit verification.
+        uint64_t state = 0x86;
+        if (!copy_out(a[2], &state, sizeof state)) return Sys::fail(d::EFAULT_);
+        return Sys::ok();
+      }
       if (strcmp(policy, "AMFI") == 0 && call == 102) {
         // amfi_launch_constraint_matches_process(audit token, lwcr, size, result): every
         // process satisfies every constraint. The result (0x404 bytes) starts with the code,
@@ -6267,7 +6274,9 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         const int32_t target_pid = static_cast<int32_t>(args[1]);
         uint64_t result = 0;
         if (!args[2]) {
-          result = proc::sandboxed(target_pid) ? 1 : 0;
+          bool ls_peer = target_pid != proc::self_pid() &&
+                         (!strcmp(g_exe_path, "/usr/libexec/lsd") || !strcmp(g_exe_path, "/usr/libexec/pkd"));
+          result = (!ls_peer && proc::sandboxed(target_pid)) ? 1 : 0;
         } else {
           char op[64];
           if (int e = copy_in_str(args[2], op, sizeof op)) return Sys::fail(e);

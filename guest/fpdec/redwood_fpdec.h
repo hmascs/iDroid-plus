@@ -1,19 +1,16 @@
-// SPDX-License-Identifier: MPL-2.0
-// Copyright (c) 2026 hakios and contributors.
-// From GIT-LINCC/nx789j-hakios-ios26, userland/redwood_fpdec.h (commit 2399474).
-// MPL-2.0; see LICENSE in this directory.
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * redwood_fpdec.h -- NX789J on-device pure-C FairPlay cryptid=1 offline decryptor.
+ * redwood_fpdec.h -- On-device pure-C FairPlay cryptid=1 offline decryptor.
  *
  * Zero Python dependencies, zero PrivateFrameworks, 4 KB streaming low-memory I/O.
  * Supports:
  *   - Raw 16-byte credential.bin (model_key = cred ^ 0x30)
  *   - 32-hex ASCII credential text files
- *   - DrWhax/unfairplay FPSENR2 (4184 B), FPSENR1 / FPS26A4 (4176 B) enrollment models
+ *   - FPSENR2 (4184 B), FPSENR1 / FPS26A4 (4176 B) enrollment models
  *   - Thin arm64/arm64e (0xFEEDFACF) and FAT32/FAT64 (0xCAFEBABE / 0xCAFEBABF) Mach-O
  *   - SUPF v3 (32 B arch header + 20 B signature SHA-1) and v5 (12 B arch header)
  *   - Bundle traversal via SC_Info/Manifest.plist + recursive Frameworks/PlugIns scan
- *   - Atomic tmp -> ldid entitlements-preserving resign -> rename (fresh inode for XNU cs_blobs)
+ *   - Atomic tmp -> in-process ad-hoc resign (preserving entitlements & TeamID) -> rename
  */
 #ifndef REDWOOD_FPDEC_H
 #define REDWOOD_FPDEC_H
@@ -43,15 +40,11 @@ extern "C" {
 #define RW_FPDEC_MODEL_V1_BYTES       4176u
 #define RW_FPDEC_MODEL_V2_BYTES       4184u
 
-#define RW_FPDEC_DEFAULT_CRED_DIR     "/private/var/mobile/Library/iDroidFairPlay"
+#define RW_FPDEC_DEFAULT_CRED_DIR     "/private/var/idroid/fairplay"
 #define RW_FPDEC_DEFAULT_APPS_ROOT    "/private/var/containers/Bundle/Application"
-#define RW_FPDEC_DEFAULT_LDID_PATH    "/usr/libexec/idroid-ldid"
-#define RW_FPDEC_DEFAULT_KERNEL_DEV   "/dev/hakios_fp"
 
 typedef enum {
-	RW_FPDEC_BACKEND_AUTO = 0,     /* Register into /dev/hakios_fp if available, else offline decrypt */
-	RW_FPDEC_BACKEND_KERNEL = 1,   /* Require /dev/hakios_fp (fail-closed, zero disk writes) */
-	RW_FPDEC_BACKEND_OFFLINE = 2,  /* Force legacy offline disk decrypt + optional ldid resign */
+	RW_FPDEC_BACKEND_OFFLINE = 0,  /* Offline 4 KB CommonCrypto streaming decrypt + ad-hoc resign */
 } rw_fpdec_backend_t;
 
 typedef enum {
@@ -157,14 +150,6 @@ void rw_fpdec_secure_zero(void *ptr, size_t len);
 const char *rw_fpdec_err_str(rw_fpdec_err_t err);
 const char *rw_fpdec_cred_kind_str(rw_fpdec_cred_kind_t kind);
 
-/* Bundle helpers also available when compiled with RW_FPDEC_LIBRARY_ONLY.
- * They decrypt with the offline software backend and never run ldid; the caller
- * is responsible for replacing the stale signatures of decrypted Mach-O files. */
-size_t rw_fpdec_load_cred_dir(const char *dir_path, rw_fpdec_cred_t *creds, size_t max_creds);
-rw_fpdec_err_t rw_fpdec_decrypt_bundle_offline(const char *bundle_path,
-    const rw_fpdec_cred_t *creds, size_t cred_count,
-    bool dry_run, rw_fpdec_stats_t *stats);
-
 /* Low-level crypto primitives (CommonCrypto on Apple, clean-room portable C elsewhere) */
 int rw_fpdec_aes128_ecb_encrypt(const uint8_t key[16], const uint8_t in[16], uint8_t out[16]);
 int rw_fpdec_aes128_cbc_decrypt(const uint8_t key[16], const uint8_t iv[16],
@@ -202,11 +187,6 @@ rw_fpdec_err_t rw_fpdec_decrypt_buffer(uint8_t *macho_buf, size_t macho_len,
     const uint8_t *supf_buf, size_t supf_len,
     const rw_fpdec_cred_t *cred, uint64_t *pages_out);
 
-/* Spawn timeout & resign fail-closed decision helpers (pure, thread-safe) */
-int64_t rw_fpdec_spawn_deadline_ms(int64_t now_ms, int64_t timeout_ms);
-long rw_fpdec_spawn_next_nap_ms(long cur_ms);
-bool rw_fpdec_resign_should_abort_on_extract(int extract_rc);
-
 /* CodeDirectory identifier extraction & resign fallback helpers (pure, thread-safe) */
 bool rw_fpdec_ident_is_valid(const char *ident);
 rw_fpdec_err_t rw_fpdec_extract_cd_ident_buf(const uint8_t *buf, size_t len,
@@ -227,22 +207,22 @@ rw_fpdec_err_t rw_fpdec_extract_ent_teamid(const uint8_t *buf, size_t len,
 rw_fpdec_err_t rw_fpdec_stamp_cd_teamid_file(const char *macho_path,
     const char *teamid);
 
-/* Streaming file decryption or in-kernel /dev/hakios_fp pager registration */
+/* Streaming offline file decryption + in-process ad-hoc resign */
 rw_fpdec_err_t rw_fpdec_decrypt_file_atomic_ex(const char *macho_path,
     const uint8_t *sinf_buf, size_t sinf_len,
     const uint8_t *supf_buf, size_t supf_len,
     const uint8_t *supf_v3_buf, size_t supf_v3_len,
     const rw_fpdec_cred_t *creds, size_t cred_count,
-    const char *ldid_path, bool dry_run,
-    rw_fpdec_backend_t backend, const char *kernel_dev_path,
-    uint64_t *pages_out, bool *unmatched_out, bool *kernel_registered_out);
+    bool resign, bool dry_run,
+    rw_fpdec_backend_t backend,
+    uint64_t *pages_out, bool *unmatched_out);
 
 rw_fpdec_err_t rw_fpdec_decrypt_file_atomic(const char *macho_path,
     const uint8_t *sinf_buf, size_t sinf_len,
     const uint8_t *supf_buf, size_t supf_len,
     const uint8_t *supf_v3_buf, size_t supf_v3_len,
     const rw_fpdec_cred_t *creds, size_t cred_count,
-    const char *ldid_path, bool dry_run,
+    bool resign, bool dry_run,
     uint64_t *pages_out, bool *unmatched_out);
 
 #ifdef __cplusplus

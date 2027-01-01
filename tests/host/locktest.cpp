@@ -1118,7 +1118,7 @@ int main() {
           !proc::is_protected_daemon("/usr/libexec/devicecheckd") ||
           !proc::is_protected_daemon("/usr/libexec/identityservicesd") ||
           !proc::is_protected_daemon("/usr/libexec/apsd") ||
-          !proc::is_protected_daemon("/System/Library/PrivateFrameworks/AuthKitUI.framework/PlugIns/AuthKitUIService.appex/AuthKitUIService") ||
+          !proc::is_protected_daemon("/Applications/AuthKitUIService.app/AuthKitUIService") ||
           !proc::is_protected_daemon("/System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/PlugIns/AMSUIAuthenticationViewService.appex/AMSUIAuthenticationViewService") ||
           !proc::is_protected_daemon("/var/jb/usr/libexec/idroid-anisetted")) {
         printf("is_protected_daemon(idroid bridges): FAILED\n");

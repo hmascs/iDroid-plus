@@ -14,7 +14,10 @@ xcrun -sdk iphoneos clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min="
   -Os -fobjc-arc -fblocks -dynamiclib -Wall -Wextra \
   -install_name /usr/libexec/idroid-storehooks.dylib \
   -framework Foundation -framework CoreFoundation -framework Security -lobjc \
-  guest/storehooks/inject_store26.m -o "$O/idroid-storehooks.dylib"
+  -Wl,-U,_bootstrap_look_up -Wl,-U,_bootstrap_look_up2 \
+  -Wl,-U,_xpc_connection_create_mach_service \
+  -Wl,-U,_MGCopyAnswer -Wl,-U,_MobileInstallationCheckCapabilitiesMatch \
+  guest/storehooks/inject_store26.m guest/storehooks/fishhook.c -o "$O/idroid-storehooks.dylib"
 codesign -f -s - "$O/idroid-storehooks.dylib" 2>/dev/null
 
 xcrun -sdk iphoneos clang -arch arm64e -isysroot "$SDK" -miphoneos-version-min="${IOS_DEPLOYMENT_TARGET:-27.0}" \
