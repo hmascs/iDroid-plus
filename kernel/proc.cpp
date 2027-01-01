@@ -2557,6 +2557,11 @@ bool is_protected_daemon(const char* path) {
       "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-daemon",
       "idroid-installd",      "idroid-dns",          "idroid-location",  "idroid-cellular",
       "idroid-anisette",      "idroid-nacd",         "cameracaptured",
+      // App Store install pipeline: helpers idle while a download runs and are otherwise
+      // shed by swap pressure, invalidating the install before the app lands.
+      "com.apple.MobileInstallationHelperService",
+      "com.apple.StreamingUnzipService",
+      "installcoordinationd",
       // tvOS core shell, home screen, and system UI daemons.
       "PineBoard",            "HeadBoard",           "BreadBoard",       "TVSystemUIService",
       // macOS core session, input, display, directory, and sandbox daemons.
