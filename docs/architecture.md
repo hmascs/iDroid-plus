@@ -189,8 +189,9 @@ link's `IDCR` message, which ikernel hands on as a scroll event.
 ### A third device: iPad (experimental)
 
 `fwprep install -version 18.6.2` makes a root out of iOS 18.6.2 (22G100) for the same iPhone.
-It is an experiment for developers, and the app does not offer it: Setup runs up to its WLAN
-page, and iOS stays unactivated. The root's identity file gives `ikernel` the version, and
+It is an experiment for developers, and the app does not offer it. It skips activation by the
+fuse state in the device tree, as 27.2.1 does; its MobileGestalt finds that state through
+`IORegistryEntryPropertyKeys`. The root's identity file gives `ikernel` the version, and
 `identity::older()` selects what differs: `kern.grade_cputype`, and HID reports with one header
 and 16.16 numbers (`hid_report_ios18` in `kernel/iokit.cpp`). Of the shared cache's code
 patches, only the two for a boot without a GPU are ported.

@@ -4094,6 +4094,20 @@ int main() {
   put32(miss, 16);
   expect("get_property_bytes missing", ask(2812, 1, miss), kIOReturnNoResources);
   {
+    // io_registry_entry_get_property by name (XML): the names of the entry's own properties,
+    // an array XNU makes when asked and lists nowhere. The bytes of it there are not.
+    std::string names, listed;
+    putCStr(names, "IORegistryEntryPropertyKeys");
+    expect("property names", ask(2805, 1, names, nullptr, mig::Kobj::kIoObject, nullptr, &listed), 0);
+    expect("property names are an array", listed.find("<array>") != std::string::npos, 1);
+    for (const char* own : {"display-scale", "Numeric", "Flag", "Text", "Blob"})
+      expect(own, listed.find("<string>" + std::string(own) + "</string>") != std::string::npos, 1);
+    expect("property names do not name themselves",
+           listed.find("IORegistryEntryPropertyKeys") == std::string::npos, 1);
+    put32(names, 4096);
+    expect("property names have no bytes", ask(2812, 1, names), kIOReturnNoResources);
+  }
+  {
     std::string match;
     putCStr(match, "<dict><key>IONameMatch</key><string>product</string></dict>");
     const uint64_t node = ask_port(2873, mig::Kobj::kIoMain, 0, match);
