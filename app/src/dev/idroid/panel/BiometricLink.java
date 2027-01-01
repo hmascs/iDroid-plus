@@ -14,11 +14,12 @@ import android.os.CancellationSignal;
 /**
  * The phone's fingerprint, for iOS's Touch ID.
  *
- * The switch in Settings asks Android's system fingerprint prompt for a fingerprint before it
- * is turned on; without a sensor, an enrolment, the permission or Android 11's biometric API
- * the switch is shown greyed out and cannot be changed. While it is on, ikernel boots with
- * --touch-id and publishes /arm-io/mesa so MobileGestalt answers touch-id (HasMesa) yes
- * (docs/touch-id.md).
+ * Touch ID is on by default for phones: ikernel boots with --touch-id and publishes
+ * /arm-io/mesa so MobileGestalt answers touch-id (HasMesa) yes, and the guest's
+ * biometrickitd gets the Mesa/SE3-compatible plugin. The Android prompt is therefore
+ * available from iOS's own "Touch ID & Passcode" entry without first flipping a switch in
+ * iDroid. The Settings switch remains as an opt-out; without a sensor, an enrolment, the
+ * permission or Android 11's biometric API it is shown greyed out and cannot be changed.
  */
 final class BiometricLink {
     private static final String KEY = "guestTouchId";
@@ -27,6 +28,10 @@ final class BiometricLink {
     // with it: no home labels, Settings and apps blank). Keep the native module opt-in and
     // off by default, while --touch-id / HasMesa stays controlled by the main switch.
     private static final String KEY_MESA = "guestTouchIdMesa";
+    // Set only when the user flips the switch. Earlier builds wrote KEY=false by themselves
+    // on HardwarePage.shown() whenever Android had no enrolled fingerprint, so a stored false
+    // without this flag must not override today's on-by-default behaviour.
+    private static final String KEY_EXPLICIT = "guestTouchIdExplicit";
     static final int REQUEST = 397;
 
     static final int OK = 0, NO_HARDWARE = 1, NOT_ENROLLED = 2, NO_PERMISSION = 3, UNAVAILABLE = 4;
@@ -74,18 +79,32 @@ final class BiometricLink {
         return Device.current(c) == Device.PHONE && status(c) == OK;
     }
 
-    static boolean optedIn(Context c) {
-        return c.getSharedPreferences("panel", 0).getBoolean(PhoneProfiles.current(c).key(KEY), false);
+    /** Touch ID resources are staged on every phone; the switch only lets the user opt out. */
+    static boolean supported(Context c) {
+        return Device.current(c) == Device.PHONE && Build.VERSION.SDK_INT >= 30;
     }
 
-    /** On for a phone that can authenticate a fingerprint; what the boot arguments check. */
+    static boolean optedIn(Context c) {
+        String key = PhoneProfiles.current(c).key(KEY);
+        String explicit = PhoneProfiles.current(c).key(KEY_EXPLICIT);
+        android.content.SharedPreferences p = c.getSharedPreferences("panel", 0);
+        if (!p.getBoolean(explicit, false)) return true;
+        return p.getBoolean(key, true);
+    }
+
+    /**
+     * On by default on every phone, whether or not Android currently has an enrollment or
+     * the permission: the guest's system Touch ID entry must exist and its plugin must be
+     * staged, and the actual fingerprint request is forwarded to Android's prompt when used.
+     */
     static boolean enabled(Context c) {
-        return optedIn(c) && available(c);
+        return supported(c) && optedIn(c);
     }
 
     static void setOptIn(Context c, boolean on) {
         c.getSharedPreferences("panel", 0).edit()
-                .putBoolean(PhoneProfiles.current(c).key(KEY), on).apply();
+                .putBoolean(PhoneProfiles.current(c).key(KEY), on)
+                .putBoolean(PhoneProfiles.current(c).key(KEY_EXPLICIT), true).apply();
     }
 
     /** Whether the guest-side Mesa plugin and its biometrickitd job may be staged. */

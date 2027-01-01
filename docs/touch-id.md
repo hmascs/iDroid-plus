@@ -4,7 +4,7 @@
 
 ## Android 侧
 
-设置 → 硬件 →「Touch ID（指纹）」由 `BiometricLink.java` 和 `HardwarePage.kt` 实现。偏好保存在 `panel` 共享偏好中，键经 `PhoneProfiles.current(c).key("guestTouchId")` 按机型隔离，默认关闭。
+设置 → 硬件 →「Touch ID（指纹）」由 `BiometricLink.java` 和 `HardwarePage.kt` 实现。偏好保存在 `panel` 共享偏好中，键经 `PhoneProfiles.current(c).key("guestTouchId")` 按机型隔离，默认开启：手机启动时无需先在 iDroid 里打开开关，iOS 设置里的「触控 ID 与密码」直接可用。只有用户手动切换开关时才写入 `guestTouchIdExplicit`，以忽略旧版本在未录入指纹时自动写下的 `false`。
 
 `BiometricLink.status(c)` 只在 Android 11（API 30）及以上查询系统生物识别；更早的 Android（仅兼容版可运行在 API 26–29）直接返回 `UNAVAILABLE`。返回值如下：
 
@@ -17,24 +17,25 @@
 | `UNAVAILABLE` | 查询抛异常或其它错误 | 灰色不可点 |
 
 - 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。
-- `BiometricLink.available(c)` 要求 `Device.current(c) == Device.PHONE` 且状态为 `OK`；`enabled(c)` 为 `optedIn(c) && available(c)`。进入页面时若已开启但当前不可用，`HardwarePage.shown()` 会清除旧选择，避免带着无效授权启动。
+- `BiometricLink.supported(c)` 要求 `Device.current(c) == Device.PHONE` 且 Android API 30+；`enabled(c)` 为 `supported(c) && optedIn(c)`，不再依赖 Android 当前是否已录入指纹。是否录入/授权只在真正弹出 `BiometricPrompt` 时检查，`HardwarePage.shown()` 也不再自动清除选择。
 - `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`。
 - 客体侧插件受两级开关控制：`Kernel.java`/`BiometricLink.enabled(c)` 的 Touch ID 主开关控制 `--touch-id` 与 `HasMesa`；默认关闭的 `guestTouchIdMesa` 二级开关控制 `GuestFiles` 是否把 `assets/touchid/`（`libBKDM1.dylib`）装进 guest `/usr/lib` 并写 `touch-id.enabled` 标记、启用 `biometrickitd -module 1` 的 Mesa 作业。二级开关默认关闭，避免在 27.2.1 上因 K90/23G90 插件导致字体消失与 App 白屏；开启后走 Android 指纹服务 → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` 链路。
 - `BiometricHost.java`：开启状态下随 `MainActivity` 的 `onStart`/`onStop` 启停，在 `<device.home>/biometric.sock`（与 `haptic.sock` 同目录，guest 侧即 `<root>/../biometric.sock`）监听。每一行请求为 `AUTH <enroll|match> <timeout-ms>\n`；收到后在 UI 线程调用 `BiometricLink.authenticateCancellable(activity, done)` 弹出系统指纹框（复用现有标题/副标题字符串，不请求权限、不改文案），回 `1\n` 或 `0\n`；验收连接 peer uid 必须等于应用自身 uid。连接断开（guest 的 `kIocCancel`）或超过 timeout（上限 30s）会 `CancellationSignal.cancel()` 并回 `0\n`。一次只服务一个 BiometricPrompt（`askLock` 串行化），回调只完成一次。
 
 ## 内核与客体侧
 
-- `kernel/main.cpp` 解析 `--touch-id` 到 `iokit::g_touch_id`，并传入 `identity::sync_mobilegestalt_mode()`；`kernel/iokit.cpp` 对 phone 且 `g_touch_id` 在 `/arm-io` 下补 `mesa` 节点（`IOPlatformDevice`，`name`/`compatible` 均为 `mesa`），不发布 `pearl-sep`、不写 `mesaType=2`。
+- `kernel/main.cpp` 解析 `--touch-id` 到 `iokit::g_touch_id`，并传入 `identity::sync_mobilegestalt_mode()`；`kernel/iokit.cpp` 对 phone 且 `g_touch_id` 在 `/arm-io` 下补 `mesa` 节点（`IOPlatformDevice`，`name`/`compatible` 均为 `mesa`），同时移除固件树里的 `pearl*` 节点，让 13 Pro Max / 14 Pro / 14 Pro Max 等 Face ID 机型也答 `PearlIDCapability=no`、`HasMesa=yes`，系统默认进入「触控 ID 与密码」而不是「面容 ID 与密码」；不写 `mesaType=2`。`display-mode` 标记升为 `touch-id2`，旧 root 的 MobileGestalt cache 会自动删除重建。
 - **软件 SEP 的指纹模板与策略**（`kernel/sep.h`、`kernel/acm.h`）：
   - sbio 端点：`kSbioEnroll`（16 字节模板，最多 5 枚，全零/重复拒绝）、`kSbioVerify`（命中可带 `now`/`ttl` 标记凭据库「生物识别已验证」，30s 窗口）、`kSbioDelete`、`kSbioGetState`；模板随 `sep-state.bin` v5 持久化，v4 及更早兼容恢复为空。
   - scrd 端点：`kScrdMarkBiometry`、`kScrdIsBiometryVerified`、`kScrdClearBiometry`；锁屏/改密/删密/重启/恢复统一由 `kScrdClearVerified` 清除。
   - ACM 设备所有者策略 `DeviceOwnerAuthentication` / `...WithBiometrics` 可由 SEP 指纹验证态满足；`...WithWatch` 不由指纹满足。
   - keybag `BioUnlocked`（`sls=7`、`ss |= 0x10`、`lock_state` bit4）：`aks_arm_bio_unlock(ttl=30s)` 要求已设密码、本次启动后解锁过、当前锁定、无退避且失败次数未满；空密码 `unlock` 在有效期内消费一次并清除；锁屏、改密、删密、记录失败、恢复都会清除。
   - `iokit.cpp` 在锁屏/解锁/改密成功时向注册了 `IOGeneralInterest` 的 `AppleKeyStore` 节点发送 `kMiniAKSLockStateEvent`（`0xe3ffd00d`）通知。
+  - `AppleKeyStore` selector 31（`aks_get_configuration`）返回 libDER 配置字典（`bd=60, cap=0, cf=0, cmpg=0, cpg=0, epp=0, etp=0, gp=0, mua=10, ms=0`），修复 `MKBGetDeviceConfigurations` 为 nil 时设置里点「打开密码」没有反应的问题。
 - **`/dev/annibale-fp` 虚拟驱动**（`kernel/bsd.cpp` + `kernel/biometric.h`）：
   - 仅当 `--touch-id`、phone、且打开者 `g_exe_path` 为 `/usr/libexec/biometrickitd` 或 `/System/Library/CoreServices/biometrickitd` 时存在（其余 ENODEV/EACCES），实现 K90 的全部 12 个 ioctl：`GET_STATUS/PROBE/TOKEN_TEST/LIST/ENROLL_BEGIN/ENROLL_STEP/MATCH/CANCEL/DELETE/DISPLAY_STATE/DROP_UNLOCK/WAIT_FINGER`。
   - 身份目录持久化到 `<root>/private/var/db/idroid/bio-identities.bin`（`IDBIO001` v1 + CRC32，tmp+rename）；启动时与 SEP 的模板枚数对账，不一致清空重录。
-  - ENROLL（3 步）与 MATCH 通过上述 `biometric.sock` 请求 Android 指纹框；match 成功时 `bio_sep_verify(uuid)`、`acm_granted`（for_credential_set）、`aks_arm_bio_unlock(30)`（for_unlock），`wait_finger==2` 的资格查询只检查是否有模板。
+  - ENROLL（3 步）与 MATCH 通过上述 `biometric.sock` 请求 Android 指纹框；真实 MATCH **先无条件转发**到 Android 系统 `BiometricPrompt`，之后才查本地模板目录决定对应哪个 Touch ID 身份，不存在本地/SEP 跳过 Android 验证的捷径。match 成功时 `bio_sep_verify(uuid)`、`acm_granted`（for_credential_set）、`aks_arm_bio_unlock(30)`（for_unlock），`wait_finger==2` 的资格查询只检查是否有模板。
   - 取消/超时/失败进入 15 秒抑制窗口；关屏取消 pending、清除 unlock 与 scrd 验证。
 - **客体插件与启动项**：
   - `guest/touchid/` 是 `libBKDM1.dylib` 的源码（`bkdm1_mesa.m` 等），`scripts/build-touchid.sh` 在 macOS CI 下编译到 `build/guest-touchid/libBKDM1.dylib`（arm64e，ad-hoc 签名，用 `guest/touchid/stubs` 的 K90 `.tbd` 桩链接 BiometricSupport/BiometricKit 私有类；本地定义 `__osLog`/`__osLogTrace`；`aks_get_device_state` 缓冲扩到 128 字节）。缺失时 `build-apk.sh` 打印 `iOS Touch ID unavailable` 且不打包。
@@ -114,3 +115,28 @@
   selector 3 的已设密码标志与 selector 6 重载返回 handle 0 断言。
 - `ANDROID_NDK=/home/user/ndk/android-ndk-r29 scripts/test-host.sh build` 全部 host 测试目标编译通过；
   本机为 x86_64 无法运行 arm64 host 二进制，仍未真机验证，仅推送源码，不推送 APK。
+
+## 2027-01-02 指纹解锁：BioUnlocked 令牌覆盖 selector 9/12/42 的 ACM 句柄与空密码
+
+- 对照 24B156 `MobileKeyBag` 反汇编，`_MKBUnlockDevice`/`_MKBUnlockDeviceForACMRef` 在非空密码或
+  带 ACMRef 时走 selector 42（`_aks_verify_password_with_opts`），空密码才走 selector 9；
+  `MKBKeyBagUnlockWithACM` 走 selector 12。之前指纹匹配布置 BioUnlocked 令牌后，若系统带着
+  空密码调用 selector 42，`Keybag::verify` 会把它当成错误密码，调用 `record_failure` 撤销令牌并
+  增加失败次数；若带的是 fingerprint 对应的 16 字节 ACM 句柄，selector 9/12/42 都因软件凭证库
+  里没有该 ACM 上下文的明文密码而返回 `kReturnNotPermitted`。两条路径都会让指纹匹配成功但
+  锁屏仍解不开。
+- 修复：
+  - `kernel/sep.h` 新增 `Keybag::verify_or_bio_unlock`：当 keybag 已设密码、处于锁定态、密码长度
+    为 0 且 `bio_unlocked_active(now)` 时，消费一次性 BioUnlocked 令牌并把 keybag 置为已解锁
+    （清失败计数与退避）；否则保持 selector 42 原本的只读校验语义。
+  - `kernel/iokit.cpp`：selector 42 改用 `verify_or_bio_unlock`；selector 9/12 共用的
+    `aks_unlock_keybag_with_secret` 与 selector 42 的 ACM 分支在 `acm_unresolved` 时检查
+    `bio_unlocked_active`，令牌有效则按空密码交给 `unlock()`/`verify_or_bio_unlock()` 消费，
+    令牌无效时仍对已设密码设备 fail-closed 返回 `kReturnNotPermitted`。
+- 主机测试（`tests/host/iokittest.cpp`）：跨进程设密用例增加：锁屏→布置 BioUnlocked→selector 42
+  空密码校验成功并解锁（bits 0x15→4）；未布置令牌时 selector 42 ACM 句柄返回 `0xe00002e2` 且
+  保持锁定；布置令牌后 selector 42/12/9 的 ACM 句柄均成功消费令牌并解锁（bits 0x15→4）。
+- `scripts/test-host.sh build` 重新编译通过 `build/host/iokittest` 与 `build/host/biometrictest`
+  （x86_64 环境仍无法运行 arm64 二进制，未真机验证；仅推送源码，不推送 APK）。该逻辑只依赖
+  keybag/selector 语义，27.2.1 与 27.3.1 上一轮已核对一致的 MobileKeyBag/AppleKeyStore 调用约定
+  共用同一实现。
