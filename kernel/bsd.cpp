@@ -841,12 +841,10 @@ Sys do_bio_ioctl(uint32_t req, uint64_t arg) {
           if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
           return probe.status == 1 ? Sys::ok() : Sys::fail(d::ENOENT_);
         }
-        if (g_bio_model.count() == 0) {
-          mr.ta_status = 0;
-          mr.match_status = -1;
-          if (!copy_out(arg, &mr, sizeof mr)) return Sys::fail(d::EFAULT_);
-          return Sys::ok();
-        }
+        // Recognition always goes to Android's system BiometricPrompt: ask it before
+        // consulting the local template catalog, so a match call cannot be answered
+        // (or skipped) by a local/SEP shortcut. The catalog is only used afterwards to
+        // name which Touch ID identity Android's fingerprint corresponds to.
         if (g_bio_suppress && bio_now_ms() < g_bio_suppress_until) {
           mr.ta_status = 0;
           mr.match_status = 0;
@@ -880,6 +878,7 @@ Sys do_bio_ioctl(uint32_t req, uint64_t arg) {
       uint32_t idx = 0;
       const MatchResult res = g_bio_model.match(true, mr.uid, &idx);
       if (res.status != 1) {
+        g_bio_model.set_active_op(kOpIdle);
         mr.ta_status = 0;
         mr.match_status = res.status == 0 ? 0 : -1;
         mr.bio_unlock_armed = 0;

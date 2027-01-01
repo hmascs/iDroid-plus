@@ -35,7 +35,7 @@
 - **`/dev/annibale-fp` 虚拟驱动**（`kernel/bsd.cpp` + `kernel/biometric.h`）：
   - 仅当 `--touch-id`、phone、且打开者 `g_exe_path` 为 `/usr/libexec/biometrickitd` 或 `/System/Library/CoreServices/biometrickitd` 时存在（其余 ENODEV/EACCES），实现 K90 的全部 12 个 ioctl：`GET_STATUS/PROBE/TOKEN_TEST/LIST/ENROLL_BEGIN/ENROLL_STEP/MATCH/CANCEL/DELETE/DISPLAY_STATE/DROP_UNLOCK/WAIT_FINGER`。
   - 身份目录持久化到 `<root>/private/var/db/idroid/bio-identities.bin`（`IDBIO001` v1 + CRC32，tmp+rename）；启动时与 SEP 的模板枚数对账，不一致清空重录。
-  - ENROLL（3 步）与 MATCH 通过上述 `biometric.sock` 请求 Android 指纹框；match 成功时 `bio_sep_verify(uuid)`、`acm_granted`（for_credential_set）、`aks_arm_bio_unlock(30)`（for_unlock），`wait_finger==2` 的资格查询只检查是否有模板。
+  - ENROLL（3 步）与 MATCH 通过上述 `biometric.sock` 请求 Android 指纹框；真实 MATCH **先无条件转发**到 Android 系统 `BiometricPrompt`，之后才查本地模板目录决定对应哪个 Touch ID 身份，不存在本地/SEP 跳过 Android 验证的捷径。match 成功时 `bio_sep_verify(uuid)`、`acm_granted`（for_credential_set）、`aks_arm_bio_unlock(30)`（for_unlock），`wait_finger==2` 的资格查询只检查是否有模板。
   - 取消/超时/失败进入 15 秒抑制窗口；关屏取消 pending、清除 unlock 与 scrd 验证。
 - **客体插件与启动项**：
   - `guest/touchid/` 是 `libBKDM1.dylib` 的源码（`bkdm1_mesa.m` 等），`scripts/build-touchid.sh` 在 macOS CI 下编译到 `build/guest-touchid/libBKDM1.dylib`（arm64e，ad-hoc 签名，用 `guest/touchid/stubs` 的 K90 `.tbd` 桩链接 BiometricSupport/BiometricKit 私有类；本地定义 `__osLog`/`__osLogTrace`；`aks_get_device_state` 缓冲扩到 128 字节）。缺失时 `build-apk.sh` 打印 `iOS Touch ID unavailable` 且不打包。
