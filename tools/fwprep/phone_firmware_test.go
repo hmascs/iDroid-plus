@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -234,4 +235,112 @@ func TestPlusOverlayIdentity(t *testing.T) {
 			t.Fatalf("wrong overlay or aliased uuid: %q %v", got, err)
 		}
 	}
+}
+
+// TestPhoneCacheVariantTables checks the generated per-cache tables without firmware:
+// each table keeps its base table's sites, carries the cache's own icon/poster words and
+// relocated H264 site, and reproduces the hard-coded SpringBoard words for the base cache.
+func TestPhoneCacheVariantTables(t *testing.T) {
+	at := func(table []codePatch, addr uint64) codePatch {
+		t.Helper()
+		for _, p := range table {
+			if p.addr == addr {
+				return p
+			}
+		}
+		t.Fatalf("patch at %#x not found", addr)
+		return codePatch{}
+	}
+	base272, base273 := codePatches, phone273CodePatches()
+	for _, tc := range []struct {
+		base   []codePatch
+		addr   uint64
+		words  []uint32
+		icon   uint64
+		poster uint64
+	}{
+		{base272, 0x227045778, springBoardSnapshotPatch(0x227045778, 0x268144BC0, 0x268144C28),
+			0x1C2059ED8, posterPC},
+		{base273, 0x22A90DF84, springBoardSnapshotPatch(0x22A90DF84, 0x26811D3A0, 0x26811D420),
+			0x1C30CAED8, 0x21F7971A0},
+	} {
+		if got := at(tc.base, tc.addr).words; !reflect.DeepEqual(got, tc.words) {
+			t.Fatalf("base SpringBoard words at %#x = %#x, want %#x", tc.addr, got, tc.words)
+		}
+		if len(tc.base) == 0 {
+			t.Fatal("empty base table")
+		}
+	}
+	// The shared 14 Pro / 14 Pro Max caches must generate identical tables.
+	for _, pair := range [][2]string{
+		{phone14Pro272CacheUUID, phone14ProMax272CacheUUID},
+		{phone14Pro273CacheUUID, phone14ProMax273CacheUUID},
+	} {
+		a, ok := phoneCachePatches(pair[0])
+		if !ok {
+			t.Fatalf("no patch table for %s", pair[0])
+		}
+		b, ok := phoneCachePatches(pair[1])
+		if !ok || !reflect.DeepEqual(a, b) {
+			t.Fatalf("tables for %s and %s differ", pair[0], pair[1])
+		}
+	}
+	for id, spec := range phoneCacheSpecs {
+		table, ok := phoneCachePatches(id)
+		if !ok {
+			t.Fatalf("no patch table for %s", id)
+		}
+		base := base272
+		if spec.base == phone273CacheUUID {
+			base = base273
+		}
+		if len(table) != len(base) {
+			t.Fatalf("%s: %d sites, base has %d", id, len(table), len(base))
+		}
+		iconAddr, posterAddr, sbAddr := uint64(0x1C2059ED8), uint64(posterPC), uint64(0x227045778)
+		if spec.base == phone273CacheUUID {
+			iconAddr, posterAddr, sbAddr = 0x1C30CAED8, 0x21F7971A0, 0x22A90DF84
+		}
+		if got := at(table, iconAddr).words; !reflect.DeepEqual(got, layeredIconCacheAt(spec.icon)) {
+			t.Fatalf("%s: icon words not rebuilt", id)
+		}
+		if got := at(table, posterAddr).words; !reflect.DeepEqual(got, posterSnapshotAt(spec.poster)) {
+			t.Fatalf("%s: poster words not rebuilt", id)
+		}
+		if spec.h264Addr != 0 {
+			oldAddr := uint64(0x2460E7C48)
+			if spec.base == phone273CacheUUID {
+				oldAddr = 0x24B156C48
+			}
+			for _, p := range table {
+				if p.addr == oldAddr {
+					t.Fatalf("%s: old H264 site %#x was not relocated", id, oldAddr)
+				}
+			}
+			if p := at(table, spec.h264Addr); p.sum != spec.sums[spec.h264Addr] || p.cpuSubcache == "" {
+				t.Fatalf("%s: relocated H264 site is incomplete: %+v", id, p)
+			}
+		}
+		if spec.sbDisplay != 0 {
+			if got := at(table, sbAddr).words; !reflect.DeepEqual(got, springBoardSnapshotPatch(sbAddr, spec.sbDisplay, spec.sbOrigin)) {
+				t.Fatalf("%s: SpringBoard words not rebuilt", id)
+			}
+		} else if got, want := at(table, sbAddr).words, at(base, sbAddr).words; !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: SpringBoard words changed unexpectedly", id)
+		}
+	}
+	// 13 Pro Max 27.3 changes the poster string only; its base sum stays valid.
+	if got, want := at(mustTable(t, phone13ProMax273CacheUUID), 0x21F7971A0).sum,
+		at(base273, 0x21F7971A0).sum; got != want {
+		t.Fatalf("13 Pro Max 27.3 poster sum = %s, want base %s", got, want)
+	}
+}
+
+func mustTable(t *testing.T, id string) []codePatch {
+	t.Helper()
+	table, ok := phoneCachePatches(id)
+	if !ok {
+		t.Fatalf("no patch table for %s", id)
+	}
+	return table
 }

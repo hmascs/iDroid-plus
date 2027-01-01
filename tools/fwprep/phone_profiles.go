@@ -165,6 +165,21 @@ func springBoardSnapshotPatch(start, displayKey, originKey uint64) []uint32 {
 	return []uint32{0xA925ABA8, 0xA928DBA9, page, d12, d13, 0xF940018C, 0xF94001AD, 0xA926B7AC}
 }
 
+var (
+	phone14Pro272Spec = phoneSpec272(0x1f62ae180, 0x1f54431b6, map[uint64]string{
+		0x1c2059ed8: "343540eccda8749d44bd843810c4f756be4299e2ab1e44fa1a74193f0e95f4e7",
+		0x226a19290: "ee1bfbdd914f006ddc253600450d9620c3533ab7c6d4d675813da2984f959bd3",
+	})
+	phone14Pro273Spec = phoneSpec273(0x1f65ebde0, 0x1f636f2e0, map[uint64]string{
+		0x21f7971a0: "ba6b507701a2df3e00e1d5f6aa819c44d2adb08e4cb4ffcc36577f682118807f",
+		0x22a90df84: "d8580a5d032e67524d6e73f8054e349e4abc7fa986d7585e1a78a18ca30e775d",
+		0x22a90dfc4: "6ac52eb8c6f44f71afabfb3a0f2a1ee56140ef8fd4dffe738a9bfa4475e4a1c9",
+		0x1c30caed8: "d4a2595e129428aa53217f66e2f26de897e167e47a45fad175358f9360591d7c",
+		0x22c8c2ec8: "41ecc1c5fb81e7417f1918c74e1fd26053ae76b7b2e35e285ac8c540d99cfca6",
+		0x22a1de2cc: "7d6ede1c64efd273725dcc519513c3f2db9c14943956cc86840d73258ffee6dc",
+	})
+)
+
 var phoneCacheSpecs = map[string]phoneCacheSpec{
 	phone13ProMax272CacheUUID: phoneSpec272(0x1f62ae090, 0x1f54430dd, map[uint64]string{
 		0x1c2059ed8: "d0286073f0603e01b85ab02db9f4c32e45e5376c7b3d0c7af8d1e3f257ddda40",
@@ -187,14 +202,8 @@ var phoneCacheSpecs = map[string]phoneCacheSpec{
 		s.h264Addr = 0x246032c48
 		return s
 	}(),
-	phone14Pro272CacheUUID: phoneSpec272(0x1f62ae180, 0x1f54431b6, map[uint64]string{
-		0x1c2059ed8: "343540eccda8749d44bd843810c4f756be4299e2ab1e44fa1a74193f0e95f4e7",
-		0x226a19290: "ee1bfbdd914f006ddc253600450d9620c3533ab7c6d4d675813da2984f959bd3",
-	}),
-	phone14ProMax272CacheUUID: phoneSpec272(0x1f62ae180, 0x1f54431b6, map[uint64]string{
-		0x1c2059ed8: "343540eccda8749d44bd843810c4f756be4299e2ab1e44fa1a74193f0e95f4e7",
-		0x226a19290: "ee1bfbdd914f006ddc253600450d9620c3533ab7c6d4d675813da2984f959bd3",
-	}),
+	phone14Pro272CacheUUID:    phone14Pro272Spec,
+	phone14ProMax272CacheUUID: phone14Pro272Spec,
 	phone13ProMax273CacheUUID: phoneSpec273(0x1f638bcf0, 0x1f636f1f0, map[uint64]string{
 		0x1c30caed8: "7ec5e63aa0e2f822dc659216ffa3156bcbb59ba2d55f1d7b658639f0807dc94a",
 	}),
@@ -213,24 +222,8 @@ var phoneCacheSpecs = map[string]phoneCacheSpec{
 		s.h264Addr = 0x24b09dc48
 		return s
 	}(),
-	phone14Pro273CacheUUID: phoneSpec273(0x1f65ebde0, 0x1f636f2e0, func() map[uint64]string {
-		return map[uint64]string{
-			0x21f7971a0: "ba6b507701a2df3e00e1d5f6aa819c44d2adb08e4cb4ffcc36577f682118807f",
-			0x22a90df84: "d8580a5d032e67524d6e73f8054e349e4abc7fa986d7585e1a78a18ca30e775d",
-			0x22a90dfc4: "6ac52eb8c6f44f71afabfb3a0f2a1ee56140ef8fd4dffe738a9bfa4475e4a1c9",
-			0x1c30caed8: "d4a2595e129428aa53217f66e2f26de897e167e47a45fad175358f9360591d7c",
-			0x22c8c2ec8: "41ecc1c5fb81e7417f1918c74e1fd26053ae76b7b2e35e285ac8c540d99cfca6",
-			0x22a1de2cc: "7d6ede1c64efd273725dcc519513c3f2db9c14943956cc86840d73258ffee6dc",
-		}
-	}()),
-	phone14ProMax273CacheUUID: phoneSpec273(0x1f65ebde0, 0x1f636f2e0, map[uint64]string{
-		0x21f7971a0: "ba6b507701a2df3e00e1d5f6aa819c44d2adb08e4cb4ffcc36577f682118807f",
-		0x22a90df84: "d8580a5d032e67524d6e73f8054e349e4abc7fa986d7585e1a78a18ca30e775d",
-		0x22a90dfc4: "6ac52eb8c6f44f71afabfb3a0f2a1ee56140ef8fd4dffe738a9bfa4475e4a1c9",
-		0x1c30caed8: "d4a2595e129428aa53217f66e2f26de897e167e47a45fad175358f9360591d7c",
-		0x22c8c2ec8: "41ecc1c5fb81e7417f1918c74e1fd26053ae76b7b2e35e285ac8c540d99cfca6",
-		0x22a1de2cc: "7d6ede1c64efd273725dcc519513c3f2db9c14943956cc86840d73258ffee6dc",
-	}),
+	phone14Pro273CacheUUID:    phone14Pro273Spec,
+	phone14ProMax273CacheUUID: phone14Pro273Spec,
 }
 
 // phoneCachePatches returns a new cache's patch table with its own data

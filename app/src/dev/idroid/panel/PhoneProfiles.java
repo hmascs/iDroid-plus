@@ -38,6 +38,7 @@ final class PhoneProfiles {
 
     /** Never derive a path from external input. Short components also leave room for Unix sockets. */
     static File home(Context c, PhoneProfile profile) {
+        if (profile == null) throw new IllegalArgumentException("Unsupported phone");
         switch (profile) {
             case IPHONE_14: return c.getFilesDir();
             case IPHONE_14_PLUS: return new File(c.getFilesDir(), "p148");
