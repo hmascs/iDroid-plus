@@ -23,7 +23,8 @@ extension GuestIrisinInstaller {
         var bases: [String] = []
         func add(_ raw: String) {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty, !value.hasPrefix("#"), !bases.contains(value) else { return }
+            guard !value.isEmpty, !value.hasPrefix("#"), !value.hasPrefix("repo "),
+                  !bases.contains(value) else { return }
             bases.append(value)
         }
         if let env = ProcessInfo.processInfo.environment["IDROID_BOOTSTRAP_MIRROR"] {
@@ -46,6 +47,42 @@ extension GuestIrisinInstaller {
             return URL(string: base.replacingOccurrences(of: "{url}", with: encoded))
         }
         return URL(string: trimmed + "/" + original.absoluteString)
+    }
+
+    /// Optional repository URL rewrites, e.g. a line `repo <original-prefix> <mirror-prefix>`
+    /// in bootstrap_mirror.txt (or IDROID_BOOTSTRAP_REPO_MIRROR="orig=mirror;..."). Irisin's
+    /// default source list is applied later and derives package URLs from these sources.
+    static func repoMirrorMap() -> [(from: String, to: String)] {
+        var out: [(from: String, to: String)] = []
+        func add(_ from: String, _ to: String) {
+            let f = from.trimmingCharacters(in: .whitespacesAndNewlines)
+            let t = to.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !f.isEmpty, !t.isEmpty, f != t, !out.contains(where: { $0.from == f }) else { return }
+            out.append((f, t))
+        }
+        if let env = ProcessInfo.processInfo.environment["IDROID_BOOTSTRAP_REPO_MIRROR"] {
+            for pair in env.split(separator: ";") {
+                let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
+                if parts.count == 2 { add(parts[0], parts[1]) }
+            }
+        }
+        if let text = try? String(contentsOfFile: "/private/var/idroid/bootstrap_mirror.txt", encoding: .utf8) {
+            for rawLine in text.split(whereSeparator: { $0.isNewline }) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard line.hasPrefix("repo ") else { continue }
+                let parts = line.dropFirst("repo ".count).split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if parts.count >= 2 { add(String(parts[0]), String(parts[1])) }
+            }
+        }
+        return out
+    }
+
+    static func rewriteRepositorySource(_ source: String) -> String {
+        var out = source
+        for pair in repoMirrorMap() where out.contains(pair.from) {
+            out = out.replacingOccurrences(of: pair.from, with: pair.to)
+        }
+        return out
     }
 
     static func candidateURLs(for original: URL) -> [URL] {
