@@ -19,7 +19,7 @@
 - 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。
 - `BiometricLink.available(c)` 要求 `Device.current(c) == Device.PHONE` 且状态为 `OK`；`enabled(c)` 为 `optedIn(c) && available(c)`。进入页面时若已开启但当前不可用，`HardwarePage.shown()` 会清除旧选择，避免带着无效授权启动。
 - `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`。
-- 同一个 Touch ID 主开关同时控制客体侧插件：`GuestFiles` 仅在 `BiometricLink.enabled(c)` 时把 `assets/touchid/` 装进 guest `/usr/lib` 并写 `touch-id.enabled` 标记，`fwprep` 据此切换到 `biometrickitd -module 1` 的 Mesa 作业；不再有单独的 Mesa 插件/实验开关，开启 Touch ID 即走完整的 Android 指纹服务 → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` 链路。
+- 客体侧插件受两级开关控制：`Kernel.java`/`BiometricLink.enabled(c)` 的 Touch ID 主开关控制 `--touch-id` 与 `HasMesa`；默认关闭的 `guestTouchIdMesa` 二级开关控制 `GuestFiles` 是否把 `assets/touchid/`（`libBKDM1.dylib`）装进 guest `/usr/lib` 并写 `touch-id.enabled` 标记、启用 `biometrickitd -module 1` 的 Mesa 作业。二级开关默认关闭，避免在 27.2.1 上因 K90/23G90 插件导致字体消失与 App 白屏；开启后走 Android 指纹服务 → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` 链路。
 - `BiometricHost.java`：开启状态下随 `MainActivity` 的 `onStart`/`onStop` 启停，在 `<device.home>/biometric.sock`（与 `haptic.sock` 同目录，guest 侧即 `<root>/../biometric.sock`）监听。每一行请求为 `AUTH <enroll|match> <timeout-ms>\n`；收到后在 UI 线程调用 `BiometricLink.authenticateCancellable(activity, done)` 弹出系统指纹框（复用现有标题/副标题字符串，不请求权限、不改文案），回 `1\n` 或 `0\n`；验收连接 peer uid 必须等于应用自身 uid。连接断开（guest 的 `kIocCancel`）或超过 timeout（上限 30s）会 `CancellationSignal.cancel()` 并回 `0\n`。一次只服务一个 BiometricPrompt（`askLock` 串行化），回调只完成一次。
 
 ## 内核与客体侧
@@ -61,7 +61,7 @@
 
 ## iOS 27.2.1 / 27.3.1 对齐
 
-- 系统补丁表、相机补丁表与 fwprep `firmwareSet` 同时含 24B156（27.2.1）与 24C101（27.3.1）；默认仍为 27.2.1，设置页可显式升级到 27.3.1，启动不弹升级提示，维护页不再附加「27.3 尚未对齐」警告。
+- 系统补丁表、相机补丁表与 fwprep `firmwareSet` 同时含 24B156（27.2.1）与 24C101（27.3.1）；默认仍为 27.2.1，设置页可显式升级到 27.3.1，启动不弹升级提示，但维护页、版本选择与欢迎页保留「27.3.1 部分功能尚未与 27.2.1 对齐、如非必要继续使用 27.2.1」警告。
 - 共享缓存审计（`tools/fwprep/cache_audit_test.go`，设 `IDROID_CACHE_DIR` 指向提取的 `com.apple.dyld` 时运行）：
   - 24B156（27.2.1，iPhone14,7，UUID `2031cc2c…`）：静态补丁 54 条 + 生成相机补丁，共 55 项全部匹配原始字节摘要；相机 7 组 inventory 变体（无配置/仅广角/超广+长焦/4K30 等）全部通过且无重复地址。
   - 24C101（27.3.1，iPhone14,7，UUID `00bb6247…`）：静态补丁 51 条 + 生成相机补丁，共 52 项全部通过；相机 7 组变体同样全部通过且无重复地址。

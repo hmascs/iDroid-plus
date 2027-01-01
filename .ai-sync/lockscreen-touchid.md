@@ -178,3 +178,12 @@
 - 27.3 补丁表逐项对照 27.2 后补上 `FileProviderDaemon -[FPDDomain shouldDisconnectWithStartupError]`（`0x1DA759954` → b `0x1DA75992C`，原字 `0xB4FFFEE0`，sum 与 24B156 相同 `374e02ce…`；`.23` 子缓存）；27.2 的 3 条 PosterBoard contentsURL 补丁在 27.3 由系统自身检查覆盖，快照绘制由 `posterSnapshotAt(poster273)` 保留；`phoneCachePatchVersion` 升 `phone-17-plus1`。
 - 真缓存审计：新增 `tools/fwprep/cache_audit_test.go`（env `IDROID_CACHE_DIR`，未设跳过），按 fwprep 的 expect/sum 语义核对每条静态补丁及 7 组相机 inventory 变体。24B156 iPhone14,7（UUID `2031cc2c…`，重新完整下载 24B156 OS cryptex + 解密 + 提取 `com.apple.dyld`）：`AUDIT total=55 ok=55 bad=0`、相机 7 组全过；24C101 iPhone14,7（`00bb6247…`）：`AUDIT total=52 ok=52 bad=0`、相机 7 组全过。`./with-apfs.sh test ./...` 全通过（`TestPhoneCacheBuildIsolation` 27.3 静态数 50→51）。
 - 文档：`docs/touch-id.md` 补主开关统一说明和 27.2.1/27.3.1 对齐/审计结果。仍未真机验证，未构建 APK（无 Android SDK/Xcode）。
+
+## 2027-01-01 合并其他下游分支（integration/merge-others）
+
+- 合并 `origin/work/touchid-273`（d1d9152a1）与 `origin/feature/ios18-multisystem`（1c637e7c4，55 个提交），解决 `kernel/iokit.cpp`、`tools/fwprep/cache.go` 冲突。
+- `kernel/iokit.cpp` 保留本分支的 27.2.1 密码协议修复（type 7/5/13 凭据、selector 15 options 位、selector 9/15/42/105、错误码映射、ACM 0x0d/0x10/0x35 与 exact Contains），同时并入 feature 分支对无密码 guest 的零填充宽容（selector 8/9/42）、selector 42 无密码快速成功、ACM 跨重启句柄语义；有密码时仍严格校验、失败退避与 fail-closed。
+- 27.3.1 FileProviderDaemon 补丁采用 `cbz64(0x1DA759954, 0, 0x1DA75992C)`，保留缓存版本 `phone-17-plus1` 与 `cache_audit_test.go`。
+- 保留安全边界：`work/touchid-273` 删除的默认关闭 Mesa 指纹二级开关（`guestTouchIdMesa`）与 27.3.1 未对齐警告已恢复，避免重新引入开启 Touch ID 后的字体消失/App 白屏以及误导性 27.3.1 文案。
+- 带入 feature 分支的 Apple Account/App Store 登录修复、iPhone Air 身份与 Siri AI 预设、多系统槽位管理、iCloud Drive 补丁、iOS 18.6.2 实验入口等。
+- 本地验证：`./with-apfs.sh test ./...`（fwprep）通过；`akstest`、`acmtest`、`septest`、`biometrictest` 通过；`kernel/iokit.cpp` g++ 语法检查通过（x86 桩）。等待 CI `Test`/`APK` 与真机验证。
