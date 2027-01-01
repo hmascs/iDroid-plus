@@ -89,7 +89,7 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 			}
 		}
 		selectCodePatches(dir)
-		if activeCacheUUID != tc.uuid || len(activePatches) != tc.static+25 {
+		if activeCacheUUID != tc.uuid || len(activePatches) != tc.static+29 {
 			t.Fatalf("%s: selected %d sites for %s", tc.build, len(activePatches), activeCacheUUID)
 		}
 		used := map[uint64]codePatch{}
@@ -116,6 +116,15 @@ func TestPhoneCacheBuildIsolation(t *testing.T) {
 		}
 		if !used[tc.layout.slot.addr].camera || used[tc.other.slot.addr].camera {
 			t.Fatal("wrong CameraUI layout")
+		}
+		for _, site := range []uint64{
+			tc.layout.superWideSupported.addr, tc.layout.wideDualSupported.addr,
+			tc.layout.dualSupported.addr, tc.layout.tripleCamera.addr,
+		} {
+			if p, ok := used[site]; !ok || !p.camera || len(p.words) != 2 ||
+				p.words[0] != 0x52800020 || p.words[1] != 0xD65F03C0 {
+				t.Fatalf("%s: missing multi-lens capability patch at %#x", tc.build, site)
+			}
 		}
 		for _, file := range []string{cpuFile, cpuAppsFile, alwaysFile} {
 			if n := overlay[file]; n < 1 || n > 64 {
