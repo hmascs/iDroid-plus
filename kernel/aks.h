@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "aks_crypto.h"
+#include "aks_ec.h"
 #include "sep.h"
 
 namespace idroid::aks {
@@ -87,9 +88,15 @@ inline int32_t parse_verify_request(const uint8_t* in, size_t len, VerifySecretR
 // Protection class WhenPasscodeSetThisDeviceOnly (key_class_akpu): unavailable without a passcode.
 constexpr uint32_t kKeyClassAkpu = 12;
 
-// Only symmetric ref-keys (key_type_sym = 0) are modeled; asymmetric/EC/attestation key types
-// require SEP hardware and public-key generation, so they return kReturnUnsupported.
+// Software ref-key types: symmetric (key_type_sym = 0) plus NIST P-256 EC keys
+// (key_type_ec = 4 and its compact variant 5).  Physical SEP attestation (6) and KEM
+// (Kyber/ML-KEM) key types remain unsupported.
 constexpr int64_t kKeyTypeSym = 0;
+constexpr int64_t kKeyTypeEcP256 = 4;
+constexpr int64_t kKeyTypeEcP256Compact = 5;
+inline bool is_ec_key_type(int64_t kt) {
+  return kt == kKeyTypeEcP256 || kt == kKeyTypeEcP256Compact;
+}
 
 // Internal envelope markers for software ref-keys. With a loaded aks.key, ciphertexts use the
 // reference/upstream IDR2 ChaCha20-Poly1305 envelope so existing and reference-created Data
@@ -576,7 +583,10 @@ inline void write_dict(std::vector<uint8_t>& out, std::vector<std::vector<uint8_
 // ---- ACL policy enforcement (passcode-backed constraints only; no biometry) ----------------
 
 inline bool is_supported_acl_op(DerView k) {
-  return str_eq(k, "dacl") || str_eq(k, "oe") || str_eq(k, "od") || str_eq(k, "odel");
+  return str_eq(k, "dacl") || str_eq(k, "oe") || str_eq(k, "od") || str_eq(k, "odel") ||
+         str_eq(k, "oc") || str_eq(k, "oa") || str_eq(k, "osgn") || str_eq(k, "ock") ||
+         str_eq(k, "okd") || str_eq(k, "oke") || str_eq(k, "ovk") || str_eq(k, "oskc") ||
+         str_eq(k, "ow") || str_eq(k, "ouw");
 }
 
 // Evaluates one ACL operation entry: either a BOOLEAN grant, or a SET dictionary of
@@ -739,6 +749,12 @@ struct ParsedRefKey {
   int64_t key_type = 0;
   uint8_t key_id[kRefKeyIdSize]{};
   DerView ed{};
+  // EC ref-keys: uncompressed public point (0x04 || X || Y) and the sealed private-scalar
+  // envelope (an OCTET STRING TLV) carried in rk.pub / rk.pd.
+  DerView pub{};
+  DerView pd{};
+  bool has_rko = false;
+  int64_t rko = 0;
 };
 
 inline int32_t parse_ref_key_blob(DerView blob, ParsedRefKey& parsed, bool passcode_set = false,
@@ -747,7 +763,7 @@ inline int32_t parse_ref_key_blob(DerView blob, ParsedRefKey& parsed, bool passc
   DerView inner_rk;
   if (!dict_find(blob, "rk", inner_rk) || !dict_validate(inner_rk)) return kReturnDecodeError;
 
-  DerView bc_der, kt_der, kv_der, id_der, id_bytes;
+  DerView bc_der, kt_der, kv_der, id_der, id_bytes, kid_der, kid_bytes;
   int64_t kv = 0;
   if (!dict_find(inner_rk, "bc", bc_der) || !read_int(bc_der, parsed.key_class))
     return kReturnDecodeError;
@@ -755,19 +771,46 @@ inline int32_t parse_ref_key_blob(DerView blob, ParsedRefKey& parsed, bool passc
     return kReturnDecodeError;
   if (!dict_find(inner_rk, "kv", kv_der) || !read_int(kv_der, kv) || kv != 1)
     return kReturnDecodeError;
-  if (!dict_find(inner_rk, "id", id_der) || !read_exact_tlv(id_der, kTagOctet, id_bytes) ||
-      id_bytes.len != kRefKeyIdFieldSize)
-    return kReturnDecodeError;
+  // Real Apple ref-key blobs name the 16-byte UUID "kid"; our legacy symmetric blobs use
+  // "id" (IDRK magic + 16-byte id).  Accept both, preferring "kid" when present.
+  if (dict_find(inner_rk, "kid", kid_der) && read_exact_tlv(kid_der, kTagOctet, kid_bytes) &&
+      kid_bytes.len == kRefKeyIdSize) {
+    memcpy(parsed.key_id, kid_bytes.data, kRefKeyIdSize);
+  } else {
+    if (!dict_find(inner_rk, "id", id_der) || !read_exact_tlv(id_der, kTagOctet, id_bytes) ||
+        id_bytes.len != kRefKeyIdFieldSize)
+      return kReturnDecodeError;
+    uint32_t magic = 0;
+    memcpy(&magic, id_bytes.data, 4);
+    if (magic != kRefKeyMagic) return kReturnDecodeError;
+    memcpy(parsed.key_id, id_bytes.data + 4, kRefKeyIdSize);
+  }
 
-  uint32_t magic = 0;
-  memcpy(&magic, id_bytes.data, 4);
-  if (magic != kRefKeyMagic) return kReturnDecodeError;
-  memcpy(parsed.key_id, id_bytes.data + 4, kRefKeyIdSize);
+  DerView rko_der;
+  if (dict_find(inner_rk, "rko", rko_der)) {
+    if (!read_int(rko_der, parsed.rko)) return kReturnDecodeError;
+    if (parsed.rko & 0x40) return kReturnUnsupported;  // anonymous attestation unsupported
+    parsed.has_rko = true;
+  }
 
   DerView ed;
   if (!find_external_data(blob, ed)) return kReturnDecodeError;
   parsed.ed = ed;
-  if (parsed.key_type != kKeyTypeSym) return kReturnUnsupported;
+  if (parsed.key_type != kKeyTypeSym && !is_ec_key_type(parsed.key_type))
+    return kReturnUnsupported;
+  if (is_ec_key_type(parsed.key_type)) {
+    DerView pub_der, pd_der, pd_bytes;
+    if (!dict_find(inner_rk, "pub", pub_der) ||
+        !read_exact_tlv(pub_der, kTagOctet, parsed.pub))
+      return kReturnDecodeError;
+    // Compact P-256 public key is 32-byte x-only; accept uncompressed 65-byte blobs too.
+    if (!(parsed.pub.len == 32 || (parsed.pub.len == 65 && parsed.pub.data[0] == 0x04)))
+      return kReturnDecodeError;
+    if (!dict_find(inner_rk, "pd", pd_der) ||
+        !read_exact_tlv(pd_der, kTagOctet, pd_bytes))
+      return kReturnDecodeError;
+    parsed.pd = pd_der;  // full OCTET STRING TLV consumed by unseal_payload
+  }
   if (const int32_t r =
           check_key_class(parsed.key_class, kReturnDecodeError, passcode_set, passcode_unlocked))
     return r;
@@ -1008,6 +1051,112 @@ inline int32_t unseal_payload(const sep::RootKeys& root, int32_t keybag_handle,
   return kReturnSuccess;
 }
 
+// ---- software EC (P-256) reference-key helpers ---------------------------------------------
+// EC ref-key blobs keep the same "IDRK" key id and kv=1 framing as symmetric blobs and add
+// rk.pub (65-byte uncompressed point) and rk.pd (the sealed 32-byte private scalar).  The
+// private scalar is sealed with the same SEP / ChaCha20 envelope as other payloads, bound to
+// the key id, protection class and external data, so existing keybag semantics still apply.
+
+inline void ec_build_ref_key_blob_from_material(int64_t key_class, int64_t key_type, DerView ed,
+                                                const uint8_t key_id[kRefKeyIdSize],
+                                                const uint8_t pub65[65],
+                                                const std::vector<uint8_t>& cipher_der,
+                                                std::vector<uint8_t>& blob_out,
+                                                uint32_t akpu_epoch = 0, bool has_rko = false,
+                                                int64_t rko = 0) {
+  std::vector<uint8_t> bc_der, kt_der, kv_der, kid_der, pub_der;
+  write_int(bc_der, key_class);
+  write_int(kt_der, key_type);
+  write_int(kv_der, 1);
+  write_octet(kid_der, key_id, kRefKeyIdSize);
+  write_octet(pub_der, pub65 + 1, 32);  // compact x-only public key (implicit even-y prefix)
+
+  std::vector<std::vector<uint8_t>> inner_entries;
+  inner_entries.push_back(make_dict_entry("bc", bc_der.data(), bc_der.size()));
+  inner_entries.push_back(make_dict_entry("kt", kt_der.data(), kt_der.size()));
+  inner_entries.push_back(make_dict_entry("kv", kv_der.data(), kv_der.size()));
+  inner_entries.push_back(make_dict_entry("kid", kid_der.data(), kid_der.size()));
+  inner_entries.push_back(make_dict_entry("pub", pub_der.data(), pub_der.size()));
+  inner_entries.push_back(make_dict_entry("pd", cipher_der.data(), cipher_der.size()));
+  if (has_rko) {
+    std::vector<uint8_t> rko_der;
+    write_int(rko_der, rko);
+    inner_entries.push_back(make_dict_entry("rko", rko_der.data(), rko_der.size()));
+  }
+  std::vector<uint8_t> inner_rk;
+  write_dict(inner_rk, std::move(inner_entries));
+
+  std::vector<std::vector<uint8_t>> outer_entries;
+  outer_entries.push_back(make_dict_entry("rk", inner_rk.data(), inner_rk.size()));
+  if (ed.data) outer_entries.push_back(make_dict_entry("ed", ed.data, ed.len));
+  if ((static_cast<uint32_t>(key_class) & 0x1fu) == kKeyClassAkpu) {
+    std::vector<uint8_t> ae_der;
+    write_int(ae_der, static_cast<int64_t>(akpu_epoch));
+    outer_entries.push_back(make_dict_entry("ae", ae_der.data(), ae_der.size()));
+  }
+  blob_out.clear();
+  write_dict(blob_out, std::move(outer_entries));
+}
+
+inline int32_t ec_build_ref_key_blob(const sep::RootKeys& root, int32_t keybag_handle,
+                                     int64_t key_class, int64_t key_type, DerView ed,
+                                     uint8_t key_id_out[kRefKeyIdSize],
+                                     std::vector<uint8_t>& blob_out, RandomFn rng,
+                                     bool passcode_set = false, bool passcode_unlocked = true,
+                                     uint32_t akpu_epoch = 0, bool has_rko = false,
+                                     int64_t rko = 0) {
+  if (!is_ec_key_type(key_type)) return kReturnUnsupported;
+  if (int32_t r = check_key_class(key_class, kReturnBadArgument, passcode_set, passcode_unlocked))
+    return r;
+  if (int32_t r = check_acl(ed, nullptr, passcode_set, passcode_unlocked)) return r;
+
+  ec::Fp f;
+  f.init();
+  ec::U256 d{};
+  uint8_t pub65[65];
+  if (!ec::keygen(ec::p256_order(), f, rng, d, pub65)) return kReturnError;
+  if (!rng(key_id_out, kRefKeyIdSize)) {
+    crypto::secure_zero(&d, sizeof d);
+    return kReturnError;
+  }
+
+  uint8_t priv_be[32];
+  ec::to_be(d, priv_be);
+  crypto::secure_zero(&d, sizeof d);
+
+  std::vector<uint8_t> cipher_der;
+  const int32_t sr =
+      seal_payload(root, keybag_handle, key_class, key_id_out, ed,
+                   DerView{priv_be, sizeof priv_be}, cipher_der, rng, akpu_epoch);
+  crypto::secure_zero(priv_be, sizeof priv_be);
+  if (sr) return sr;
+
+  ec_build_ref_key_blob_from_material(key_class, key_type, ed, key_id_out, pub65, cipher_der,
+                                      blob_out, akpu_epoch, has_rko, rko);
+  return kReturnSuccess;
+}
+
+inline int32_t ec_private_scalar(const sep::RootKeys& root, int32_t keybag_handle,
+                                 const ParsedRefKey& rk, uint32_t akpu_epoch, ec::U256& d) {
+  if (!rk.pd.data) return kReturnDecodeError;
+  std::vector<uint8_t> plain_der;
+  const int32_t r = unseal_payload(root, keybag_handle, rk, rk.pd, plain_der, akpu_epoch);
+  if (r) return r;
+  DerView scalar;
+  const bool ok = read_exact_tlv(DerView{plain_der.data(), plain_der.size()}, kTagOctet, scalar) &&
+                  scalar.len == 32;
+  if (ok) d = ec::from_be(scalar.data, 32);
+  if (!plain_der.empty()) crypto::secure_zero(plain_der.data(), plain_der.size());
+  if (!ok || ec::is_zero(d)) return kReturnDecodeError;
+  return kReturnSuccess;
+}
+
+inline bool ec_public_from_scalar(const ec::U256& d, uint8_t pub65[65]) {
+  ec::Fp f;
+  f.init();
+  return ec::public_key_from_scalar(f, d, pub65);
+}
+
 // SEP 侧 ref-key 吊销接口（由 iokit 层经 sks 端点桥接到 Enclave 的持久化墓碑环）。
 // 返回 kReturnSuccess 表示允许，kReturnNotFound 表示该 key id 已被吊销。
 struct RefKeyRegistry {
@@ -1049,15 +1198,44 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t keybag_handle,
   if (!dict_find(req, "o", op_der) || !read_exact_tlv(op_der, kTagUtf8, op_str))
     return kReturnBadArgument;
 
+  // Key signing-key selection (akd "osko"): sko=1 (system key operate), skt=1/2
+  // (sym / EC key type) is satisfied by the software key store with an empty reply.
+  if (str_eq(op_str, "osko")) {
+    DerView sko_der, skt_der;
+    int64_t sko = 0, skt = 0;
+    if (!dict_find(req, "sko", sko_der) || !read_int(sko_der, sko))
+      return kReturnBadArgument;
+    if (!dict_find(req, "skt", skt_der) || !read_int(skt_der, skt))
+      return kReturnBadArgument;
+    if (sko == 1 && (skt == 1 || skt == 2)) return kReturnSuccess;
+    return kReturnUnsupported;
+  }
+
   if (str_eq(op_str, "oc")) {
     DerView bc_der, kt_der, ed_der;
     int64_t key_class = 0, key_type = 0;
     if (!dict_find(req, "bc", bc_der) || !read_int(bc_der, key_class)) return kReturnBadArgument;
     if (!dict_find(req, "kt", kt_der) || !read_int(kt_der, key_type)) return kReturnBadArgument;
     if (!find_external_data(req, ed_der)) return kReturnBadArgument;
+    bool has_rko = false;
+    int64_t rko = 0;
+    {
+      DerView rko_der;
+      if (dict_find(req, "rko", rko_der)) {
+        if (!read_int(rko_der, rko)) return kReturnBadArgument;
+        if (rko & 0x40) return kReturnUnsupported;
+        has_rko = true;
+      }
+    }
     uint8_t key_id[kRefKeyIdSize];
-    const int32_t r = build_ref_key_blob(key_class, key_type, ed_der, key_id, out, rng,
-                                         passcode_set, passcode_unlocked, akpu_epoch);
+    int32_t r = kReturnUnsupported;
+    if (is_ec_key_type(key_type)) {
+      r = ec_build_ref_key_blob(root, keybag_handle, key_class, key_type, ed_der, key_id, out,
+                                rng, passcode_set, passcode_unlocked, akpu_epoch, has_rko, rko);
+    } else {
+      r = build_ref_key_blob(key_class, key_type, ed_der, key_id, out, rng, passcode_set,
+                             passcode_unlocked, akpu_epoch);
+    }
     if (r) return r;
     if (registry) {
       const int32_t rr = registry->register_key(key_id);
@@ -1076,6 +1254,7 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t keybag_handle,
     ParsedRefKey rk;
     if (int32_t r = parse_ref_key_blob(rk_der, rk, passcode_set, passcode_unlocked, akpu_epoch))
       return r;
+    if (rk.key_type != kKeyTypeSym) return kReturnUnsupported;
     if (registry) {
       if (const int32_t rr = registry->check_key(rk.key_id)) return rr;
     }
@@ -1091,6 +1270,7 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t keybag_handle,
     ParsedRefKey rk;
     if (int32_t r = parse_ref_key_blob(rk_der, rk, passcode_set, passcode_unlocked, akpu_epoch))
       return r;
+    if (rk.key_type != kKeyTypeSym) return kReturnUnsupported;
     if (registry) {
       if (const int32_t rr = registry->check_key(rk.key_id)) return rr;
     }
@@ -1141,6 +1321,123 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t keybag_handle,
       return r;
     if (int32_t r = check_acl(rk.ed, "odel", passcode_set, passcode_unlocked)) return r;
     if (registry) return registry->revoke_key(rk.key_id);
+    return kReturnSuccess;
+  }
+
+  // ECDSA signing over a caller-supplied digest: input { o:"osgn", rk, d:OCTET(digest) },
+  // output OCTET STRING wrapping the DER-encoded SEQ { r, s }.
+  if (str_eq(op_str, "osgn")) {
+    DerView rk_der, data_der, digest;
+    if (!dict_find(req, "rk", rk_der) || !dict_find(req, "d", data_der) ||
+        !read_exact_tlv(data_der, kTagOctet, digest))
+      return kReturnBadArgument;
+    if (digest.len == 0 || digest.len > 128) return kReturnBadArgument;
+    ParsedRefKey rk;
+    if (int32_t r = parse_ref_key_blob(rk_der, rk, passcode_set, passcode_unlocked, akpu_epoch))
+      return r;
+    if (!is_ec_key_type(rk.key_type)) return kReturnUnsupported;
+    if (registry) {
+      if (const int32_t rr = registry->check_key(rk.key_id)) return rr;
+    }
+    if (int32_t r = check_acl(rk.ed, "osgn", passcode_set, passcode_unlocked)) return r;
+    ec::U256 d{};
+    if (int32_t r = ec_private_scalar(root, keybag_handle, rk, akpu_epoch, d)) return r;
+    ec::Fp f;
+    f.init();
+    std::vector<uint8_t> sig;
+    const bool ok =
+        ec::sign_digest(ec::p256_order(), f, d, digest.data, digest.len, rng, sig);
+    crypto::secure_zero(&d, sizeof d);
+    if (!ok) return kReturnError;
+    write_octet(out, sig.data(), sig.size());
+    return kReturnSuccess;
+  }
+
+  // ECDH shared secret: input { o:"ock", rk, pub:OCTET(peer point) }, output OCTET STRING(32).
+  if (str_eq(op_str, "ock")) {
+    DerView rk_der, pub_der, peer;
+    if (!dict_find(req, "rk", rk_der) || !dict_find(req, "pub", pub_der) ||
+        !read_exact_tlv(pub_der, kTagOctet, peer))
+      return kReturnBadArgument;
+    ParsedRefKey rk;
+    if (int32_t r = parse_ref_key_blob(rk_der, rk, passcode_set, passcode_unlocked, akpu_epoch))
+      return r;
+    if (!is_ec_key_type(rk.key_type)) return kReturnUnsupported;
+    if (registry) {
+      if (const int32_t rr = registry->check_key(rk.key_id)) return rr;
+    }
+    if (int32_t r = check_acl(rk.ed, "ock", passcode_set, passcode_unlocked)) return r;
+    ec::U256 d{};
+    if (int32_t r = ec_private_scalar(root, keybag_handle, rk, akpu_epoch, d)) return r;
+    ec::Fp f;
+    f.init();
+    uint8_t shared[32];
+    const bool ok = ec::ecdh(f, d, peer.data, peer.len, shared);
+    crypto::secure_zero(&d, sizeof d);
+    if (!ok) return kReturnBadArgument;
+    write_octet(out, shared, sizeof shared);
+    crypto::secure_zero(shared, sizeof shared);
+    return kReturnSuccess;
+  }
+
+  // Verify that the sealed private scalar matches the public point in the blob.
+  if (str_eq(op_str, "ovk")) {
+    DerView rk_der;
+    if (!dict_find(req, "rk", rk_der)) return kReturnBadArgument;
+    ParsedRefKey rk;
+    if (int32_t r = parse_ref_key_blob(rk_der, rk, passcode_set, passcode_unlocked, akpu_epoch))
+      return r;
+    if (!is_ec_key_type(rk.key_type)) return kReturnUnsupported;
+    if (int32_t r = check_acl(rk.ed, "ovk", passcode_set, passcode_unlocked)) return r;
+    ec::U256 d{};
+    if (int32_t r = ec_private_scalar(root, keybag_handle, rk, akpu_epoch, d)) return r;
+    uint8_t pub65[65];
+    const bool ok = ec_public_from_scalar(d, pub65);
+    crypto::secure_zero(&d, sizeof d);
+    const bool match =
+        ok && ((rk.pub.len == 32 && memcmp(pub65 + 1, rk.pub.data, 32) == 0) ||
+               (rk.pub.len == 65 && memcmp(pub65, rk.pub.data, 65) == 0));
+    if (!match) return kReturnDecodeError;
+    return kReturnSuccess;
+  }
+
+  // Change the protection class of an EC ref-key, re-sealing the private scalar under the
+  // new class while preserving key id, type, ACL and public point.
+  if (str_eq(op_str, "oskc")) {
+    DerView rk_der, bc_der;
+    int64_t new_class = 0;
+    if (!dict_find(req, "rk", rk_der) || !dict_find(req, "bc", bc_der) ||
+        !read_int(bc_der, new_class))
+      return kReturnBadArgument;
+    ParsedRefKey rk;
+    if (int32_t r = parse_ref_key_blob(rk_der, rk, passcode_set, passcode_unlocked, akpu_epoch))
+      return r;
+    if (!is_ec_key_type(rk.key_type)) return kReturnUnsupported;
+    if (int32_t r = check_key_class(new_class, kReturnBadArgument, passcode_set, passcode_unlocked))
+      return r;
+    if (int32_t r = check_acl(rk.ed, "oskc", passcode_set, passcode_unlocked)) return r;
+    ec::U256 d{};
+    if (int32_t r = ec_private_scalar(root, keybag_handle, rk, akpu_epoch, d)) return r;
+    uint8_t pub65[65];
+    const bool pub_ok = ec_public_from_scalar(d, pub65);
+    const bool match =
+        pub_ok && ((rk.pub.len == 32 && memcmp(pub65 + 1, rk.pub.data, 32) == 0) ||
+                   (rk.pub.len == 65 && memcmp(pub65, rk.pub.data, 65) == 0));
+    if (!match) {
+      crypto::secure_zero(&d, sizeof d);
+      return kReturnDecodeError;
+    }
+    uint8_t priv_be[32];
+    ec::to_be(d, priv_be);
+    crypto::secure_zero(&d, sizeof d);
+    std::vector<uint8_t> cipher_der;
+    const int32_t sr =
+        seal_payload(root, keybag_handle, new_class, rk.key_id, rk.ed,
+                     DerView{priv_be, sizeof priv_be}, cipher_der, rng, akpu_epoch);
+    crypto::secure_zero(priv_be, sizeof priv_be);
+    if (sr) return sr;
+    ec_build_ref_key_blob_from_material(new_class, rk.key_type, rk.ed, rk.key_id, pub65,
+                                        cipher_der, out, akpu_epoch, rk.has_rko, rk.rko);
     return kReturnSuccess;
   }
 
