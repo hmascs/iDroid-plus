@@ -77,8 +77,8 @@ final class MicLink {
         if (!prepared(home)) removePipes(home);
     }
 
-    private static synchronized void removePipesIfDisabled(Context c) {
-        if (!enabled(c)) removePipes(Device.PHONE.home(c));
+    private static synchronized void removePipesIfDisabled(Context c, File home) {
+        if (!enabled(c)) removePipes(home);
     }
 
     private static synchronized void removePipes(File home) {
