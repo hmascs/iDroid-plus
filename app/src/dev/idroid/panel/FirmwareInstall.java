@@ -308,6 +308,12 @@ final class FirmwareInstall {
 
     /** Deletes a file or a tree, not following links; also Kernel.finishDeleting's. */
     static boolean deleteTree(File f) {
+        return deleteTree(f, null);
+    }
+
+    /** Deletes [f] recursively and reports bytes of regular files as they are removed. */
+    static boolean deleteTree(File f, java.util.function.LongConsumer progress) {
+        long bytes = 0;
         if (f.isDirectory() && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
             // A directory iOS made read-only in a root that booted: the app owns it all the same.
             if (!f.canWrite() || !f.canExecute() || !f.canRead()) {
@@ -316,8 +322,12 @@ final class FirmwareInstall {
                 f.setExecutable(true, true);
             }
             File[] all = f.listFiles();
-            if (all != null) for (File c : all) deleteTree(c);
+            if (all != null) for (File c : all) deleteTree(c, progress);
+        } else if (f.isFile()) {
+            bytes = f.length();
         }
-        return f.delete() || !f.exists();
+        boolean gone = f.delete() || !f.exists();
+        if (gone && progress != null && bytes > 0) progress.accept(bytes);
+        return gone;
     }
 }

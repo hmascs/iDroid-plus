@@ -123,6 +123,12 @@
             android:exported="false"
             android:theme="@style/Theme.Idroid"
             android:screenOrientation="portrait" />
+        <activity
+            android:name=".SystemDeletionActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Idroid"
+            android:taskAffinity="${applicationId}.settings"
+            android:screenOrientation="portrait" />
         <provider
             android:name=".WatchSettings"
             android:authorities="${applicationId}.watchsettings"

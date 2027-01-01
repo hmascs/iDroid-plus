@@ -466,45 +466,17 @@ private fun SettingsActivity.confirmDeletion(target: DeletionTarget) {
         .setNegativeButton(android.R.string.cancel, null)
         .setPositiveButton(R.string.settings_delete_system_delete) { _, _ ->
             if (SystemDeletion.running || busy()) return@setPositiveButton  // begun while this was asked
-            SystemDeletion.running = true
-            val app = applicationContext
-            thread(name = "delete system") {
-                val moved = try {
-                    // Between the IPA worker's tasks: none is unpacking into this root as it goes,
-                    // and the ones after leave it alone.
-                    Installer.between {
-                        val key = target.phoneKey
-                        if (key != null) {
-                            val profile = target.profile ?: PhoneProfiles.current(app)
-                            Kernel.deletePhoneSystem(app, profile, key)
-                        } else {
-                            Kernel.deleteSystem(app, target.device)
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.e("iDroid", "cannot delete the system ${target.label}", e)
-                    false
-                }
-                runOnUiThread {
-                    // Deleting a non-active system leaves everything running. If the active one
-                    // was deleted and another remains, start that fallback. When none is left,
-                    // stay here and let this deletion count as a skipped first-run guide, with
-                    // the version picker right below, instead of trapping the user in setup.
-                    if (now) {
-                        if (target.device.installed(app)) {
-                            reopen(Intent(app, MainActivity::class.java))
-                        } else if (target.device == Device.PHONE) {
-                            Setup.skipFirstRun(app)
-                            changed()
-                        } else {
-                            reopen(Intent(app, SetupActivity::class.java).putExtra(SetupActivity.FIRMWARE_STEP, true))
-                        }
-                    } else {
-                        changed()
-                    }
-                    SystemDeletion.finish(app, if (moved) null else app.getString(R.string.settings_delete_system_failed))
-                }
-            }
+            SystemDeletion.resetProgress()
+            // The deletion and its progress live in their own screen, so stopping the guest or a
+            // background boot result cannot replace it with the first-run guide.
+            startActivity(Intent(this, SystemDeletionActivity::class.java)
+                .putExtra(SystemDeletionActivity.EXTRA_DEVICE, target.device.name)
+                .putExtra(SystemDeletionActivity.EXTRA_PROFILE, target.profile?.name)
+                .putExtra(SystemDeletionActivity.EXTRA_KEY, target.phoneKey)
+                .putExtra(SystemDeletionActivity.EXTRA_LABEL, target.label)
+                .putExtra(SystemDeletionActivity.EXTRA_NAME, target.name)
+                .putExtra(SystemDeletionActivity.EXTRA_SYSTEM, target.system)
+                .putExtra(SystemDeletionActivity.EXTRA_ACTIVE, now))
         }.show())
 }
 

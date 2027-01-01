@@ -576,4 +576,14 @@
     <string name="about_upstream_body">iDroid+ is based on the upstream iDroid project. Delayed upstream updates are normal because the maintainer has limited time.</string>
     <string name="camera_lenses_checking">Checking available lenses…</string>
     <string name="camera_lenses_unavailable">Could not detect any lenses. Close other apps using the camera and try again.</string>
+    <string name="system_deleting_title">Deleting system</string>
+    <string name="system_deleting_body">Deleting %1$s. Keep this screen open; you will return to Settings when it finishes.</string>
+    <string name="system_deleting_prepare">Stopping and moving the system files…</string>
+    <string name="system_deleting_detail">Cleaned %1$s of %2$s</string>
+    <string name="system_deleting_keep">Do not leave this screen while the system is being deleted.</string>
+    <string name="system_deletion_done_title">System deleted</string>
+    <string name="system_deletion_done_body">Freed %1$s of storage.</string>
+    <string name="system_deletion_failed_title">Deletion incomplete</string>
+    <string name="system_deletion_failed_body">Some system files could not be deleted. Try again, or check the logs.</string>
+    <string name="system_deletion_done_action">Done</string>
 </resources>

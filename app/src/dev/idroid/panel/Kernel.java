@@ -918,7 +918,11 @@ final class Kernel {
 
     /** Deletes what deleteSystem moved aside, a deletion an ended app left too; returns whether all is gone. */
     static boolean finishDeleting(Context c) {
-        boolean done = FirmwareInstall.deleteTree(trash(c));
+        return finishDeleting(c, null);
+    }
+
+    static boolean finishDeleting(Context c, java.util.function.LongConsumer progress) {
+        boolean done = FirmwareInstall.deleteTree(trash(c), progress);
         if (done) PhoneSystems.prune(c);
         return done;
     }

@@ -122,6 +122,10 @@ class SetupActivity : ScreenActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (SystemDeletion.screen || SystemDeletion.running) {
+            finish()
+            return
+        }
         if (savedInstanceState?.containsKey("step") == true) {
             firstStep = false
             // By name, and not one of a version before the app's update.

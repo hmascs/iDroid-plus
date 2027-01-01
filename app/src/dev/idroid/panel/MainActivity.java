@@ -504,6 +504,12 @@ public class MainActivity extends androidx.activity.ComponentActivity {
             return;
         }
         visible = self;
+        // The dedicated deletion screen owns the foreground: do not let a stopped guest or a
+        // stale boot result replace it with the first-run guide.
+        if (SystemDeletion.screen || SystemDeletion.running) {
+            finish();
+            return;
+        }
         if (!Device.current(this).wifiBridge()) WifiLink.stop();
         if (Setup.needed(this)) {  // a device not set up yet: the guide first
             WifiLink.stop();
@@ -1974,6 +1980,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
 
     private void openSetup(PanelLink startLink, int generation) {
         if (!bootCallbackCurrent(startLink, generation)) return;
+        if (SystemDeletion.screen || SystemDeletion.running) return;
         if (WatchActivity.companion) {
             Notices.show(this, R.string.companion_failed);
             finish();
@@ -1995,6 +2002,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
     private void showBootFailure(PanelLink startLink, int generation,
             Kernel.State state, boolean gpu) {
         if (!bootCallbackCurrent(startLink, generation)) return;
+        if (SystemDeletion.screen || SystemDeletion.running) return;
         dismissBootMovie();
         if (WatchActivity.companion) {
             Notices.show(this, R.string.companion_failed);
