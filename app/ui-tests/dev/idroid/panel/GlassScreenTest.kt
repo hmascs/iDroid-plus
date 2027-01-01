@@ -202,7 +202,8 @@ class GlassScreenTest {
             val activity = controller.get()
             val window = activity.window
             settle()
-            val query = activity.getString(R.string.liquid_glass)
+            // On the compatibility build the glass section is explanatory text, not an action.
+            val query = activity.getString(if (GlassTier.supported()) R.string.liquid_glass else R.string.layout_title)
             val field = window.nodes().first { it.config.contains(SemanticsActions.SetText) }
             assertTrue(field.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(query)))
             settle()

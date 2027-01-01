@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -35,7 +36,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -195,7 +195,8 @@ class SettingsActivity : ScreenActivity() {
         val current = page
         val reduce = LocalReduceMotion.current
         val landing = landing()
-        val states = rememberSaveableStateHolder()
+        // This belongs to the window, not to either copy of a tab in a running animation.
+        val searchQuery = rememberSaveable { mutableStateOf("") }
         val mainScroll = rememberScrollState()
         val deviceScroll = rememberScrollState()
         val supportScroll = rememberScrollState()
@@ -245,33 +246,28 @@ class SettingsActivity : ScreenActivity() {
         // Read the result here too, so a completed report can be presented exactly once.
         val rows = sections
         val point = focus
-        // AnimatedContent composes both panes during a transition. Give each pane its own
-        // lambda slot so that an outgoing pane keeps its content and its saveable state key.
-        // The key includes the pane index: switching the layout moves the selected tab to
-        // another index while the old and new panes are briefly composed together, and a
-        // SaveableStateProvider key used by two live panes throws.
+        // A layout change can reorder the same tabs. Keep the outgoing content distinct,
+        // and use the position only to choose a slide direction.
         val body: @Composable ColumnScope.() -> Unit = key(selected) {
             {
-                states.SaveableStateProvider("${selected.name}@$index") {
-                    if (selected == Pages.MAIN) Main(rows, point) else {
-                        current.Header()
-                        if (rows.isEmpty()) EmptyState(Signs.Info, getString(R.string.settings_empty))
-                        else rows.forEach { SectionCard(it, point) }
-                    }
+                if (selected == Pages.MAIN) Main(rows, point, searchQuery) else {
+                    current.Header()
+                    if (rows.isEmpty()) EmptyState(Signs.Info, getString(R.string.settings_empty))
+                    else rows.forEach { SectionCard(it, point) }
                 }
             }
         }
         Page(
             getString(current.title), getString(R.string.back), if (tabbed) null else ::finish, bottom,
-            scroll = scroll, pane = index, animateBack = !tabbed, content = body,
+            scroll = scroll, pane = selected.ordinal, paneOrder = index, animateBack = !tabbed, content = body,
         )
         if (inFront) SideEffect { if (current === page) current.settle() }
     }
 
     /** The first page: the others, or, while something is typed below, what of them has it. */
     @Composable
-    private fun Main(sections: List<Section>, point: String?) {
-        var query by rememberSaveable { mutableStateOf("") }
+    private fun Main(sections: List<Section>, point: String?, searchQuery: MutableState<String>) {
+        var query by searchQuery
         val typed = query.isNotBlank()
         var attempt by remember { mutableIntStateOf(0) }
         var index by remember(typed, revision, attempt) { mutableStateOf<List<SettingsSearch.Row>?>(null) }

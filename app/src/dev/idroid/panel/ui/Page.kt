@@ -96,6 +96,7 @@ internal fun Modifier.blockInput(block: Boolean): Modifier = if (!block) this el
 
 private class Pane(
     val id: Int,
+    val order: Int,
     val title: String,
     val scroll: ScrollState,
     val content: @Composable ColumnScope.() -> Unit,
@@ -110,6 +111,7 @@ fun Page(
     bar: (@Composable () -> Unit)? = null,
     scroll: ScrollState = rememberScrollState(),
     pane: Int = 0,
+    paneOrder: Int = pane,
     animateBack: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -162,10 +164,12 @@ fun Page(
     }
     Screen(overlay, behind = {
         AnimatedContent(
-            targetState = remember(pane, title, scroll, content) { Pane(pane, title, scroll, content) },
+            targetState = remember(pane, paneOrder, title, scroll, content) {
+                Pane(pane, paneOrder, title, scroll, content)
+            },
             contentKey = { it.id }, modifier = motion,
             transitionSpec = {
-                val direction = if ((targetState.id > initialState.id) != rtl) 1 else -1
+                val direction = if ((targetState.order > initialState.order) != rtl) 1 else -1
                 (slideInHorizontally(if (reduce) snap() else spring(.86f, 480f)) { direction * it / 7 } + fadeIn(if (reduce) snap() else spring(1f, 540f))) togetherWith
                     (slideOutHorizontally(if (reduce) snap() else spring(.95f, 540f)) { -direction * it / 7 } + fadeOut(if (reduce) snap() else spring(1f, 760f)))
             },

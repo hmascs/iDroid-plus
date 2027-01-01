@@ -49,8 +49,12 @@ internal fun Screen(
                 Box(
                     Modifier.fillMaxSize().layerBackdrop(backdrop),
                 ) {
-                    ScreenBackground()
-                    behind()
+                    // A control recorded into this layer must never sample the same layer.
+                    // Only the bar and overlays outside the recording can use the page.
+                    CompositionLocalProvider(LocalBackdrop provides null) {
+                        ScreenBackground()
+                        behind()
+                    }
                 }
                 over()
             }
