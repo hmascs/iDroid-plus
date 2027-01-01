@@ -100,7 +100,7 @@ internal fun SettingsActivity.switchSystem(system: PhoneSystems.Entry) {
     val label = system.label(this)
     val title = getString(R.string.settings_device_switch, label)
     Dialogs.builder(this).setTitle(title)
-        .setMessage(getString(R.string.settings_system_switch_detail, Device.current(this).name(this)))
+        .setMessage(getString(R.string.settings_system_switch_detail, label))
         .setNegativeButton(android.R.string.cancel, null)
         .setPositiveButton(android.R.string.ok) { _, _ ->
             val app = applicationContext

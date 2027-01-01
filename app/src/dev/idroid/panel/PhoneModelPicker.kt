@@ -20,7 +20,7 @@ internal fun phoneModels(
     val rows = PhoneProfile.entries.filter { it.supported() }.map { model ->
         val installed = PhoneProfiles.installed(context, model)
         val detail = if (installed) {
-            Device.installedVersion(PhoneProfiles.home(context, model))?.let { "iOS $it" }
+            PhoneSystems.installedVersion(context, model)?.let { "iOS $it" }
                 ?: context.getString(R.string.welcome_installed)
         } else context.getString(R.string.phone_ready_to_install)
         RowItem(

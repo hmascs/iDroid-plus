@@ -207,6 +207,7 @@
     <string name="settings_systems_footer">同一机型可并存多套系统。点按另一套即可切换，切换时当前系统会重启进入所选系统。</string>
     <string name="settings_system_active">当前</string>
     <string name="settings_system_version">iOS %1$s</string>
+    <string name="settings_system_unknown">已安装系统</string>
     <string name="settings_system_switch_detail">切换前会先关闭当前系统，再以 %1$s 重新启动；每套系统的应用和数据互不影响。</string>
     <string name="settings_system_switch_failed">切换系统失败</string>
     <string name="settings_system_pending">正在安装 iOS %1$s</string>

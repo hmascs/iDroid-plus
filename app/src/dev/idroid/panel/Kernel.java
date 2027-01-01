@@ -870,7 +870,9 @@ final class Kernel {
 
     /** Deletes what deleteSystem moved aside, a deletion an ended app left too; returns whether all is gone. */
     static boolean finishDeleting(Context c) {
-        return FirmwareInstall.deleteTree(trash(c));
+        boolean done = FirmwareInstall.deleteTree(trash(c));
+        if (done) PhoneSystems.prune(c);
+        return done;
     }
 
     /** Whether ikernel.args leaves the app's own panel socket enabled. */

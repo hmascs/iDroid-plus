@@ -53,7 +53,8 @@ final class PhoneSystems {
 
         /** "iOS 18.6.2" (or the system's version, or its build when the plist cannot be read). */
         String label(Context c) {
-            return version != null ? c.getString(R.string.settings_system_version, version) : build;
+            if (version != null) return c.getString(R.string.settings_system_version, version);
+            return build != null ? build : c.getString(R.string.settings_system_unknown);
         }
     }
 
@@ -74,10 +75,14 @@ final class PhoneSystems {
         return key != null && (key.isEmpty() || key.matches(KEY_PATTERN));
     }
 
-    static File slotHome(Context c, String key) {
-        if (key == null || key.isEmpty()) return base(c);
+    private static File slotIn(File base, String key) {
+        if (key == null || key.isEmpty()) return base;
         if (!validKey(key)) throw new IllegalArgumentException("Invalid system slot");
-        return new File(new File(base(c), "systems"), key);
+        return new File(new File(base, "systems"), key);
+    }
+
+    static File slotHome(Context c, String key) {
+        return slotIn(base(c), key);
     }
 
     static boolean installedAt(File home) {
@@ -96,12 +101,13 @@ final class PhoneSystems {
 
     /** The directory (containing root/) of the system that boots now. */
     static File activeHome(Context c) {
+        File base = base(c);
         String key = activeKey(c);
         if (!key.isEmpty()) {
-            File slot = slotHome(c, key);
+            File slot = slotIn(base, key);
             if (installedAt(slot)) return slot;
         }
-        return base(c);
+        return base;
     }
 
     /** The target of an install under way into a new slot, or null. */
@@ -122,8 +128,25 @@ final class PhoneSystems {
         if (!validKey(build) || build.isEmpty()) return false;
         PhoneProfile profile = PhoneProfiles.current(c);
         FirmwareRelease release = profile.release(build);
-        if (release == null || installedAt(slotHome(c, build))) return false;
+        if (release == null || installedAt(slotHome(c, build))
+                || build.equals(Device.installedBuild(PhoneProfiles.home(c, profile)))) return false;
         return prefs(c).edit().putString(key(c, INSTALL), build).commit();
+    }
+
+    /** Removes empty slot directories left by a deleted or abandoned extra system. */
+    static void prune(Context c) {
+        File systems = new File(base(c), "systems");
+        File[] slots = systems.isDirectory() ? systems.listFiles() : null;
+        if (slots == null) return;
+        String pending = pendingInstall(c);
+        for (File slot : slots) {
+            if (!slot.isDirectory() || !validKey(slot.getName()) || installedAt(slot)) continue;
+            if (slot.getName().equals(pending)) continue;
+            String[] children = slot.list();
+            if (children != null && children.length == 0) slot.delete();
+        }
+        String[] left = systems.list();
+        if (left != null && left.length == 0) systems.delete();
     }
 
     /** Gives up a pending install that never started (the picker was closed, the service refused). */
@@ -169,6 +192,20 @@ final class PhoneSystems {
         String version = Device.installedVersion(home);
         String build = Device.installedBuild(home);
         return new Entry(key, build != null ? build : (key.isEmpty() ? null : key), version, home, active);
+    }
+
+    /** The version that boots for a model (its active slot), for the phone model picker. */
+    static String installedVersion(Context c, PhoneProfile profile) {
+        File base = PhoneProfiles.home(c, profile);
+        String key = prefs(c).getString(profile.key(ACTIVE), "");
+        if (validKey(key) && !key.isEmpty()) {
+            File slot = slotIn(base, key);
+            if (installedAt(slot)) {
+                String version = Device.installedVersion(slot);
+                if (version != null) return version;
+            }
+        }
+        return Device.installedVersion(base);
     }
 
     /** Whether any system (the original or an additional slot) is installed under this model's directory. */

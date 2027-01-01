@@ -11,7 +11,24 @@ import dev.idroid.panel.ui.Section
 internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
     override val title = R.string.settings_title
 
-    override fun shown() = SystemDeletion.resume(a)
+    private val installing = object : Runnable {
+        override fun run() {
+            if (a.isFinishing || a.isDestroyed) return
+            a.changed()
+            if (DownloadService.running()) a.window.decorView.postDelayed(this, 1000)
+        }
+    }
+
+    override fun shown() {
+        SystemDeletion.resume(a)
+        a.window.decorView.removeCallbacks(installing)
+        if (DownloadService.running()) a.window.decorView.postDelayed(installing, 1000)
+        else if (PhoneSystems.pendingInstall(a) != null) a.changed()
+    }
+
+    override fun left() {
+        a.window.decorView.removeCallbacks(installing)
+    }
 
     override fun sections(): List<Section> = listOfNotNull(
         Section(listOf(RowItem(
@@ -39,7 +56,8 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
     private fun systems(): Section? {
         if (device != Device.PHONE) return null
         val profile = PhoneProfiles.current(a)
-        val rows = PhoneSystems.installed(a).map { system ->
+        val installed = PhoneSystems.installed(a)
+        val rows = installed.map { system ->
             RowItem(
                 system.label(a),
                 listOfNotNull(system.build, if (system.active) a.getString(R.string.settings_system_active) else null)
@@ -75,7 +93,8 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
             }
         } else {
             val release = profile.release(FirmwareRelease.IOS_18.build)
-            if (release != null && !PhoneSystems.installedAtKey(a, release.build)) rows += RowItem(
+            val already = release != null && installed.any { it.build == release.build }
+            if (release != null && !already && !PhoneSystems.installedAtKey(a, release.build)) rows += RowItem(
                 a.getString(R.string.settings_system_install_18),
                 a.getString(R.string.settings_system_install_18_detail),
                 mark = Mark.NEXT,

@@ -208,6 +208,7 @@
     <string name="settings_systems_footer">One iPhone model can hold several systems side by side. Tap another to switch; the running system restarts into it.</string>
     <string name="settings_system_active">Current</string>
     <string name="settings_system_version">iOS %1$s</string>
+    <string name="settings_system_unknown">Installed system</string>
     <string name="settings_system_switch_detail">The running system is powered off before %1$s starts again. Each system keeps its own apps and data.</string>
     <string name="settings_system_switch_failed">Could not switch the system</string>
     <string name="settings_system_pending">Installing iOS %1$s</string>
