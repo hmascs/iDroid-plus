@@ -298,58 +298,64 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                 PerformanceOverlay.setEnabled(a, it)
                 a.changed()
             },
-        )))
-        if (device.ios()) add(Section(
-            footer = text(R.string.settings_renderbox_gpu_detail),
-            items = listOf(
-                SwitchItem(
-                    text(R.string.settings_renderbox_gpu), Gpu.renderBoxGpuEnabled(a),
-                    "swiftui renderbox gpu blank white empty text font 空白 白屏 字体 文字 渲染",
-                ) {
-                    Gpu.setRenderBoxGpu(a, it)
-                    a.changed()
-                },
-            ),
+        ), header = text(R.string.settings_graphics_performance)))
+
+        // Both compatibility switches render the guest in a safer way; keep them together.
+        val compatibility = buildList {
+            if (device.ios()) add(SwitchItem(
+                text(R.string.settings_renderbox_gpu), Gpu.renderBoxGpuEnabled(a),
+                "swiftui renderbox gpu blank white empty text font 空白 白屏 字体 文字 渲染",
+            ) {
+                Gpu.setRenderBoxGpu(a, it)
+                a.changed()
+            })
+            val cpu = Gpu.cpuChosen(a)
+            offersCpu = offersCpu || cpu
+            if (offersCpu) add(SwitchItem(
+                text(R.string.settings_cpu_rendering), cpu, "cpu software gpu 软件 渲染 显卡",
+            ) {
+                Gpu.chooseCpu(a, it)
+                a.changed()
+            })
+        }
+        if (compatibility.isNotEmpty()) add(Section(
+            compatibility,
+            header = text(R.string.settings_render_compatibility),
+            footer = listOfNotNull(
+                if (device.ios()) text(R.string.settings_renderbox_gpu_detail) else null,
+                if (offersCpu) {
+                    if (device.iphone()) text(R.string.settings_cpu_rendering_lighter)
+                    else words(R.string.settings_cpu_rendering_detail)
+                } else null,
+            ).joinToString("\n\n").ifEmpty { null },
         ))
-        // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
-        val cpu = Gpu.cpuChosen(a)
-        offersCpu = offersCpu || cpu
-        if (offersCpu) add(Section(
-            // What it takes on an iPhone: 2x (Kernel.boot) and Reduce Transparency
-            // (Locales.reduceTransparency); the quality above stays the GPU's.
-            footer = if (device.iphone()) text(R.string.settings_cpu_rendering_lighter)
-                else words(R.string.settings_cpu_rendering_detail),
-            items = listOf(
-                SwitchItem(text(R.string.settings_cpu_rendering), cpu, "cpu software gpu 软件 渲染 显卡") {
-                    Gpu.chooseCpu(a, it)
-                    a.changed()
-                },
-            ),
-        ))
-        if (!Gpu.carriesBundledDriver(a)) return
-        val drivers = Gpu.driverModes(a)
-        val driver = drivers.indexOf(Gpu.DriverMode.current(a)).coerceAtLeast(0)
-        add(Section(
-            header = text(R.string.settings_advanced_graphics),
-            items = listOf(
-                ChoiceItem(
+
+        val bundled = Gpu.carriesBundledDriver(a)
+        val turnipCapable = Gpu.carriesTurnip(a)
+        if (!bundled && !turnipCapable) return
+        val advanced = buildList {
+            if (bundled) {
+                val drivers = Gpu.driverModes(a)
+                val driver = drivers.indexOf(Gpu.DriverMode.current(a)).coerceAtLeast(0)
+                add(ChoiceItem(
                     text(R.string.settings_gpu_driver), text(drivers[driver].label),
                     { drivers.map { Option(text(it.label)) } }, driver,
                     keywords = "gpu driver vulkan adreno mali mesa turnip panvk 骁龙 显卡 驱动",
-                ) { drivers[it].save(a); a.changed() },
-            ),
-        ))
-        if (!Gpu.carriesTurnip(a)) return
-        val turnip = Gpu.TurnipMode.current(a)
-        add(Section(
-            footer = text(R.string.settings_turnip_help),
-            items = listOf(
-                ChoiceItem(
+                ) { drivers[it].save(a); a.changed() })
+            }
+            if (turnipCapable) {
+                val turnip = Gpu.TurnipMode.current(a)
+                add(ChoiceItem(
                     text(R.string.settings_turnip_mode), text(turnip.label),
                     { Gpu.TurnipMode.entries.map { Option(text(it.label)) } }, turnip.ordinal,
                     keywords = "vulkan gpu ubwc sysmem 显卡 渲染 安全模式",
-                ) { Gpu.TurnipMode.entries[it].save(a); a.changed() },
-            ),
+                ) { Gpu.TurnipMode.entries[it].save(a); a.changed() })
+            }
+        }
+        add(Section(
+            advanced,
+            header = text(R.string.settings_advanced_graphics),
+            footer = if (turnipCapable) text(R.string.settings_turnip_help) else null,
         ))
     }
 

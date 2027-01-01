@@ -43,27 +43,29 @@ internal class AboutPage(a: SettingsActivity) : SettingsPage(a) {
     override fun settle() = Update.offer(a)
 
     override fun sections(): List<Section> = listOf(
-        Section(listOf(update())),
         Section(
-            listOf(web(R.string.about_upstream, "https://github.com/" + UpdateSite.UPSTREAM_REPO, "tiann iDroid 上游")),
-            footer = text(R.string.about_upstream_body),
-        ),
-        Section(
-            listOf(SwitchItem(text(R.string.settings_beta), UpdateCheck.beta(a), "test pre release 测试版 预览版") {
-                UpdateCheck.setBeta(a, it)
-                if (it) Update.check(a) else Update.forget()  // what turning it on is for
-                a.changed()
-            }),
+            listOf(
+                update(),
+                SwitchItem(text(R.string.settings_beta), UpdateCheck.beta(a), "test pre release 测试版 预览版") {
+                    UpdateCheck.setBeta(a, it)
+                    if (it) Update.check(a) else Update.forget()  // what turning it on is for
+                    a.changed()
+                },
+            ),
+            header = text(R.string.settings_about_update),
             footer = text(R.string.settings_beta_note),
         ),
         Section(
             listOf(
+                web(R.string.about_upstream, "https://github.com/" + UpdateSite.UPSTREAM_REPO, "tiann iDroid 上游"),
                 web(R.string.about_site, UpdateCheck.SITE, "website 官网"),
                 web(R.string.about_source, UpdateCheck.SOURCE, "github 源码 仓库"),
                 web(R.string.about_releases, UpdateCheck.SOURCE + "/releases", "versions download 发布 下载"),
                 link(R.string.settings_licenses, keywords = "open source gpl 开源") { a.open(Pages.LICENSES) },
             ),
-            footer = text(R.string.about_firmware) + "\n\n" + text(R.string.about_trademark),
+            header = text(R.string.settings_about_links),
+            footer = text(R.string.about_upstream_body) + "\n\n" +
+                text(R.string.about_firmware) + "\n\n" + text(R.string.about_trademark),
         ),
     )
 

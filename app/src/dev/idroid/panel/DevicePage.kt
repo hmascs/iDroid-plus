@@ -44,11 +44,14 @@ internal class DevicePage(a: SettingsActivity) : SettingsPage(a) {
                     .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
-        add(Section(if (a.layout == AppLayout.CARDS) listOf(
-            CustomItem(text(R.string.settings_device), "devices switch 切换 设备", devices.map { it.title }, standalone = true) {
-                DeviceCards(devices)
-            },
-        ) else devices))
+        add(Section(
+            if (a.layout == AppLayout.CARDS) listOf(
+                CustomItem(text(R.string.settings_device), "devices switch 切换 设备", devices.map { it.title }, standalone = true) {
+                    DeviceCards(devices)
+                },
+            ) else devices,
+            header = text(R.string.settings_device_switch_header),
+        ))
         if (now == Device.PHONE) add(phoneModels(a, a.layout, PhoneProfiles.current(a),
             !DownloadService.running() && !systemBusy, a::switchPhone))
 

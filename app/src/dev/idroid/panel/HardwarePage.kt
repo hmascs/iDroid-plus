@@ -28,23 +28,22 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
 
     override fun sections(): List<Section> = buildList {
         val device = device
-        if (device.iphone()) phone()
-        if (device.ios()) {
-            add(Section(
-                listOf(switch(
-                    R.string.settings_background_audio, BackgroundService.BACKGROUND_AUDIO,
-                    keywords = "music playback media lock screen 后台 听歌 音乐 锁屏",
-                ) { BackgroundService.audioSettingsChanged() }),
-                footer = words(R.string.settings_background_audio_detail),
-            ))
-            add(Section(
-                listOf(privilege(HostPrivilege.activeTier())), footer = words(R.string.settings_privilege_detail),
-            ))
+        if (device.iphone()) {
+            camera()
+            microphone()
+            touchId()
         }
+        if (device.ios()) audio()
+        if (device.iphone() && CellularLink.supported(a)) cellular()
         add(permissions(device))
+        if (device.ios()) add(Section(
+            listOf(privilege(HostPrivilege.activeTier())),
+            header = text(R.string.settings_privilege_group),
+            footer = words(R.string.settings_privilege_detail),
+        ))
     }
 
-    private fun MutableList<Section>.phone() {
+    private fun MutableList<Section>.camera() {
         val enabled = panel.getBoolean(CameraLink.ENABLED, true)
         val detected = panel.getStringSet(CameraLink.DETECTED_LENSES, null).orEmpty()
         val found = CameraLink.LENS_ORDER.filter { it in detected }.map { text(lensLabel(it)) }
@@ -60,61 +59,92 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
                 if (!enabled || !panel.getBoolean(CameraLink.HAS_WIDE, false)) null
                 else switch(R.string.camera_wide, CameraLink.PREFER_WIDE, keywords = "wide angle lens 广角 镜头"),
             ),
+            header = text(R.string.settings_camera_group),
             footer = text(R.string.settings_camera_detail),
         ))
-        add(Section(listOf(
-            SwitchItem(text(R.string.mic_input), MicLink.enabled(a), "audio siri 录音 语音 唤醒") {
+    }
+
+    private fun MutableList<Section>.microphone() {
+        add(Section(
+            listOf(SwitchItem(text(R.string.mic_input), MicLink.enabled(a), "audio siri 录音 语音 唤醒") {
                 MicLink.toggle(a, it)
                 a.changed()
-            },
-        ), footer = text(R.string.mic_siri_detail)))
+            }),
+            header = text(R.string.settings_microphone_group),
+            footer = text(R.string.mic_siri_detail),
+        ))
+    }
+
+    private fun MutableList<Section>.touchId() {
         val biometric = BiometricLink.status(a)
         // A missing permission is still askable: tapping the switch requests it. Only a
         // missing fingerprint sensor, enrolment or platform support greys the switch out.
         val canFingerprint = biometric == BiometricLink.OK || biometric == BiometricLink.NO_PERMISSION
-        add(Section(listOfNotNull(
-            SwitchItem(
-                text(R.string.settings_touch_id), biometric == BiometricLink.OK && BiometricLink.optedIn(a),
-                "fingerprint touch id biometric unlock 指纹 解锁 生物识别",
-                enabled = canFingerprint,
-            ) { on ->
-                if (!on) {
-                    BiometricLink.setOptIn(a, false)
-                    a.changed()
-                } else {
-                    // Android's system prompt decides; the switch turns on only after it succeeds.
-                    BiometricLink.authenticate(a) { ok ->
-                        if (ok) BiometricLink.setOptIn(a, true)
-                        a.changed()
-                    }
-                }
-            },
-            // Experimental guest module (K90/libBKDM1 for iOS 26.6.2). Off by default: enabling
-            // it on 27.2.1 can leave fonts and every app blank, while HasMesa alone stays usable.
-            if (BiometricLink.enabled(a)) SwitchItem(
-                text(R.string.settings_touch_id_mesa), BiometricLink.mesaPluginEnabled(a),
-                "touch id mesa libbkdm1 biometrickitd plugin 插件 兼容",
-            ) { on ->
-                BiometricLink.setMesaPluginEnabled(a, on)
-                a.changed()
-            } else null,
-        ), footer = when (biometric) {
-            BiometricLink.OK -> text(if (BiometricLink.mesaPluginEnabled(a)) R.string.settings_touch_id_detail else R.string.settings_touch_id_detail_plugin)
-            BiometricLink.NO_PERMISSION -> text(R.string.settings_touch_id_ask)
-            BiometricLink.NOT_ENROLLED -> text(R.string.settings_touch_id_not_enrolled)
-            else -> text(R.string.settings_touch_id_unavailable)
-        }))
         add(Section(
-            listOf(switch(
-                R.string.settings_audio_effects, MainActivity.AUDIO_EFFECTS, keywords = "sound dolby equalizer 音效 均衡器",
-            ) { BackgroundService.audioSettingsChanged() }),
-            footer = text(R.string.settings_audio_effects_detail),
+            listOfNotNull(
+                SwitchItem(
+                    text(R.string.settings_touch_id), biometric == BiometricLink.OK && BiometricLink.optedIn(a),
+                    "fingerprint touch id biometric unlock 指纹 解锁 生物识别",
+                    enabled = canFingerprint,
+                ) { on ->
+                    if (!on) {
+                        BiometricLink.setOptIn(a, false)
+                        a.changed()
+                    } else {
+                        // Android's system prompt decides; the switch turns on only after it succeeds.
+                        BiometricLink.authenticate(a) { ok ->
+                            if (ok) BiometricLink.setOptIn(a, true)
+                            a.changed()
+                        }
+                    }
+                },
+                // Experimental guest module (K90/libBKDM1 for iOS 26.6.2). Off by default: enabling
+                // it on 27.2.1 can leave fonts and every app blank, while HasMesa alone stays usable.
+                if (BiometricLink.enabled(a)) SwitchItem(
+                    text(R.string.settings_touch_id_mesa), BiometricLink.mesaPluginEnabled(a),
+                    "touch id mesa libbkdm1 biometrickitd plugin 插件 兼容",
+                ) { on ->
+                    BiometricLink.setMesaPluginEnabled(a, on)
+                    a.changed()
+                } else null,
+            ),
+            header = text(R.string.settings_touch_id_group),
+            footer = when (biometric) {
+                BiometricLink.OK -> text(if (BiometricLink.mesaPluginEnabled(a)) R.string.settings_touch_id_detail else R.string.settings_touch_id_detail_plugin)
+                BiometricLink.NO_PERMISSION -> text(R.string.settings_touch_id_ask)
+                BiometricLink.NOT_ENROLLED -> text(R.string.settings_touch_id_not_enrolled)
+                else -> text(R.string.settings_touch_id_unavailable)
+            },
         ))
-        if (CellularLink.supported(a)) add(Section(
+    }
+
+    private fun MutableList<Section>.audio() {
+        val items = buildList {
+            add(switch(
+                R.string.settings_background_audio, BackgroundService.BACKGROUND_AUDIO,
+                keywords = "music playback media lock screen 后台 听歌 音乐 锁屏",
+            ) { BackgroundService.audioSettingsChanged() })
+            if (device.iphone()) add(switch(
+                R.string.settings_audio_effects, MainActivity.AUDIO_EFFECTS, keywords = "sound dolby equalizer 音效 均衡器",
+            ) { BackgroundService.audioSettingsChanged() })
+        }
+        add(Section(
+            items,
+            header = text(R.string.settings_audio_group),
+            footer = listOfNotNull(
+                words(R.string.settings_background_audio_detail),
+                if (device.iphone()) text(R.string.settings_audio_effects_detail) else null,
+            ).joinToString("\n\n"),
+        ))
+    }
+
+    private fun MutableList<Section>.cellular() {
+        add(Section(
             listOf(SwitchItem(
                 text(R.string.cellular_status), CellularLink.optedIn(a) && CellularLink.granted(a),
                 "cellular sim carrier phone 蜂窝 双卡 运营商",
             ) { CellularLink.toggle(a, it); a.changed() }),
+            header = text(R.string.settings_cellular_group),
             footer = text(R.string.cellular_status_detail),
         ))
     }
@@ -181,7 +211,7 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
             mark = if (free) Mark.NEXT else Mark.WARNING, value = if (free) text(R.string.battery_off) else null,
             keywords = "background unrestricted whitelist doze kill 后台 白名单 无限制 杀后台",
         ) { Setup.requestBatteryUnrestricted(a) })
-    })
+    }, header = text(R.string.settings_permissions_group))
 
     private fun lan() = a.checkSelfPermission(LAN) == PackageManager.PERMISSION_GRANTED
 

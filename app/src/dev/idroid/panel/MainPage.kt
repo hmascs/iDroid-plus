@@ -36,10 +36,16 @@ internal class MainPage(a: SettingsActivity) : SettingsPage(a) {
         Section(listOf(RowItem(
             text(R.string.battery_warn_title), words(R.string.battery_settings_banner_detail), mark = Mark.WARNING,
         ) { Setup.requestBatteryUnrestricted(a) })).takeIf { BatteryPrompt.showSettingsBanner(Setup.batteryUnrestricted(a)) },
-        Section(listOfNotNull(
-            RowItem(device.name(a), listOfNotNull(device.system, device.installedVersion(a)).joinToString(" "), device.tile(), Mark.NEXT) { a.open(Pages.DEVICE) },
-            page(Pages.MAC_DESKTOP),
-        )),
+        Section(
+            listOfNotNull(
+                RowItem(
+                    device.name(a), listOfNotNull(device.system, device.installedVersion(a)).joinToString(" "),
+                    device.tile(), Mark.NEXT,
+                ) { a.open(Pages.DEVICE) },
+                page(Pages.MAC_DESKTOP),
+            ),
+            header = a.getString(R.string.settings_current_device),
+        ),
         systems(),
         Section(
             listOfNotNull(
