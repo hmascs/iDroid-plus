@@ -22,7 +22,7 @@ import Foundation
 enum GuestServiceProfile {
     /// Raised whenever a label list changes, and kept in the record, so a
     /// guest shows which list its overrides came from.
-    static let listVersion = 4
+    static let listVersion = 5
     static let recordPath = "/var/db/vphoned/service-profile.plist"
     static let trimmed = "trimmed"
     static let none = "none"
@@ -65,8 +65,8 @@ enum GuestServiceProfile {
             ),
             Group(
                 name: "signin_followup", byDefault: true,
-                summary: "Sign-in follow-up and Apple Account setup prompts; apply after first-boot work has settled",
-                labels: ["com.apple.appleidsetupd", "com.apple.followupd"],
+                summary: "Sign-in follow-up prompts; apply after first-boot work has settled",
+                labels: ["com.apple.followupd"],
             ),
             Group(
                 name: "accounts", byDefault: false,
@@ -82,9 +82,10 @@ enum GuestServiceProfile {
 
     /// Appendix A of the 2026-10-07 measurement on `svctest-a` (iPhone, 27.0
     /// 24A435): the LaunchDaemons that were loaded at boot and stayed unloaded
-    /// after the override, with the four traps below already taken out: 137,
-    /// less siriactionsd since list version 2, passd and financed since list
-    /// version 3 and generativeexperiencesd since list version 4 (see
+    /// after the override, with the traps below already taken out: 137, less
+    /// siriactionsd since list version 2, passd and financed since list
+    /// version 3, generativeexperiencesd since list version 4 and the Apple
+    /// Account/iCloud sign-in daemons since list version 5 (see
     /// `neverDisable`).
     static let base27: [String] = [
         "com.apple.CallHistorySyncHelper",
@@ -103,8 +104,6 @@ enum GuestServiceProfile {
         "com.apple.absd",
         "com.apple.accessibility.heard",
         "com.apple.accessoryupdaterd",
-        "com.apple.adid",
-        "com.apple.amsengagementd",
         "com.apple.analyticsagent",
         "com.apple.analyticsd",
         "com.apple.ap.adprivacyd",
@@ -120,7 +119,6 @@ enum GuestServiceProfile {
         "com.apple.bookassetd",
         "com.apple.callintelligenced",
         "com.apple.carkitd",
-        "com.apple.cdpd",
         "com.apple.cloudtelemetryd",
         "com.apple.cmfsyncagent",
         "com.apple.coreidvd",
@@ -133,7 +131,6 @@ enum GuestServiceProfile {
         "com.apple.eyereliefd",
         "com.apple.familycircled",
         "com.apple.findmy.findmybeaconingd",
-        "com.apple.findmy.findmylocated",
         "com.apple.finhealthd",
         "com.apple.fitnesscoachingd",
         "com.apple.fitnessintelligenced",
@@ -143,12 +140,8 @@ enum GuestServiceProfile {
         "com.apple.homed",
         "com.apple.homeeventsd",
         "com.apple.hybridsearchd",
-        "com.apple.icloud.findmydeviced",
         "com.apple.icloud.fmflocatord",
-        "com.apple.icloud.searchpartyd",
         "com.apple.icloudmailagent",
-        "com.apple.identityservicesd",
-        "com.apple.imagent",
         "com.apple.imcore.imtransferagent",
         "com.apple.ind",
         "com.apple.inputanalyticsd",
@@ -156,7 +149,6 @@ enum GuestServiceProfile {
         "com.apple.intelligenceflowd",
         "com.apple.intelligenceplatformd",
         "com.apple.intelligencetasksd",
-        "com.apple.itunescloudd",
         "com.apple.jetpackassetd",
         "com.apple.knowledgeconstructiond",
         "com.apple.libsqlite3.dbtelemetryd",
@@ -199,7 +191,6 @@ enum GuestServiceProfile {
         "com.apple.spotlightknowledged",
         "com.apple.spotlightknowledged.updater",
         "com.apple.symptomsd-diag",
-        "com.apple.syncdefaultsd",
         "com.apple.systemvoiceassistant",
         "com.apple.terminusd",
         "com.apple.textunderstandingd",
@@ -283,6 +274,16 @@ enum GuestServiceProfile {
         "com.apple.ReportCrash", "com.apple.osanalytics.osanalyticshelper",
         "com.apple.audiomxd", "com.apple.mediaplaybackd", "com.apple.mediaremoted", "com.apple.cameracaptured",
         "com.apple.mobileactivationd",
+        // Apple Account sign-in and iCloud setup: Settings looks up
+        // imagent's com.apple.hsa-authentication-server for the 2FA step
+        // (#1627), while appleidsetupd, identityservicesd, cdpd, itunescloudd
+        // and the Find My / device-check daemons are asked for during sign-in
+        // or right after it. Keep them available on demand even when trimmed.
+        "com.apple.appleidsetupd", "com.apple.imagent", "com.apple.identityservicesd",
+        "com.apple.cdpd", "com.apple.itunescloudd", "com.apple.amsengagementd",
+        "com.apple.adid", "com.apple.syncdefaultsd",
+        "com.apple.findmy.findmylocated", "com.apple.icloud.findmydeviced",
+        "com.apple.icloud.searchpartyd",
         // App Intents: every Control Center control and App Intents widget
         // serializes its intent through siriactionsd's VoiceShortcuts service;
         // without it WidgetKit traps in each extension and the controls draw
