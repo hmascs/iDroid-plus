@@ -788,6 +788,11 @@ struct SepShared {
   shm::Lock lock;          // SEP TRNG、nonce、凭证库与 ART 共用
   shm::Lock keybag_lock;   // 软件 keybag 状态
   shm::Lock init_lock;
+  // Bumped whenever the keybag lock state changes, so every guest process with an
+  // AppleKeyStore IOGeneralInterest client (SBFMobileKeyBag in SpringBoard) can wake its
+  // own local IOKit notifier. ikernel state is per guest process; a direct
+  // io_interest_notify from biometrickitd would never reach SpringBoard.
+  std::atomic<uint32_t> lock_generation{0};
   std::atomic<int> ready{0};
   alignas(16) unsigned char enclave[sizeof(sep::Enclave)];
   alignas(16) unsigned char keybag[sizeof(sep::Keybag)];
@@ -2877,6 +2882,11 @@ struct Interest {
 };
 std::vector<Matching> g_matching;
 std::vector<Interest> g_interest;
+// Process-local watcher for the shared keybag lock generation.
+std::mutex g_keybag_watch_lock;
+bool g_keybag_watching = false;
+void ensure_keybag_watcher(uint32_t baseline);
+void aks_publish_lock_state();
 
 // The panel thread publishes to its process's IOHID event system. Evaluate
 // termination filters before clearing the departing device's properties.
@@ -4275,6 +4285,8 @@ void reset_after_fork() {
   new (&g_iter_lock) std::mutex();
   g_matching.clear();
   g_interest.clear();
+  new (&g_keybag_watch_lock) std::mutex();
+  g_keybag_watching = false;
   new (&g_swaps_changed) std::condition_variable();
   // (Left, not cleared: the references their layers hold are the parent's to give back.)
   new (&g_swaps) std::deque<Swap>();
@@ -7198,10 +7210,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         std::lock_guard<std::mutex> hold(g_iter_lock);
         out.reply_notifier = ipc::io_interest_create(rq.ports[0], rq.kobj_data);
         if (!out.reply_notifier) { out.ret = kIOReturnBadArgument; return true; }
+        const uint32_t keybag_seen =
+            g_sep ? g_sep->lock_generation.load(std::memory_order_acquire) : 0;
         Interest c{out.reply_notifier, node, {12, 160, {}}};
         memcpy(c.header.refs, refs, sizeof refs);
         g_interest.push_back(c);
         out.ports.push_back(0);
+        ensure_keybag_watcher(keybag_seen);
         return true;
       }
       out.ports.push_back(iterator_port({}));
@@ -8616,7 +8631,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           out.ret = sep_keybag().lock(scalars[0]);
           if (!out.ret) sep_keybag_save_locked();
         }
-        if (!out.ret) aks_notify_lock_state();
+        if (!out.ret) aks_publish_lock_state();
         if (!out.ret) {
           // 锁屏后先前由 SEP 验证过的 ACM 密码上下文不再复用，调用方须重新校验。
           std::vector<uint8_t> scrd_out;
@@ -8645,7 +8660,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         }
         scalar_out = 0;
         if (out.ret) return true;
-        aks_notify_lock_state();
+        aks_publish_lock_state();
       } else if (cls == "AppleKeyStore" && selector == 15) {
         // aks_change_secret / set passcode：11 或 12 个标量
         //   handle, s1, s2, old(ptr,len), new(ptr,len), blob(ptr,len), pair4(ptr,len), [options]
@@ -8708,7 +8723,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             std::vector<uint8_t> bio_out;
             sep_transact(sep::kEndpointSbio, sep::kSbioDelete, nullptr, 0, bio_out);
           }
-          aks_notify_lock_state();
+          aks_publish_lock_state();
         }
         inband_out = 0;
         if (out.ret) return true;
@@ -9752,7 +9767,8 @@ uint32_t bio_sep_enrolled() {
 
 void aks_notify_lock_state() {
   // 与 XNU 的 IOService::messageClients(kMiniAKSLockStateEvent) 相同的兴趣通知负载：
-  // OSNotificationHeader64(12, 160, refs) + 消息 0xe3ffd00d + 空参数。
+  // OSNotificationHeader64(12, 160, refs) + 消息 0xe3ffd00d + 空参数。只投递本进程登记的
+  // AppleKeyStore IOGeneralInterest 客户端；跨进程的唤醒由 ensure_keybag_watcher 负责。
   struct __attribute__((packed)) {
     uint32_t content_size;
     uint32_t notification_type;
@@ -9766,12 +9782,47 @@ void aks_notify_lock_state() {
   body.message = 0xe3ffd00du;  // kMiniAKSLockStateEvent
   std::lock_guard<std::mutex> hold(g_iter_lock);
   std::erase_if(g_interest, [&](Interest& c) {
-    if (c.node < 0 || g_nodes[c.node].cls != "AppleKeyStore") return false;
+    if (c.node < 0 || c.node >= static_cast<int>(g_nodes.size())) return true;
+    const std::string& cls = g_nodes[c.node].cls;
+    if (cls != "AppleKeyStore" && !conforms(g_nodes[c.node], "AppleKeyStore")) return false;
     if (!ipc::io_interest_alive(c.notifier)) return true;
     memcpy(body.refs, c.header.refs, sizeof body.refs);
     ipc::io_interest_notify(c.notifier, 53, &body, sizeof body);
     return false;
   });
+}
+
+// Each guest process has its own IOKit tables (g_interest), while the software keybag lives in
+// shared memory. A fingerprint match is handled in biometrickitd, but SBFMobileKeyBag listens
+// in SpringBoard: publishing into a per-process g_interest there would wake nobody. Advance a
+// shared generation and let every process that registered an AppleKeyStore interest re-read it
+// and deliver the event to its own local clients.
+void* keybag_watch_main(void* baseline) {
+  uint32_t seen = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(baseline));
+  for (;;) {
+    while (g_sep->lock_generation.load(std::memory_order_acquire) == seen)
+      shm::wait(&g_sep->lock_generation, seen, -1);
+    const uint32_t now = g_sep->lock_generation.load(std::memory_order_acquire);
+    if (now == seen) continue;
+    seen = now;
+    aks_notify_lock_state();
+  }
+  return nullptr;
+}
+
+void ensure_keybag_watcher(uint32_t baseline) {
+  std::lock_guard<std::mutex> hold(g_keybag_watch_lock);
+  if (g_keybag_watching || !g_sep) return;
+  pthread_t thread;
+  void* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(baseline));
+  if (create_host_thread(&thread, nullptr, keybag_watch_main, arg) == 0)
+    g_keybag_watching = true;
+}
+
+void aks_publish_lock_state() {
+  if (!g_sep) return;
+  g_sep->lock_generation.fetch_add(1, std::memory_order_release);
+  shm::futex_wake_all(&g_sep->lock_generation);
 }
 
 bool aks_arm_bio_unlock(uint32_t ttl_seconds) {
@@ -9780,7 +9831,7 @@ bool aks_arm_bio_unlock(uint32_t ttl_seconds) {
     shm::Hold hold(g_sep->keybag_lock);
     armed = sep_keybag().arm_bio_unlock(sep_now_seconds(), ttl_seconds) == sep::kOk;
   }
-  if (armed) aks_notify_lock_state();
+  if (armed) aks_publish_lock_state();
   return armed;
 }
 
@@ -9791,7 +9842,7 @@ void aks_drop_bio_unlock() {
     was_armed = sep_keybag().bio_armed();
     sep_keybag().drop_bio_unlock();
   }
-  if (was_armed) aks_notify_lock_state();
+  if (was_armed) aks_publish_lock_state();
 }
 
 void init() {

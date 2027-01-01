@@ -660,10 +660,26 @@ func launchdPruneStamp(root string) string {
 	if isWatch(root) {
 		return strings.TrimSpace(launchdPruneVersion) + "-watch1\n"
 	}
-	if !hasAppCryptex(root) {
-		return strings.TrimSuffix(launchdPruneVersion, "\n") + "-noapp\n"
+	touch := "touch0"
+	if touchIDEnabledStaged(root) {
+		touch = "touch1"
 	}
-	return launchdPruneVersion
+	if !hasAppCryptex(root) {
+		return strings.TrimSpace(launchdPruneVersion) + "-noapp-" + touch + "\n"
+	}
+	return strings.TrimSpace(launchdPruneVersion) + "-" + touch + "\n"
+}
+
+// touchIDEnabledStaged reports whether this root should run the Mesa Touch ID plugin: the
+// Android side stages the plugin and a marker only while Touch ID is on, and removes both
+// when it is turned off. Requiring the marker keeps an upgraded root that still has the
+// library from getting the replacement biometrickitd job without consent.
+func touchIDEnabledStaged(root string) bool {
+	if _, err := os.Stat(filepath.Join(root, "private/var/db/idroid/touch-id.enabled")); err != nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(root, "usr/lib/libBKDM1.dylib"))
+	return err == nil
 }
 
 func jobProgram(job map[string]any) string {
@@ -1216,7 +1232,7 @@ func cellularJob() map[string]any {
 }
 
 // Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v7"
+const ownJobsStampVersion = "own-v8"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
@@ -1231,9 +1247,41 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ani=%t marker=%t bio=%t size=%d mtime=%d ino=%d\n",
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ani=%t marker=%t bio=%t touchid=%t size=%d mtime=%d ino=%d\n",
 		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil,
-		aniErr == nil, markerErr == nil, bioErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+		aniErr == nil, markerErr == nil, bioErr == nil, touchIDEnabledStaged(root), st.Size(), st.ModTime().UnixNano(), ino)
+}
+
+// restoreBiometricJobsFromOrig re-adds the firmware's native biometrickitd jobs when a
+// previous Touch ID boot replaced them and launchdPruneCache has not rebuilt the cache yet.
+func restoreBiometricJobsFromOrig(root string, lds map[string]any) bool {
+	raw, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/launchd.plist.orig"))
+	if err != nil {
+		return false
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	orig, _ := doc["LaunchDaemons"].(map[string]any)
+	changed := false
+	for key, v := range orig {
+		if _, exists := lds[key]; exists {
+			continue
+		}
+		job, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		label, _ := job["Label"].(string)
+		if strings.HasPrefix(label, "com.apple.biometrickitd") ||
+			strings.HasSuffix(key, "/com.apple.biometrickitd.plist") ||
+			strings.HasSuffix(key, "/com.apple.biometrickitd.pearl.plist") {
+			lds[key] = v
+			changed = true
+		}
+	}
+	return changed
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -1294,10 +1342,11 @@ func ensureOwnJobs(root string) error {
 // com.apple.dnssd.service from mDNSResponder. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	changed := false
-	// Touch ID: with the Mesa plugin staged, claim com.apple.biometrickitd with -module 1 and
-	// drop the firmware's pearl job (and any other biometrickitd claimant) so MachServices has
-	// one owner. Without the plugin the root's launchd jobs are left alone.
-	if _, bioErr := os.Stat(filepath.Join(root, "usr/lib/libBKDM1.dylib")); bioErr == nil {
+	// Touch ID: only while the feature is enabled (staged library and marker), claim
+	// com.apple.biometrickitd with -module 1 and drop the firmware's pearl job (and any other
+	// biometrickitd claimant) so MachServices has one owner. When Touch ID is off, remove any
+	// Mesa job left by an earlier boot and restore the firmware's pearl job.
+	if touchIDEnabledStaged(root) {
 		for key, v := range lds {
 			if key == mesaBiometricJobKey {
 				continue
@@ -1315,6 +1364,14 @@ func ownJobs(root string, lds map[string]any) bool {
 		}
 		if want := mesaBiometricJob(); !reflect.DeepEqual(lds[mesaBiometricJobKey], want) {
 			lds[mesaBiometricJobKey] = want
+			changed = true
+		}
+	} else {
+		if _, ok := lds[mesaBiometricJobKey]; ok {
+			delete(lds, mesaBiometricJobKey)
+			changed = true
+		}
+		if restoreBiometricJobsFromOrig(root, lds) {
 			changed = true
 		}
 	}

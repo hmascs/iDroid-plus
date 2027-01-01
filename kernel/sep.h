@@ -1895,6 +1895,14 @@ class Keybag {
       lockout_until_ = 0;
       return kOk;
     }
+    // SpringBoard may issue its nil-passcode unlock again after another event (for example
+    // once the BioUnlocked notification was delivered both locally and by the shared watcher).
+    // An already unlocked keybag must treat that as a successful no-op, not as a wrong
+    // passcode that would increment failures and lock the device again.
+    if (passcode_set_ && len == 0 && !locked_ && unlocked_since_boot_) {
+      drop_bio_unlock();
+      return kOk;
+    }
     if (bio_unlocked_ && !bio_unlocked_active(now)) drop_bio_unlock();
     return verify_secret(root, pwd, len, now, true);
   }

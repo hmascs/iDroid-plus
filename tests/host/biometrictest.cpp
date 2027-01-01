@@ -194,6 +194,8 @@ static void test_keybag_bio_unlock() {
         "keybag：空密码令牌解锁成功并清除令牌");
   check(kb.device_state_sls(61) == 0 && kb.state_ss(61) == 4 && kb.lock_state(61) == 4,
         "keybag：令牌消费后 sls=0 ss=4 lock_state=4");
+  check(kb.unlock(root, nullptr, 0, 61) == kOk && !kb.locked() && kb.failed_attempts() == 0,
+        "keybag：已解锁时重复空密码解锁是幂等成功，不重新锁屏");
   check(kb.unlock(root, pwd, sizeof pwd, 62) == kOk, "正常密码解锁仍然成功");
 
   // 令牌只能用一次：回到锁定但不再布置时，空密码必须失败并计入失败。

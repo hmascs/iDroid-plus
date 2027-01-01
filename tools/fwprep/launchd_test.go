@@ -120,12 +120,16 @@ func TestMesaBiometricJob(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	marker := filepath.Join(root, "private/var/db/idroid/touch-id.enabled")
 	pearlKey := "/System/Library/LaunchDaemons/com.apple.biometrickitd.pearl.plist"
 	pearl := map[string]any{
 		"Label":        "com.apple.biometrickitd.pearl",
 		"MachServices": map[string]any{"com.apple.biometrickitd": true},
 	}
 	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{pearlKey: pearl}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(cache+".orig", map[string]any{"LaunchDaemons": map[string]any{pearlKey: pearl}}); err != nil {
 		t.Fatal(err)
 	}
 	read := func() map[string]any {
@@ -146,8 +150,21 @@ func TestMesaBiometricJob(t *testing.T) {
 	if _, ok := read()[pearlKey]; !ok {
 		t.Fatal("pearl job removed without libBKDM1.dylib")
 	}
-	// With the plugin, pearl is replaced by the Mesa job.
+	// A staged plugin without the enabled marker is ignored: the firmware's pearl job stays.
 	if err := os.WriteFile(plugin, []byte("plugin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read()[pearlKey]; !ok {
+		t.Fatal("pearl job removed without the Touch ID marker")
+	}
+	// With the plugin and the marker, pearl is replaced by the Mesa job.
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := ensureOwnJobs(root); err != nil {
@@ -169,6 +186,23 @@ func TestMesaBiometricJob(t *testing.T) {
 	}
 	if !reflect.DeepEqual(read()[mesaBiometricJobKey], mesaBiometricJob()) {
 		t.Error("Mesa job changed on second run")
+	}
+	// Turning Touch ID off removes the Mesa job and restores the firmware's pearl job.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	lds = read()
+	if _, ok := lds[mesaBiometricJobKey]; ok {
+		t.Error("Mesa job kept after Touch ID was disabled")
+	}
+	if _, ok := lds[pearlKey]; !ok {
+		t.Error("pearl job not restored after Touch ID was disabled")
+	}
+	if launchdPruneStamp(root) == "" {
+		t.Error("empty launchd prune stamp")
 	}
 }
 

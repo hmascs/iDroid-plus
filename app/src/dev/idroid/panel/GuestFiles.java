@@ -101,8 +101,26 @@ final class GuestFiles {
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
         // The Mesa Touch ID plugin (scripts/build-touchid.sh), loaded by biometrickitd -module 1
-        // once fwprep installs its job. It returns ENODEV when Touch ID is off (--touch-id absent).
-        copyCached(c, "assets/touchid/", new File(root, "usr/lib"));
+        // once fwprep installs its job. Stage it only while Touch ID is actually enabled: the
+        // plugin and the replacement biometrickitd job must not touch a guest where the feature
+        // is off. fwprep uses the marker to rebuild the firmware's own pearl job when disabled.
+        File touchIdMarker = new File(root, "private/var/db/idroid/touch-id.enabled");
+        File touchIdLib = new File(root, "usr/lib/libBKDM1.dylib");
+        if (BiometricLink.enabled(c)) {
+            copyCached(c, "assets/touchid/", new File(root, "usr/lib"));
+            if (touchIdLib.isFile()) {
+                File dir = touchIdMarker.getParentFile();
+                if (dir != null) dir.mkdirs();
+                try {
+                    if (!touchIdMarker.isFile()) touchIdMarker.createNewFile();
+                } catch (IOException e) {
+                    Log.w(TAG, "Touch ID enabled but its marker could not be written", e);
+                }
+            }
+        } else {
+            touchIdMarker.delete();
+            touchIdLib.delete();
+        }
         // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
         // An iPad takes it for ftvc: ikernel keeps the HEVC encoder to an iPhone.
         int videoEncoders = copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
