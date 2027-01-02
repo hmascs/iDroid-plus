@@ -15,11 +15,13 @@ The upstream SPDX headers are kept.
 | `idroid_nacd.mm` | On-device Absinthe/NAC daemon (127.0.0.1:19836, `POST /absinthe-sign`): Unicorn ARM64 runs AppleAccount 26A434, extracted on demand from Apple's pinned restore IPSW and SHA-256 verified. |
 | `function_hooks.h`, `jbroot.h`, `daemon_setup.h`, `local_request_guard.h` | Shared headers used by the sources above. |
 
-Not included in this first batch (tracked separately):
-
-- `selftest.m`, DEBIAN packaging, `pkg/` launchd plists, build/fetch
-  scripts, dependency pins and the `apple-auth-per-dsid.patch`: `td4g72`
-  (build integration).
+Build and packaging inputs are adapted from the same upstream version and
+live beside the sources: `build.sh`, `build_deps.sh`, `fetch_deps.sh`,
+`DEBIAN/control`, `pkg/` (launchd plists, TweakInject filter and the
+importer app resources), `patches/apple-auth-per-dsid.patch`,
+`scripts/pack_deb.py`, `selftest.m` and `selftest.entitlements`
+(`td4g72`). Run `guest/appleauth/build.sh` on macOS with Xcode; see
+`docs/appleauth.md`.
 
 The fork's own Apple ID implementation (`guest/anisette`,
 `guest/storehooks`, `guest/fpdec`, `tools/sapd` and the Android-side
