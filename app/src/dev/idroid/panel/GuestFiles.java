@@ -100,14 +100,10 @@ final class GuestFiles {
             new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
-        // The Mesa Touch ID plugin (scripts/build-touchid.sh), loaded by biometrickitd -module 1
-        // once fwprep installs its job. Stage it only while both Touch ID and the Mesa plugin
-        // compatibility switch are on: the K90 plugin was built for 23G90 and an incompatible
-        // daemon must not be planted in a guest it breaks. fwprep uses the marker to rebuild
-        // the firmware's own pearl job when the plugin is not staged.
+        // The same opt-in controls --touch-id, the Android listener and the guest job.
         File touchIdMarker = new File(root, "private/var/db/idroid/touch-id.enabled");
         File touchIdLib = new File(root, "usr/lib/libBKDM1.dylib");
-        if (BiometricLink.nativePluginEnabled(c)) {
+        if (BiometricLink.enabled(c)) {
             copyCached(c, "assets/touchid/", new File(root, "usr/lib"));
             if (touchIdLib.isFile()) {
                 File dir = touchIdMarker.getParentFile();
@@ -554,7 +550,8 @@ final class GuestFiles {
         }
         try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
             for (String name : needed) {
-                if (apk.getEntry("assets/daemons/" + name) == null || !new File(libexec, name).isFile()) {
+                if (apk.getEntry("assets/daemons/" + name) == null) {
+                    Log.w(TAG, "Missing packaged Store component: " + name);
                     StoreFiles.retireLegacy(root);
                     return;
                 }
@@ -563,6 +560,21 @@ final class GuestFiles {
             Log.w(TAG, "cannot check App Store assets", e);
             StoreFiles.retireLegacy(root);
             return;
+        }
+        // A partial extraction must not permanently disable a complete APK.
+        for (String name : needed) {
+            if (!new File(libexec, name).isFile()) {
+                Log.w(TAG, "Retrying daemon installation without cache: " + name);
+                copy(c, "assets/daemons/", libexec);
+                break;
+            }
+        }
+        for (String name : needed) {
+            if (!new File(libexec, name).isFile()) {
+                Log.w(TAG, "Incomplete Store installation after retry: " + name);
+                StoreFiles.retireLegacy(root);
+                return;
+            }
         }
         try {
             if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot make " + dir);

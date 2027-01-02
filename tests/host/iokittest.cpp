@@ -3368,6 +3368,32 @@ static void test_apfs_space_info() {
   expect("iSC volume's size", number("fs_size") == uint64_t{512} << 20, 1);
 }
 
+// IOKit selects out-of-line transport from the caller's capacity, even for a tiny reply.
+static void check_aks_ool(uint64_t conn, uint32_t selector, const std::string& expected) {
+  constexpr size_t capacity = 0x8000;
+  auto* buf = static_cast<uint8_t*>(alloc_guest_ool(capacity));
+  expect("AKS guest reply buffer", buf != nullptr, 1);
+  if (!buf) return;
+  const uint64_t dst = reinterpret_cast<uint64_t>(buf);
+  auto query = [&](uint64_t addr, size_t room) {
+    return call_method(conn, selector, {0}, nullptr, 0, 0, 0, addr, room);
+  };
+  memset(buf, 0xa5, capacity);
+  expect("AKS short OOL buffer", query(dst, expected.size() - 1).ret,
+         static_cast<int32_t>(0xe00002db));
+  expect("AKS short OOL buffer untouched", buf[0], 0xa5);
+  expect("AKS null OOL address", query(0, capacity).ret, static_cast<int32_t>(0xe00002c2));
+  expect("AKS non-guest OOL address", query(1, capacity).ret, static_cast<int32_t>(0xe00002c2));
+  const auto reply = query(dst, capacity);
+  expect("AKS 32 KiB OOL reply", reply.ret, 0);
+  uint64_t written = 0;
+  if (reply.payload.size() == 16) memcpy(&written, reply.payload.data() + 8, sizeof written);
+  expect("AKS OOL actual length", written, expected.size());
+  expect("AKS OOL bytes match inline", !memcmp(buf, expected.data(), expected.size()), 1);
+  expect("AKS OOL trailing byte untouched", buf[expected.size()], 0xa5);
+  munmap(buf, capacity);
+}
+
 // AppleKeyStore selector 17 (aks_get_device_state) and 35 (aks_get_extended_device_state, read by
 // SpringBoard) answer the same DER set, sls = 3: a device without a passcode.
 static void test_keystore() {
@@ -3403,11 +3429,15 @@ static void test_keystore() {
   expect("AppleKeyStore extended device state is sls=3", inbandFrom(p35) == sls, 1);
   expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
   std::string p31;
-  expect("AppleKeyStore selector 31 configuration", call(31, 0x8000, &p31), 0);
+  expect("AppleKeyStore selector 31 configuration", call(31, 4096, &p31), 0);
   const std::string cfg = inbandFrom(p31);
   expect("AppleKeyStore selector 31 DER set",
          cfg.size() > 4 && static_cast<uint8_t>(cfg[0]) == 0x31 &&
              cfg.find("\x30\x08\x0c\x03mua\x02\x01\x0a") != std::string::npos, 1);
+
+  check_aks_ool(conn, 31, cfg);
+  check_aks_ool(conn, 17, sls);
+  check_aks_ool(conn, 35, sls);
 
   // selector 0 握手：与参考/上游一致走通用零填充（保留调用方请求的输出尺寸）；selector 14 系统 handle = 0。
   {
@@ -3426,6 +3456,7 @@ static void test_keystore() {
   {
     std::string p;
     expect("AppleKeyStore selector 23 bag uuid", call(23, 64, &p), 0);
+    check_aks_ool(conn, 23, inbandFrom(p));
     expect("AppleKeyStore selector 23 uuid length", inbandFrom(p).size(), 16);
     std::string p2;
     call(23, 64, &p2);
@@ -3597,6 +3628,12 @@ static void test_sep_state_across_processes() {
     const auto saved = call_method(conn, 3, {0}, nullptr, 0, 4096, 0);
     const std::string blob = inbandFrom(saved.payload);
     expect("shared SEP: save_bag succeeds with passcode", saved.ret, 0);
+    check_aks_ool(conn, 3, blob);
+    for (uint32_t selector : {17u, 35u}) {
+      auto state = call_method(conn, selector, {0}, nullptr, 0, 4096);
+      expect("shared SEP: device state with passcode", state.ret, 0);
+      check_aks_ool(conn, selector, inbandFrom(state.payload));
+    }
     expect("shared SEP: saved bag marks passcode set",
            blob.size() >= 16 ? u32At(blob, 12) : 0xff, 1);
     const auto loaded = call_method(conn, 6, {}, blob.data(), blob.size(), 0, 1);
@@ -3701,10 +3738,17 @@ static void test_sep_state_across_processes() {
     expect("shared SEP: selector 12 ACM fingerprint unlock state", state_bits(), 4u);
 
     expect("shared SEP: lock device for unresolved ACM unlock_device", lock_device(), 0);
+    auto unlock_acm = [&](size_t length) {
+      return call_method(conn, 9, {1, acm_addr, length, 1}, nullptr, 0, 0).ret;
+    };
+    expect("shared SEP: selector 9 rejects unverified ACM", unlock_acm(16),
+           static_cast<int32_t>(0xe00002e2));
     expect("shared SEP: arm BioUnlocked for unlock_device",
            iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
-    expect("shared SEP: selector 9 unresolved ACM consumes BioUnlocked",
-           call_method(conn, 9, {1, acm_addr, 16, 1}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: malformed ACM rejected", unlock_acm(15), static_cast<int32_t>(0xe00002c2));
+    expect("shared SEP: malformed ACM keeps device locked", state_bits(), 5u | 0x10u);
+    expect("shared SEP: selector 9 unresolved ACM consumes BioUnlocked", unlock_acm(16), 0);
+    expect("shared SEP: selector 9 rejects replay", unlock_acm(16), static_cast<int32_t>(0xe00002e2));
     expect("shared SEP: selector 9 ACM fingerprint unlock state", state_bits(), 4u);
   }
 

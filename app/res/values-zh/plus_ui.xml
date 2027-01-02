@@ -33,7 +33,7 @@
     <string name="graphics_white_screen_help">如果图标名称消失或打开应用后白屏，可选择“系统驱动”并重启客体。需要时可在这里切回 Turnip。</string>
     <string name="graphics_system_detail">优先使用手机自带的驱动。启动失败时可能回退到内置驱动。</string>
     <string name="graphics_auto_detail">可复用上次启动成功的驱动。</string>
-    <string name="touch_id_disabled_help">Touch ID 已关闭。开启后请重启 iOS。</string>
+    <string name="touch_id_disabled_help">开启后请重启 iOS，再到「触控 ID 与密码」设置密码和添加指纹。此功能仍在测试中。</string>
     <string name="graphics_safe_action">切换到安全模式以排查闪屏</string>
     <string name="graphics_safe_restart">禁用 UBWC。重启客体后生效，可在 Turnip GPU 模式中恢复。</string>
 </resources>

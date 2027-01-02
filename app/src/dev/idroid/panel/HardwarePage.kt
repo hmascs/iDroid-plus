@@ -77,17 +77,15 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
     private fun MutableList<Section>.touchId() {
         if (!BiometricLink.supported(a)) return
         val biometric = BiometricLink.status(a)
-        val selected = biometric == BiometricLink.OK && BiometricLink.enabled(a)
-        val mesa = BiometricLink.nativePluginEnabled(a)
-        // A missing permission is still askable: tapping the switch requests it. Only a
-        // missing fingerprint sensor, enrolment or platform support greys the switch out.
+        val selected = BiometricLink.enabled(a)
+        // Always allow turning the plugin off, even after sensor or permission changes.
         val canFingerprint = biometric == BiometricLink.OK || biometric == BiometricLink.NO_PERMISSION
         add(Section(
-            listOfNotNull(
+            listOf(
                 SwitchItem(
                     text(R.string.settings_touch_id), selected,
-                    "fingerprint touch id biometric unlock 指纹 解锁 生物识别",
-                    enabled = canFingerprint,
+                    "fingerprint touch id biometric unlock mesa 指纹 解锁 生物识别 密码",
+                    enabled = selected || canFingerprint,
                 ) { on ->
                     if (!on) {
                         BiometricLink.setOptIn(a, false)
@@ -100,24 +98,11 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
                         }
                     }
                 },
-                // Experimental guest module (K90/libBKDM1 for iOS 26.6.2). Off by default: enabling
-                // it on 27.2.1 can leave fonts and every app blank, while HasMesa alone stays usable.
-                // Keep the opt-out reachable if Android loses enrolment while the plugin is active.
-                if (selected || mesa) SwitchItem(
-                    text(R.string.settings_touch_id_mesa), mesa,
-                    "touch id mesa libbkdm1 biometrickitd plugin 插件 兼容",
-                ) { on ->
-                    BiometricLink.setMesaPluginEnabled(a, on)
-                    a.changed()
-                } else null,
             ),
             header = text(R.string.settings_touch_id_group),
             footer = when (biometric) {
-                BiometricLink.OK -> text(when {
-                    !selected -> R.string.touch_id_disabled_help
-                    mesa -> R.string.settings_touch_id_detail
-                    else -> R.string.settings_touch_id_detail_plugin
-                })
+                BiometricLink.OK -> text(if (selected) R.string.settings_touch_id_detail
+                                         else R.string.touch_id_disabled_help)
                 BiometricLink.NO_PERMISSION -> text(R.string.settings_touch_id_ask)
                 BiometricLink.NOT_ENROLLED -> text(R.string.settings_touch_id_not_enrolled)
                 else -> text(R.string.settings_touch_id_unavailable)

@@ -33,7 +33,7 @@
     <string name="graphics_white_screen_help">If labels disappear or apps open to a white screen, try System driver and restart the guest. You can switch back to Turnip here.</string>
     <string name="graphics_system_detail">Try the built-in driver first. A bundled driver may take over if startup fails.</string>
     <string name="graphics_auto_detail">iDroid can reuse a driver that worked on an earlier start.</string>
-    <string name="touch_id_disabled_help">Touch ID is off. Restart iOS after enabling it.</string>
+    <string name="touch_id_disabled_help">After enabling this experimental feature, restart iOS and open Touch ID &amp; Passcode to set a passcode and add a fingerprint.</string>
     <string name="graphics_safe_action">Switch to Safe mode for flickering</string>
     <string name="graphics_safe_restart">Disables UBWC after a guest restart. Restore your previous mode under Turnip GPU mode.</string>
 </resources>

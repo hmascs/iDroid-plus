@@ -114,7 +114,7 @@ final class LogShare {
                             + "\nLatest kernel log (up to 16 MiB)\n" + latest
                             + "\nPrevious boot (last 64 KiB)\n" + previous);
                 }
-                guestLogs(out, new File(home, "root"));
+                guestLogs(c, out, new File(home, "root"));
             }
             if (full) for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
@@ -290,7 +290,7 @@ final class LogShare {
     }
 
     /** App Store setup and log availability, without exporting sign-in payloads. */
-    private static void guestLogs(ZipOutputStream out, File root) throws IOException {
+    private static void guestLogs(Context context, ZipOutputStream out, File root) throws IOException {
         String[] paths = {
             "usr/libexec/idroid-anisetted",
             "usr/libexec/idroid-storehooks.dylib",
@@ -299,21 +299,21 @@ final class LogShare {
             "usr/libexec/idroid-ldid",
             "private/var/idroid/sapd/anisette_url.txt",
             "private/var/idroid/sapd/nac_manual.txt",
-            "private/var/tmp/idroid-anisetted.log",
-            "private/var/tmp/store_console.log",
-            "private/var/tmp/idroid-appstore.log",
-            "private/var/tmp/idroid-account.log",
-            "private/var/tmp/akd_gsa_diag.log",
+            "private/var/idroid/sapd/apple_account_hooks.txt",
             "private/var/tmp/idroid-nac-request.json",
             "private/var/tmp/idroid-nac-signature.json",
         };
         StringBuilder s = new StringBuilder("App Store path setup\n");
+        File external = context.getExternalFilesDir(null);
+        s.append("Store compatibility disabled by marker: ").append(external == null
+                ? "unknown" : Boolean.toString(new File(external, "disable_store_hooks.txt").isFile())).append('\n');
         for (String[] group : new String[][] {paths, GUEST_LOGS}) for (String path : group) {
-            File f = new File(root, path);
             s.append("- ").append(path).append(": ");
             try {
-                if (!java.nio.file.Files.isRegularFile(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                        || !f.getAbsoluteFile().equals(f.getCanonicalFile())) s.append("missing\n");
+                File f = new File(RealPath.canonical(root), path);
+                if (!f.getAbsolutePath().equals(RealPath.canonical(f))) s.append("linked path skipped\n");
+                else if (!java.nio.file.Files.isRegularFile(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    s.append("missing\n");
                 else s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
             } catch (IOException | SecurityException e) {
                 s.append("unavailable\n");
