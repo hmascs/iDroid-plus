@@ -200,3 +200,13 @@
 - 下一步：话梅装 2757 做四项回归并导出日志（`guest-anisetted.log`/`guest-akd-gsa-diag.log`；`ikernel.log` 搜 `AppleKeyStore ref_key`）；失败继续定位。
 - 风险与重叠提醒：Touch ID 默认关闭（开启需一次 Android 指纹验证；旧版只开主开关需重新确认），开启时联动 `--touch-id`、`/arm-io/mesa`、`libBKDM1` 与 `biometrickitd.mesa`；插件在 27.2.1 有白屏历史故保守默认。2757 用 `feae14c1` 的新 guest 组件，不是 2756 的 11:13 旧件。远端仍缺 Git 写入认证，未推送；APK 仅本地交付。
 - 版本号调整（2027-01-02 18:43）：用户要求版本号改为 2769；用同一源码 HEAD `a73bf028` 重打 `0.15.2-Glass-2769`（versionCode 2769，148,507,294 B，sha256 `9ded9832f6a9d553e7238cdec6359f20e5a41e19049764fa4e2b0566a0cba912`），签名 `72:D7:27:…`、`zipalign -P 16`、包内新内核/商店组件/sapd/touchid 与 2757 一致；交付 `/mnt/data/iDroid-plus-0.15.2-Glass-2769.apk`、`/sdcard/Download/DSH-Go/`、`/sdcard/Download/`。临时 `scripts/.build-apk-2769-tmp.sh` 已删除；2769 取代 2757 作为本轮真机验证包。
+
+## 2027-01-02 19:15 · 2769 真机反馈与 2770 GPU 回归修复
+
+- 目标与状态：用户反馈 2769 上密码/Apple ID 仍未好且 GPU 出错（锁屏缺时钟）。18:50 日志（/sdcard/idroid-logs-20270102-185001-5715330871050210256.zip，已解 /tmp/idroid_logs_1850）显示 2769 误用了 12-19/20 的旧 GPU 主机/驱动库；已从 2756 产物恢复 10 个 GPU 库到 build/gpu 后重打 2770 并核验交付。
+- 这次改的文件：仅 build/gpu/host、build/gpu/driver 中的 GPU 库（git 忽略）；本页与 ENGINEERING.md。提交记录见 `git log`（2757/2769 之后新增 sync 提交）。
+- 2770 包：`/sdcard/Download/iDroid-plus-0.15.2-Glass-2770.apk`（151,422,690 B，sha256 `9f14c9e59dbe7cf056fa9f34e29a0de8bc8581ae864973afddb523e80a14483e`），另在 `/sdcard/Download/DSH-Go/` 与 `/mnt/data/`；版本 `0.15.2-Glass-2770` (2770)，revision `f1859703`。2769 移入 `DSH-Go/superseded-2769/`。
+- 验证：V3 签名 `72:D7:27:…`、`zipalign -P 16`；包内 10 个 GPU 主机/驱动库与 2756 逐字节一致（libgpuhost 50a1edaf…、libreims_vgpu 8516edaa…、libidroid_vulkan 54c9c149…、libvulkan_freedreno c11ee716… 等），assets/gpu bundle 与 2756 一致（仅 visionOS tiles.dylib 因编译器不同）；libikernel/libfwprep/libsapd/商店五件/libBKDM1 与 2769 逐字节一致。
+- 未修（Apple ID 根因）：2769 日志里 storehooks 注入的 accountsd/amsaccountsd/akd/amsengagementd/appstored/itunesstored/storekitd/jetpackassetd 反复 SIGBUS 递归崩溃（栈在两地址间交替），触发熔断 16/16；2756 的 13:03 日志无此崩溃。新 storehooks（feae14c1）相对 2756（398c42c4）只多 `d9ce2b79` 的 AKAuth 诊断与 `a87600c9` 的 sapd 503 重试。另有 12 次 `ref_key oskgp -> 0xe00002c7`（oskgp 不在 ref_key 操作表）；本 boot 无 `AKS change_secret`，设密请求没进内核（疑被 GPU 渲染坏挡住）。
+- 下一步：莲子定位 storehooks 崩溃（疑似诊断路径或 2756/2769 内核差异）；茶冻查 oskgp；豆沙配合账号链路；梅子符号化崩溃栈；糯米验证 GPU；话梅/梅子装 2770 后按顺序做 GPU 锁屏、打开密码（先别开指纹，失败立即导日志）、Apple ID、Touch ID 回归。
+- 风险与重叠提醒：2770 只修 GPU 回归；安装 2770 后若 GPU 仍坏需看 gpu-host.log 是否还有 calliope_star 拒绝；Apple ID 的 2770 不包含 storehooks 修复，预期仍失败（等下一版）。2770 的 build/gpu 恢复件来自 2756 产物，不是从当前 gpu 源新编；如果后续重编 GPU 需以锁定源码为准。
