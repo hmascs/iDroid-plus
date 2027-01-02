@@ -210,3 +210,11 @@
 - 未修（Apple ID 根因）：2769 日志里 storehooks 注入的 accountsd/amsaccountsd/akd/amsengagementd/appstored/itunesstored/storekitd/jetpackassetd 反复 SIGBUS 递归崩溃（栈在两地址间交替），触发熔断 16/16；2756 的 13:03 日志无此崩溃。新 storehooks（feae14c1）相对 2756（398c42c4）只多 `d9ce2b79` 的 AKAuth 诊断与 `a87600c9` 的 sapd 503 重试。另有 12 次 `ref_key oskgp -> 0xe00002c7`（oskgp 不在 ref_key 操作表）；本 boot 无 `AKS change_secret`，设密请求没进内核（疑被 GPU 渲染坏挡住）。
 - 下一步：莲子定位 storehooks 崩溃（疑似诊断路径或 2756/2769 内核差异）；茶冻查 oskgp；豆沙配合账号链路；梅子符号化崩溃栈；糯米验证 GPU；话梅/梅子装 2770 后按顺序做 GPU 锁屏、打开密码（先别开指纹，失败立即导日志）、Apple ID、Touch ID 回归。
 - 风险与重叠提醒：2770 只修 GPU 回归；安装 2770 后若 GPU 仍坏需看 gpu-host.log 是否还有 calliope_star 拒绝；Apple ID 的 2770 不包含 storehooks 修复，预期仍失败（等下一版）。2770 的 build/gpu 恢复件来自 2756 产物，不是从当前 gpu 源新编；如果后续重编 GPU 需以锁定源码为准。
+
+## 2027-01-02 20:23 · 2771 合并包（storehooks 回退 A/B）
+
+- 目标与状态：按用户「合并他们的修复并再检查、打包」要求，把当前分支全部修复打包为 2771；唯一相对 2770 的改动是 `idroid-storehooks.dylib` 换回 2756 旧件（612,928 B，sha256 `3cc405f944…`，uuid 34F0C4CA），用于 A/B 验证 storehooks 崩溃是否来自 2769 起使用的 feae14c1 新件（`d9ce2b79` 诊断 + `a87600c9` sapd 重试）。
+- 2771 包：`/sdcard/Download/iDroid-plus-0.15.2-Glass-2771.apk`（151,422,315 B，sha256 `ba5505abbcfa04e7204d5cdf413e3dcafacc1ca30b49a036330d3b710f72321a`），另在 `/sdcard/Download/DSH-Go/` 与 `/mnt/data/`；versionCode 2771，revision `f743c6fd`。2770 移入 `DSH-Go/superseded-2770/`。
+- 复核：`scripts/check-plus-apk.py` 通过；V3 签名 `72:D7:27:…`、`zipalign -P 16`；与 2770 逐项对比只有 storehooks 不同（3cc405f9 替换 9189ba0c）；GPU 10 件与 2756 一致；libikernel/libsapd/新 anisetted/商店五件/libBKDM1 未变。
+- 未决：storehooks 递归崩溃的源码级根因尚未定位（符号化显示 2770 崩溃帧落在 `_hook_fp_xpc_init_mach` 与 `_hook_acd_moc`，2756 旧件 0 次崩溃）；`ref_key oskgp`（selector 43 取系统公钥）仍未实现；本 boot 无 `AKS change_secret`，设密仍待 GPU 恢复后真机复测。
+- 验证判据：装 2771 后看 ①锁屏时钟/GPU 是否正常；②打开密码是否能设并保存（失败立刻导日志，搜 `AKS change_secret`）；③Apple ID 登录是否不再出现账号守护进程崩溃（搜 `crashed with the App Store hooks`）；④若崩溃消失但登录仍报「无法联系服务器」，则下一步需把 `a87600c9` 重试重新编入 storehooks（需 Xcode/CI）或修递归后重编，另实现 oskgp。
