@@ -110,6 +110,102 @@ func TestEnsureOwnJobsNoCache(t *testing.T) {
 	}
 }
 
+func TestMesaBiometricJob(t *testing.T) {
+	root := t.TempDir()
+	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
+	plugin := filepath.Join(root, "usr/lib/libBKDM1.dylib")
+	if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(plugin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "private/var/db/idroid/touch-id.enabled")
+	pearlKey := "/System/Library/LaunchDaemons/com.apple.biometrickitd.pearl.plist"
+	pearl := map[string]any{
+		"Label":        "com.apple.biometrickitd.pearl",
+		"MachServices": map[string]any{"com.apple.biometrickitd": true},
+	}
+	if err := writePlist(cache, map[string]any{"LaunchDaemons": map[string]any{pearlKey: pearl}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(cache+".orig", map[string]any{"LaunchDaemons": map[string]any{pearlKey: pearl}}); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		raw, err := os.ReadFile(cache)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if _, err := plist.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc["LaunchDaemons"].(map[string]any)
+	}
+	// Without the plugin, the firmware's pearl job stays.
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read()[pearlKey]; !ok {
+		t.Fatal("pearl job removed without libBKDM1.dylib")
+	}
+	// A staged plugin without the enabled marker is ignored: the firmware's pearl job stays.
+	if err := os.WriteFile(plugin, []byte("plugin"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read()[pearlKey]; !ok {
+		t.Fatal("pearl job removed without the Touch ID marker")
+	}
+	// With the plugin and the marker, pearl is replaced by the Mesa job.
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	lds := read()
+	if _, ok := lds[pearlKey]; ok {
+		t.Error("pearl job kept alongside the Mesa plugin")
+	}
+	if !reflect.DeepEqual(lds[mesaBiometricJobKey], mesaBiometricJob()) {
+		t.Errorf("Mesa job = %#v", lds[mesaBiometricJobKey])
+	}
+	// A cache that has the Mesa job but not our new stamp (an upgraded root) is rewritten.
+	if err := os.Remove(filepath.Join(root, "System/Library/xpc/.launchd.own")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(read()[mesaBiometricJobKey], mesaBiometricJob()) {
+		t.Error("Mesa job changed on second run")
+	}
+	// Turning Touch ID off removes the Mesa job and restores the firmware's pearl job.
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureOwnJobs(root); err != nil {
+		t.Fatal(err)
+	}
+	lds = read()
+	if _, ok := lds[mesaBiometricJobKey]; ok {
+		t.Error("Mesa job kept after Touch ID was disabled")
+	}
+	if _, ok := lds[pearlKey]; !ok {
+		t.Error("pearl job not restored after Touch ID was disabled")
+	}
+	if launchdPruneStamp(root) == "" {
+		t.Error("empty launchd prune stamp")
+	}
+}
+
 func TestDNSJob(t *testing.T) {
 	root := t.TempDir()
 	cache := filepath.Join(root, "System/Library/xpc/launchd.plist")
@@ -343,8 +439,8 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.intelligentroutingd", "com.apple.generativeexperiencesd",
 		"com.apple.amsaccountsd", "com.apple.appstored", "com.apple.itunesstored",
 		"com.apple.jetpackassetd", "com.apple.duetexpertd", "com.apple.mobileassetd",
-		"com.apple.cloudd", "com.apple.apsd", "com.apple.appleaccountd",
-		"com.apple.akd", "com.apple.cdpd",
+		"com.apple.cloudd", "com.apple.appleaccountd",
+		"com.apple.appleidsetupd", "com.apple.akd", "com.apple.cdpd",
 		"com.apple.followupd", "com.apple.adid", "com.apple.ctkd",
 		"com.apple.identityservicesd", "com.apple.imagent", "com.apple.syncdefaultsd",
 		"com.apple.findmy.findmylocated", "com.apple.icloud.findmydeviced",
@@ -358,6 +454,7 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 		"com.apple.rapportd",
 		"com.apple.biomed", "com.apple.searchd", "com.apple.spotlight.IndexAgent",
 		"com.apple.accessoryd", "com.apple.fitcore", "com.apple.StatusKitAgent",
+		"com.apple.pfd",
 	}
 	jobKey := func(label string) string { return "/System/Library/LaunchDaemons/" + label + ".plist" }
 	weather := map[string]any{
@@ -409,10 +506,6 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 			"Label": label, "MachServices": map[string]any{label + ".example": true},
 			"RunAtLoad": true, "KeepAlive": true, "LaunchEvents": map[string]any{}}
 	}
-	// These are deliberately disabled for the Apple Account experiment; old
-	// roots must also get them removed from disabled.plist on re-prune.
-	const setupd = "com.apple.appleidsetupd"
-	overrides[setupd] = true
 	const fairplay = "com.apple.fairplayd.A2"
 	original[jobKey(fairplay)] = map[string]any{
 		"Label": fairplay, "MachServices": map[string]any{"com.apple.fairplayd.versioned": true}}
@@ -537,6 +630,9 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 	if jobs[installerJobKey] == nil {
 		t.Error("installer job missing")
 	}
+	if pfd, ok := jobs[jobKey("com.apple.pfd")].(map[string]any); !ok || pfd["MachServices"] == nil || pfd["RunAtLoad"] == true {
+		t.Errorf("com.apple.pfd job = %#v, want its Mach services available on demand", jobs[jobKey("com.apple.pfd")])
+	}
 	if jobs[jobKey(fairplay)] != nil {
 		t.Error("fairplayd.A2 still holds its Mach services")
 	}
@@ -571,17 +667,11 @@ func repruneRoot(t *testing.T, stamp string, fresh, brokenApp bool) {
 			t.Errorf("%s still in disabled.plist", label)
 		}
 	}
-	if jobs[jobKey(setupd)] != nil {
-		t.Error("appleidsetupd still holds its Mach services")
-	}
 	if _, ok := disabled["com.apple.gamepolicyd"]; ok {
 		t.Error("gamepolicyd still in disabled.plist")
 	}
 	if disabled[fairplay] != true {
 		t.Error("fairplayd.A2 not in disabled.plist")
-	}
-	if disabled[setupd] != true {
-		t.Error("appleidsetupd not in disabled.plist")
 	}
 	if disabled[lskdd] != true {
 		t.Error("lskdd not in disabled.plist")
@@ -5117,8 +5207,10 @@ func TestAppCryptexJobsPrunedWhenAbsentAndRestoredWhenPresent(t *testing.T) {
 	if pushJob["LaunchEvents"] != nil {
 		t.Errorf("restored webpushd kept LaunchEvents: %#v", pushJob)
 	}
-	if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != launchdPruneVersion {
-		t.Fatalf("stamp with App cryptex = %q (%v), want %q", got, err, launchdPruneVersion)
+	if want := launchdPruneStamp(root); true {
+		if got, err := os.ReadFile(filepath.Join(xpc, ".launchd.pruned")); err != nil || string(got) != want {
+			t.Fatalf("stamp with App cryptex = %q (%v), want %q", got, err, want)
+		}
 	}
 
 	// Removing the App cryptex again prunes them again cleanly.
@@ -6062,4 +6154,31 @@ func TestMacLaunchdPruneDisablesMdwrite(t *testing.T) {
 		}
 		assertPruned(t, root)
 	})
+}
+
+func TestPhoneAppleAccountServicesStayAvailable(t *testing.T) {
+	disabled := disabledLabels(false)
+	for _, label := range []string{"com.apple.appleidsetupd", "com.apple.imagent", "com.apple.akd", "com.apple.appleaccountd"} {
+		for _, d := range disabled {
+			if d == label {
+				t.Fatalf("phone disabled Apple Account service %s", label)
+			}
+		}
+	}
+	for _, want := range []string{"com.apple.appleidsetupd", "com.apple.imagent"} {
+		found := false
+		for _, label := range accountServiceLabels {
+			found = found || label == want
+		}
+		if !found {
+			t.Errorf("phone account services omit %s", want)
+		}
+		found = false
+		for _, label := range launchdReenabledLabels {
+			found = found || label == want
+		}
+		if !found {
+			t.Errorf("launchd re-enable list omits %s", want)
+		}
+	}
 }

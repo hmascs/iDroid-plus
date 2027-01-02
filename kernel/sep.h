@@ -421,11 +421,22 @@ enum ScrdOp : uint8_t {
   kScrdIsVerified = 11,    // id + now(u64) -> 1 字节 0/1
   kScrdMarkVerified = 12,  // id + now(u64) + ttl(u64)
   kScrdClearVerified = 13, // 清空全部已验证标记
+  // 生物识别验证态（软件 SEP 的 sbio 校验成功后由内核标记；锁屏/改密/删密时随已验证标记一起清空）：
+  kScrdMarkBiometry = 14,       // now(u64) + ttl(u64)：记录一次 SEP 认可的指纹匹配
+  kScrdIsBiometryVerified = 15, // now(u64) -> 1 字节 0/1（是否在复用窗口内）
+  kScrdClearBiometry = 16,      // 清空生物识别验证态
 };
 enum ArtsOp : uint8_t { kArtsGet = 1, kArtsAccept = 2 };
-// sbio（生物识别）软件模型：Android 宿主没有安全隔区配套的生物传感器，
-// 因此状态查询恒报“未录入”，校验返回认证失败（让调用方回退到密码），录入被拒绝。
-enum SbioOp : uint8_t { kSbioGetState = 1, kSbioVerify = 2, kSbioEnroll = 3 };
+// sbio（生物识别）软件模型：Android 宿主没有安全隔区配套的生物传感器，但「录入了几枚指纹、
+// 校验是否通过」的状态由软件 Enclave 持久化保存（与真机「模板在 SEP 里」的语义一致）：
+//   状态查询 -> 8 字节 { enrolled(u32), lockout(u32) }；
+//   录入     -> 输入 16 字节模板 id，最多 kMaxBioTemplates 枚，重复或非法 id 被拒；
+//   校验     -> 输入 16 字节模板 id（可尾随 now(u64)+ttl(u64)）：匹配则成功并标记生物识别验证态，
+//               否则 kAuthFailed（调用方回退到密码）；
+//   删除     -> 输入 16 字节模板 id 删除一枚，空输入删除全部；删除设备密码时内核清空全部模板。
+enum SbioOp : uint8_t { kSbioGetState = 1, kSbioVerify = 2, kSbioEnroll = 3, kSbioDelete = 4 };
+inline constexpr size_t kMaxBioTemplates = 5;     // 与真机 Touch ID 最多 5 枚指纹一致
+inline constexpr size_t kBioTemplateIdSize = 16;  // 模板标识（随机 128 位）
 // sars（安全防重放服务）：单调递增的代次计数器，并记住上一次消费的 20 字节摘要，重复提交被拒。
 enum SarsOp : uint8_t { kSarsGet = 1, kSarsAdvance = 2 };
 // xart（xART 存储）：按名字保存受设备根封装的短数据，数据只以封包形式留在 Enclave 内。
@@ -673,7 +684,14 @@ constexpr size_t kCredentialMaxBytes = 128;
 constexpr size_t kMaxCredentialContexts = 32;
 constexpr uint64_t kVerifiedPassphraseTtl = 300;  // 与公开 ACM 实现一致的策略复用窗口
 constexpr uint32_t kCredTypePasscode = 5;
+// 0x7：ManagedConfiguration 的 MCExtractablePasscodeContextWrapper；profiled 在设置/修改
+// 密码时通过 ACMContextSetData(type=7) 写入新密码，libaks change-secret 再按 ACM 句柄读取。
+constexpr uint32_t kCredTypePasscodeExtractable = 7;
 constexpr uint32_t kCredTypePasscodeAlt = 13;  // 0xd：libaks credential handle 的取数类型
+inline bool is_passcode_cred_type(uint32_t type) {
+  return type == kCredTypePasscode || type == kCredTypePasscodeExtractable ||
+         type == kCredTypePasscodeAlt;
+}
 
 struct CredentialContext {
   bool used = false;
@@ -719,12 +737,17 @@ class CredentialVault {
   }
 
   // len == 0 清空该上下文保存的凭据；超过上限或类型无效时拒绝。
+  // 类型 5/7 都是密码载体：PreBoard 在无密码设备上可能写入零长度安全缓冲区，不能让它
+  // 抹掉同一上下文里已存在的真实密码；非空写入则在 5/7 间按密码类别名覆盖保存。
   bool set(const uint8_t id[kCredentialIdSize], uint32_t type, const uint8_t* data, size_t len) {
     if (len > kCredentialMaxBytes) return false;
     if (len && !data) return false;
     const int idx = find(id);
     if (idx < 0) return false;
     CredentialContext& c = ctxs_[idx];
+    if (is_passcode_cred_type(type) && len == 0 && c.len > 0 && is_passcode_cred_type(c.type)) {
+      return true;
+    }
     memset(c.data, 0, sizeof c.data);
     c.len = 0;
     c.type = type;
@@ -748,11 +771,15 @@ class CredentialVault {
     return true;
   }
 
-  // 密码类凭据查询：先按类型 5（passcode），再按类型 13（libaks 的备选取数类型）。
+  // 密码类凭据查询：类型 5（passcode）、7（MC extractable passcode）与 13（libaks 备选）。
   bool get_passcode(const uint8_t id[kCredentialIdSize], uint8_t* out, size_t out_cap,
                     size_t& out_len) const {
-    return get(id, kCredTypePasscode, out, out_cap, out_len) ||
-           get(id, kCredTypePasscodeAlt, out, out_cap, out_len);
+    static constexpr uint32_t kTypes[] = {kCredTypePasscode, kCredTypePasscodeExtractable,
+                                          kCredTypePasscodeAlt};
+    for (uint32_t t : kTypes) {
+      if (get(id, t, out, out_cap, out_len)) return true;
+    }
+    return false;
   }
 
   // 验证成功后标记该上下文在 ttl 秒内可复用（对应 ACM 的策略复用窗口）。
@@ -769,12 +796,30 @@ class CredentialVault {
     return ctxs_[idx].verified && now < ctxs_[idx].verified_until;
   }
 
-  // 密码变更/移除后让所有已验证上下文失效，避免旧凭据继续满足策略。
+  // 密码变更/移除后让所有已验证上下文失效，避免旧凭据继续满足策略；锁屏（selector 8/32）
+  // 同样走这里，因此一次 SEP 认可的指纹匹配也随之失效，解锁后必须重新匹配。
   void clear_verified() {
     for (auto& c : ctxs_) {
       c.verified = false;
       c.verified_until = 0;
     }
+    biometry_verified_ = false;
+    biometry_until_ = 0;
+  }
+
+  // 一次 SEP 认可的指纹匹配在 ttl 秒内可满足允许生物识别的策略（对应 ACM 的复用窗口）。
+  void mark_biometry(uint64_t now, uint64_t ttl) {
+    biometry_verified_ = ttl != 0;
+    biometry_until_ = ttl ? now + ttl : 0;
+  }
+
+  bool is_biometry_verified(uint64_t now) const {
+    return biometry_verified_ && now < biometry_until_;
+  }
+
+  void clear_biometry() {
+    biometry_verified_ = false;
+    biometry_until_ = 0;
   }
 
   // 按类型清除凭据（保留上下文本身），类型 1/2 一并清除验证标记。
@@ -782,7 +827,7 @@ class CredentialVault {
     const int idx = find(id);
     if (idx < 0) return false;
     CredentialContext& c = ctxs_[idx];
-    if (type == 0 || type == c.type || type == 1 || type == 2 || type == kCredTypePasscode) {
+    if (type == 0 || type == c.type || type == 1 || type == 2 || is_passcode_cred_type(type)) {
       memset(c.data, 0, sizeof c.data);
       c.len = 0;
       c.type = 0;
@@ -844,6 +889,8 @@ class CredentialVault {
 
   CredentialContext ctxs_[kMaxCredentialContexts]{};
   EnvVar envs_[kMaxEnvVars]{};
+  bool biometry_verified_ = false;   // 最近一次 SEP 认可的指纹匹配是否仍在复用窗口内
+  uint64_t biometry_until_ = 0;
 };
 
 // ---- 软件 Enclave：mailbox 事务模型与端点分发（本项目原创设计）--------------------------------
@@ -934,10 +981,14 @@ class Enclave {
       kStatePayloadSizeV1 + 4 + kMaxTombstones * kKeyIdSize;
   // v4 在 v3 末尾增加 akpu 保护类密钥代次（删除密码一次递增一次，密文随之作废）。
   static constexpr size_t kStatePayloadSizeV4 = kStatePayloadSizeV3 + 4;
-  static constexpr size_t kStatePayloadSize = kStatePayloadSizeV4;
+  // v5 在 v4 末尾增加 sbio 录入的指纹模板（数量 + 固定 5 个 16 字节模板标识）。
+  static constexpr size_t kStatePayloadSizeV5 =
+      kStatePayloadSizeV4 + 4 + kMaxBioTemplates * kBioTemplateIdSize;
+  static constexpr size_t kStatePayloadSize = kStatePayloadSizeV5;
   static constexpr size_t kLegacyStateRecordSize = kStatePayloadSizeV1 + kSealedOverhead;
   static constexpr size_t kV2StateRecordSize = kStatePayloadSizeV2 + kSealedOverhead;
   static constexpr size_t kV3StateRecordSize = kStatePayloadSizeV3 + kSealedOverhead;
+  static constexpr size_t kV4StateRecordSize = kStatePayloadSizeV4 + kSealedOverhead;
   static constexpr size_t kStateRecordSize = kStatePayloadSize + kSealedOverhead;
 
   void persist_state(std::vector<uint8_t>& out) const {
@@ -947,9 +998,9 @@ class Enclave {
       memcpy(p.data() + o, src, n);
       o += n;
     };
-    static constexpr char kMagic[8] = {'I', 'D', 'E', 'N', 'S', 'T', '0', '4'};
+    static constexpr char kMagic[8] = {'I', 'D', 'E', 'N', 'S', 'T', '0', '5'};
     put(kMagic, 8);
-    const uint32_t ver = 4;
+    const uint32_t ver = 5;
     put(&ver, 4);
     put(&sars_counter_, 8);
     const uint8_t has_last = sars_has_last_ ? 1 : 0;
@@ -984,18 +1035,23 @@ class Enclave {
     for (size_t i = 0; i < kMaxTombstones; ++i) put(tombstones_[i], kKeyIdSize);
     const uint32_t epoch = akpu_epoch_;
     put(&epoch, 4);
+    const uint32_t bio_count = bio_count_;
+    put(&bio_count, 4);
+    for (size_t i = 0; i < kMaxBioTemplates; ++i) put(bio_ids_[i], kBioTemplateIdSize);
     Drbg unused;
     seal(root_, kStateKeyClass, p.data(), p.size(), unused, out);
   }
 
   bool restore_state(const uint8_t* in, size_t len) {
     int version = 0;
-    if (len == kStateRecordSize) version = 4;
+    if (len == kStateRecordSize) version = 5;
+    else if (len == kV4StateRecordSize) version = 4;
     else if (len == kV3StateRecordSize) version = 3;
     else if (len == kV2StateRecordSize) version = 2;
     else if (len == kLegacyStateRecordSize) version = 1;
     if (!in || version == 0) return false;
-    const size_t want_payload = version == 4   ? kStatePayloadSizeV4
+    const size_t want_payload = version == 5   ? kStatePayloadSizeV5
+                                : version == 4 ? kStatePayloadSizeV4
                                 : version == 3 ? kStatePayloadSizeV3
                                 : version == 2 ? kStatePayloadSizeV2
                                                : kStatePayloadSizeV1;
@@ -1009,10 +1065,11 @@ class Enclave {
     };
     char magic[8];
     take(magic, 8);
-    static constexpr char kMagics[4][8] = {{'I', 'D', 'E', 'N', 'S', 'T', '0', '1'},
+    static constexpr char kMagics[5][8] = {{'I', 'D', 'E', 'N', 'S', 'T', '0', '1'},
                                            {'I', 'D', 'E', 'N', 'S', 'T', '0', '2'},
                                            {'I', 'D', 'E', 'N', 'S', 'T', '0', '3'},
-                                           {'I', 'D', 'E', 'N', 'S', 'T', '0', '4'}};
+                                           {'I', 'D', 'E', 'N', 'S', 'T', '0', '4'},
+                                           {'I', 'D', 'E', 'N', 'S', 'T', '0', '5'}};
     if (memcmp(magic, kMagics[version - 1], 8) != 0) return false;
     uint32_t ver = 0;
     take(&ver, 4);
@@ -1096,6 +1153,22 @@ class Enclave {
         }
       }
     }
+    uint8_t bio_ids[kMaxBioTemplates][kBioTemplateIdSize]{};
+    uint32_t bio_count = 0;
+    if (version >= 5) {
+      take(&bio_count, 4);
+      if (bio_count > kMaxBioTemplates) return false;
+      for (size_t i = 0; i < kMaxBioTemplates; ++i) take(bio_ids[i], kBioTemplateIdSize);
+      for (size_t i = 0; i < kMaxBioTemplates; ++i) {
+        bool nonzero = false;
+        for (size_t j = 0; j < kBioTemplateIdSize; ++j) nonzero = nonzero || bio_ids[i][j] != 0;
+        // 已占用槽必须是合法（非零）模板 id，未占用槽必须全零，拒绝夹带数据。
+        if (i < bio_count ? !nonzero : nonzero) return false;
+      }
+      for (uint32_t i = 0; i < bio_count; ++i)
+        for (uint32_t j = i + 1; j < bio_count; ++j)
+          if (memcmp(bio_ids[i], bio_ids[j], kBioTemplateIdSize) == 0) return false;  // 重复模板
+    }
     if (o != p.size()) return false;
 
     // 全部校验通过后才整体替换，失败不污染当前状态；恢复本身不算一次新的状态变更。
@@ -1107,6 +1180,8 @@ class Enclave {
     memcpy(tombstones_, tombstones, sizeof tombstones);
     tombstone_count_ = tcount;
     akpu_epoch_ = akpu_epoch;
+    bio_count_ = bio_count;
+    memcpy(bio_ids_, bio_ids, sizeof bio_ids);
     state_generation_ = 0;
     return true;
   }
@@ -1233,21 +1308,71 @@ class Enclave {
     }
   }
 
-  // sbio 端点：没有生物传感器。状态查询回 8 字节状态（enrolled=0, lockout=0），
-  // 校验恒失败（调用方回退密码），录入被拒绝。
+  // sbio 端点：录入的模板标识随状态记录持久化（v5 起），校验匹配时标记生物识别验证态，
+  // 使允许生物识别的 ACM 策略在复用窗口内得到满足。
+  bool bio_known(const uint8_t id[kBioTemplateIdSize]) const {
+    for (uint32_t i = 0; i < bio_count_; ++i)
+      if (memcmp(bio_ids_[i], id, kBioTemplateIdSize) == 0) return true;
+    return false;
+  }
+  bool bio_nonzero(const uint8_t id[kBioTemplateIdSize]) const {
+    for (size_t i = 0; i < kBioTemplateIdSize; ++i)
+      if (id[i]) return true;
+    return false;
+  }
   int32_t sbio(uint8_t op, const uint8_t* in, size_t in_len, std::vector<uint8_t>& out) {
-    (void)in; (void)in_len;
     switch (op) {
       case kSbioGetState: {
-        uint32_t state[2] = {0, 0};  // enrolled, lockout
+        uint32_t state[2] = {bio_count_, 0};  // enrolled, lockout
         out.resize(8);
         memcpy(out.data(), state, 8);
         return kOk;
       }
-      case kSbioVerify:
-        return kAuthFailed;
-      case kSbioEnroll:
-        return kBadArgument;
+      case kSbioVerify: {
+        // 无输入/长度不足（含旧调用方的空请求）保持原有「认证失败」语义，让调用方回退密码。
+        if (!in || in_len < kBioTemplateIdSize) return kAuthFailed;
+        if (!bio_known(in)) return kAuthFailed;
+        if (in_len >= kBioTemplateIdSize + 16) {
+          uint64_t now = 0, ttl = 0;
+          memcpy(&now, in + kBioTemplateIdSize, 8);
+          memcpy(&ttl, in + kBioTemplateIdSize + 8, 8);
+          vault_.mark_biometry(now, ttl);
+        }
+        out.clear();
+        return kOk;
+      }
+      case kSbioEnroll: {
+        if (!in || in_len != kBioTemplateIdSize) return kBadArgument;
+        if (!bio_nonzero(in) || bio_known(in)) return kBadArgument;
+        if (bio_count_ >= kMaxBioTemplates) return kNoResources;
+        memcpy(bio_ids_[bio_count_], in, kBioTemplateIdSize);
+        ++bio_count_;
+        ++state_generation_;
+        out.assign(in, in + kBioTemplateIdSize);
+        return kOk;
+      }
+      case kSbioDelete: {
+        if (!in || in_len == 0) {  // 空输入：清空全部模板（删除设备密码时）
+          if (!bio_count_) return kNotFound;
+          memset(bio_ids_, 0, sizeof bio_ids_);
+          bio_count_ = 0;
+          ++state_generation_;
+          out.clear();
+          return kOk;
+        }
+        if (in_len != kBioTemplateIdSize) return kBadArgument;
+        int found = -1;
+        for (uint32_t i = 0; i < bio_count_; ++i)
+          if (memcmp(bio_ids_[i], in, kBioTemplateIdSize) == 0) { found = static_cast<int>(i); break; }
+        if (found < 0) return kNotFound;
+        for (uint32_t i = static_cast<uint32_t>(found); i + 1 < bio_count_; ++i)
+          memcpy(bio_ids_[i], bio_ids_[i + 1], kBioTemplateIdSize);
+        --bio_count_;
+        memset(bio_ids_[bio_count_], 0, kBioTemplateIdSize);
+        ++state_generation_;
+        out.clear();
+        return kOk;
+      }
       default:
         return kBadArgument;
     }
@@ -1509,6 +1634,27 @@ class Enclave {
         out.clear();
         return kOk;
       }
+      case kScrdMarkBiometry: {
+        if (!in || in_len < 16) return kBadArgument;
+        uint64_t now = 0, ttl = 0;
+        memcpy(&now, in, 8);
+        memcpy(&ttl, in + 8, 8);
+        vault_.mark_biometry(now, ttl);
+        out.clear();
+        return kOk;
+      }
+      case kScrdIsBiometryVerified: {
+        if (!in || in_len < 8) return kBadArgument;
+        uint64_t now = 0;
+        memcpy(&now, in, 8);
+        out.assign(1, vault_.is_biometry_verified(now) ? 1 : 0);
+        return kOk;
+      }
+      case kScrdClearBiometry: {
+        vault_.clear_biometry();
+        out.clear();
+        return kOk;
+      }
       default:
         return kBadArgument;
     }
@@ -1535,6 +1681,9 @@ class Enclave {
   uint8_t tombstones_[kMaxTombstones][kKeyIdSize]{};  // 最近吊销的 key id，按时间从旧到新
   uint32_t tombstone_count_ = 0;
   uint32_t akpu_epoch_ = 0;  // akpu 保护类密钥代次（删除密码时递增）
+  // sbio 录入的指纹模板（最多 kMaxBioTemplates 枚）：随状态记录 v5 持久化，换设备根/篡改无法恢复。
+  uint32_t bio_count_ = 0;
+  uint8_t bio_ids_[kMaxBioTemplates][kBioTemplateIdSize]{};
   uint64_t state_generation_ = 0;  // sars/arts/xart/ref-key 墓碑环/akpu 代次状态版本号，用于触发落盘
 };
 
@@ -1588,6 +1737,35 @@ inline size_t encode_device_state_full(uint8_t* out, size_t cap, const DeviceSta
     for (size_t i = 0; i < kl; ++i) put(static_cast<uint8_t>(e.key[i]));
     put(0x02); put(1);
     put(static_cast<uint8_t>(e.value > 0x7f ? 0 : e.value));  // 本模型值均在 0..0x7f
+  }
+  return n;
+}
+
+// 编码 selector 31（aks_get_configuration）返回的配置字典。libaks 用
+// _der_dict_iterate 解析成 NSDictionary，MobileKeyBag 的 MKBGetDeviceConfigurations
+// 再从中取 MaxUnlockAttempts / BackOffDelay / GracePeriod / MementoSupported。此前
+// selector 31 落到默认空回复，libaks 返回 nil，SBF 认为设备配置缺失；设置里点
+// “打开密码”因此没有进入密码设置页。这里给出稳定的默认策略并显式关闭 memento。
+inline size_t encode_configuration(uint8_t* out, size_t cap) {
+  struct Entry { const char* key; uint32_t value; };
+  const Entry entries[] = {
+      {"bd", 60}, {"cap", 0}, {"cf", 0}, {"cmpg", 0}, {"cpg", 0},
+      {"epp", 0}, {"etp", 0}, {"gp", 0}, {"mua", 10}, {"ms", 0},
+  };
+  size_t n = 0;
+  auto put = [&](uint8_t b) { if (n < cap) out[n++] = b; };
+  size_t total = 0;
+  for (const auto& e : entries) total += 4 + strlen(e.key) + 3;
+  put(0x31);  // SET
+  if (total < 0x80) put(static_cast<uint8_t>(total));
+  else { put(0x81); put(static_cast<uint8_t>(total)); }
+  for (const auto& e : entries) {
+    const size_t kl = strlen(e.key);
+    put(0x30); put(static_cast<uint8_t>(4 + kl + 1));  // SEQUENCE: utf8(2+kl) + int(2+1)
+    put(0x0c); put(static_cast<uint8_t>(kl));
+    for (size_t i = 0; i < kl; ++i) put(static_cast<uint8_t>(e.key[i]));
+    put(0x02); put(1);
+    put(static_cast<uint8_t>(e.value > 0x7f ? 0 : e.value));
   }
   return n;
 }
@@ -1655,22 +1833,51 @@ class Keybag {
   // 设备状态字典字段：ss（安全状态标志）与 sls（锁定状态）。
   // 无密码：ss=4, sls=3（沿用已验证的无密码判定）；有密码：未认证 ss=1/sls=1、
   // 解锁后 ss=4/sls=0、再次锁定 ss=5/sls=1（与公开 keybag 状态 ABI 一致）。
-  uint32_t state_ss() const {
-    if (!passcode_set_) return 4;
-    if (!unlocked_since_boot_) return 1;
-    return locked_ ? 5 : 4;
+  // 指纹匹配通过时临时进入 BioUnlocked：sls=7、ss 增加 0x10（MesaToken）位，密码
+  // 解锁（空密码令牌）或锁屏/超时后消费掉；详见 arm_bio_unlock()。
+  static constexpr uint64_t kNoTime = ~uint64_t{0};
+  bool bio_unlocked_active(uint64_t now) const {
+    return bio_unlocked_ && passcode_set_ && locked_ && unlocked_since_boot_ &&
+           now < bio_unlock_until_;
   }
-  uint32_t device_state_sls() const {
+  bool bio_armed() const { return bio_unlocked_; }
+  uint32_t state_ss(uint64_t now = kNoTime) const {
+    if (!passcode_set_) return 4;
+    uint32_t ss = !unlocked_since_boot_ ? 1 : (locked_ ? 5 : 4);
+    if (bio_unlocked_active(now)) ss |= 0x10;
+    return ss;
+  }
+  uint32_t device_state_sls(uint64_t now = kNoTime) const {
     if (!passcode_set_) return 3;
+    if (bio_unlocked_active(now)) return 7;
     return locked_ ? 1 : 0;
   }
-  // selector 7 的锁状态位：bit0 已锁定，bit1 未设密码，bit2 本次启动后解锁过。
-  uint64_t lock_state() const {
+  // selector 7 的锁状态位：bit0 已锁定，bit1 未设密码，bit2 本次启动后解锁过，
+  // bit4 指纹解锁令牌已布置（kMiniAKSStateMesaToken，与 hackios 的枚举一致）。
+  uint64_t lock_state(uint64_t now = kNoTime) const {
     if (!passcode_set_) return 2 | 4;
     uint64_t s = 0;
     if (locked_) s |= 1;
     if (unlocked_since_boot_) s |= 4;
+    if (bio_unlocked_active(now)) s |= 0x10;
     return s;
+  }
+
+  // 指纹匹配成功（仅对 for_unlock 的匹配、且已首次解锁过且有密码时）布置一次性
+  // 解锁令牌：TTL 内 SBFMobileKeyBag 的 sls 读作 7（BioUnlocked），随后它发来的
+  // 空密码 aks_unlock_device 消费令牌并把设备切到已解锁。ttl=0、未设密码、尚未
+  // 首次解锁、当前未锁定或处于密码退避/失败计数耗尽时拒绝。
+  int32_t arm_bio_unlock(uint64_t now, uint32_t ttl_sec) {
+    if (ttl_sec == 0 || !passcode_set_ || !unlocked_since_boot_ || !locked_) return kAuthFailed;
+    if (lockout_until_ > now || failed_attempts_ >= kMaxPasscodeAttempts) return kAuthFailed;
+    lockout_until_ = 0;
+    bio_unlocked_ = true;
+    bio_unlock_until_ = now + ttl_sec;
+    return kOk;
+  }
+  void drop_bio_unlock() {
+    bio_unlocked_ = false;
+    bio_unlock_until_ = 0;
   }
 
   // selector 15 change-secret：首次设置、修改（验证旧密码）或删除（new_len == 0）。
@@ -1683,6 +1890,7 @@ class Keybag {
     } else if (old_len) {
       return kAuthFailed;  // 无密码设备不应携带旧密码
     }
+    drop_bio_unlock();
     if (new_len > kMaxPasscode) return kBadArgument;
     if (new_len == 0) {
       // 删除密码：清空校验器与盐，回到无密码（始终解锁）状态。
@@ -1722,7 +1930,25 @@ class Keybag {
   }
 
   // selector 9：解锁并进入本次启动已解锁状态；无密码设备始终成功。
+  // 指纹布置的解锁令牌（空密码且仍在 TTL 内）在这里被消费一次。
   int32_t unlock(const RootKeys& root, const uint8_t* pwd, size_t len, uint64_t now) {
+    if (passcode_set_ && len == 0 && locked_ && bio_unlocked_active(now)) {
+      drop_bio_unlock();
+      locked_ = false;
+      unlocked_since_boot_ = true;
+      failed_attempts_ = 0;
+      lockout_until_ = 0;
+      return kOk;
+    }
+    // SpringBoard may issue its nil-passcode unlock again after another event (for example
+    // once the BioUnlocked notification was delivered both locally and by the shared watcher).
+    // An already unlocked keybag must treat that as a successful no-op, not as a wrong
+    // passcode that would increment failures and lock the device again.
+    if (passcode_set_ && len == 0 && !locked_ && unlocked_since_boot_) {
+      drop_bio_unlock();
+      return kOk;
+    }
+    if (bio_unlocked_ && !bio_unlocked_active(now)) drop_bio_unlock();
     return verify_secret(root, pwd, len, now, true);
   }
 
@@ -1731,10 +1957,42 @@ class Keybag {
     return verify_secret(root, pwd, len, now, false);
   }
 
+  // selector 42 的指纹路径：MKBUnlockDevice / MKBVerifyPasswordWithContext 在
+  // BioUnlocked 期间可能带着空密码或无法解析的 ACM 句柄调用 verify_password。
+  // 若此时仍有有效的 BioUnlocked 一次性令牌，就把它当作空密码解锁消费掉（与
+  // selector 9/12 的 unlock 一致）；否则空密码会被当成错误尝试并撤销令牌，导致
+  // 指纹匹配成功后仍无法解锁。
+  int32_t verify_or_bio_unlock(const RootKeys& root, const uint8_t* pwd, size_t len,
+                               uint64_t now) {
+    if (passcode_set_ && len == 0 && locked_ && bio_unlocked_active(now)) {
+      drop_bio_unlock();
+      locked_ = false;
+      unlocked_since_boot_ = true;
+      failed_attempts_ = 0;
+      lockout_until_ = 0;
+      return kOk;
+    }
+    return verify_secret(root, pwd, len, now, false);
+  }
+
+  // 只读校验：不改变锁定态、失败计数或退避。selector 5（set_system）在 selector 15 已
+  // 提交新校验器后用它确认传入的新密码与当前 verifier 一致，避免把确认步骤计成一次
+  // 错误密码尝试。未设密码或无密码时返回 false，由调用方走首次设置/空操作路径。
+  bool passes_passcode(const RootKeys& root, const uint8_t* pwd, size_t len) const {
+    if (!passcode_set_ || len > kMaxPasscode) return false;
+    uint8_t candidate[kKeySize];
+    if (kdf_ == kKdfPbkdf2)
+      passcode_derive_v2(root, salt_, pwd, len, candidate, rounds_);
+    else
+      passcode_derive(root, salt_, pwd, len, candidate, rounds_);
+    return ct_equal(candidate, verifier_, kKeySize);
+  }
+
   // selector 8/32：无密码设备只记录 latch；有密码设备进入已锁定状态。
   // 单用户设备上 per-user 句柄与设备键袋是同一份，因此不按句柄拒绝。
   int32_t lock(uint64_t /*handle*/) {
     locked_ = true;
+    drop_bio_unlock();
     return kOk;
   }
 
@@ -1829,6 +2087,7 @@ class Keybag {
     rounds_ = has ? rounds : kPasscodeRounds;
     failed_attempts_ = failed;
     lockout_until_ = (has && remaining) ? now + remaining : 0;
+    drop_bio_unlock();
     return true;
   }
 
@@ -1868,6 +2127,7 @@ class Keybag {
 
   void record_failure(uint64_t now) {
     locked_ = true;  // 校验失败立即视为未解锁
+    drop_bio_unlock();
     if (failed_attempts_ < kMaxPasscodeAttempts) ++failed_attempts_;
     const uint64_t backoff = passcode_backoff_seconds(failed_attempts_);
     if (backoff) lockout_until_ = now + backoff;
@@ -1885,6 +2145,9 @@ class Keybag {
   uint32_t rounds_ = kPasscodeRounds;
   uint32_t failed_attempts_ = 0;
   uint64_t lockout_until_ = 0;
+  // 指纹解锁令牌：不落盘（重启后必须重新用指纹匹配布置）。
+  bool bio_unlocked_ = false;
+  uint64_t bio_unlock_until_ = 0;
 };
 
 }  // namespace idroid::sep

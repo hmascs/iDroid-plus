@@ -152,6 +152,7 @@ static bool g_test_homeview = false;
 
 static identity::Identity g_test_identity;
 static bool g_test_model_overridden = false;
+static bool g_test_older = false;
 
 namespace identity {
 unsigned display_scale() { return 2; }
@@ -161,6 +162,7 @@ bool homeview() { return g_test_homeview; }
 bool tv() { return g_test_tv || homeview(); }
 bool phone() { return !g_test_mac && !tv(); }
 bool ios() { return !g_test_mac && !tv(); }
+bool older() { return g_test_older; }
 bool model_overridden() { return g_test_model_overridden; }
 const Identity& get() { return g_test_identity; }
 }  // namespace identity
@@ -525,6 +527,7 @@ void copy(const iosurface::Props&, const uint8_t*, Rect, const iosurface::Props&
 
 namespace ipc {
 uint64_t io_interest_create(uint32_t, uint64_t) { abort(); }
+uint64_t io_interest_create_connect(uint32_t, uint64_t) { abort(); }
 uint64_t io_matching_create(uint32_t, uint32_t) { abort(); }
 bool io_interest_alive(uint64_t) { abort(); }
 bool io_interest_notify(uint64_t, uint32_t, const void*, uint32_t) { abort(); }
@@ -693,6 +696,30 @@ static uint32_t u32At(const std::string& s, size_t at) {
   uint32_t v = 0;
   memcpy(&v, s.data() + at, 4);
   return v;
+}
+
+// Reads scalar output i from a method reply payload: u32 inband_len + padded inband +
+// u32 scalar_count + scalar_count * u64.
+static uint64_t scalarFrom(const std::string& payload, size_t i = 0) {
+  if (payload.size() < 8) return ~0ull;
+  uint32_t n = 0;
+  memcpy(&n, payload.data(), 4);
+  const size_t off = 4 + ((static_cast<size_t>(n) + 3) & ~size_t{3});
+  if (payload.size() < off + 4) return ~0ull;
+  uint32_t count = 0;
+  memcpy(&count, payload.data() + off, 4);
+  if (i >= count || payload.size() < off + 4 + (i + 1) * 8) return ~0ull;
+  uint64_t v = 0;
+  memcpy(&v, payload.data() + off + 4 + i * 8, 8);
+  return v;
+}
+
+static std::string inbandFrom(const std::vector<uint8_t>& payload) {
+  return inbandFrom(std::string(payload.begin(), payload.end()));
+}
+
+static uint64_t scalarFrom(const std::vector<uint8_t>& payload, size_t i = 0) {
+  return scalarFrom(std::string(payload.begin(), payload.end()), i);
 }
 
 static int failures;
@@ -944,6 +971,14 @@ static void test_trackpad_scroll(const uint32_t* pointer) {
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 3});
   expect("side buttons preserve a drag, ignore unknown bits and release on unplug", mouse_masks({25, 17, 1, 0}), 1);
 
+  // For iOS 18 a move is in 16.16: one that does not fit ends at the limit.
+  g_test_older = true;
+  const uint32_t* far = mouse + 3 + mouse[2] / 4;
+  hostlink::deliver_input({.kind = Input::kMouse, .slot = 1, .source = -1, .motion = {1e6f, -1e6f}});
+  expect("iOS 18 mouse's x at its limit", far[1 + 28 / 4 + 4], 0x7fffffff);
+  expect("iOS 18 mouse's y at its limit", far[1 + 28 / 4 + 5], 0x80000000);
+  g_test_older = false;
+
   // A stalled reader: the mouse's own reports (a boot mouse's, no connection's) and the host
   // pointer's (kPointer) wait in the same slot. Past the burst the mouse's release must not
   // merge into the pointer's report, nor the pointer's into the mouse's (submit_report).
@@ -986,6 +1021,46 @@ static void test_trackpad_scroll(const uint32_t* pointer) {
   expect("the pointer's report behind it arrives as its own", pen_hover, 1);
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 3});
   hostlink::deliver_input({.kind = Input::kDisconnected, .source = 5});
+}
+
+// iOS 18 reads a report as one header and then the events' data, with 16.16 numbers.
+static void test_ios18_reports(const uint32_t* touch, const uint32_t* pointer) {
+  using Input = hostlink::Input;
+  auto send = [](Input::Kind kind, uint32_t phase, uint64_t time_ns) {
+    hostlink::deliver_input({.kind = kind, .source = kind == Input::kTouch ? 1 : 2, .a = 0, .b = phase,
+                             .x = .5f, .y = .25f, .time_ns = time_ns});
+  };
+  constexpr uint32_t kHeader = 28, kTouchData = 104, kPointerData = 32, kButtonData = 32;
+  g_test_older = true;
+  const uint32_t* e = touch + 3 + touch[2] / 4;
+  uint32_t tail = touch[2];
+  send(Input::kTouch, 0, 0);
+  expect("iOS 18 touch report's size", e[0], kHeader + 2 * kTouchData);
+  expect("iOS 18 touch report fills its entry", touch[2] - tail, 4 + kHeader + 2 * kTouchData);
+  expect("iOS 18 touch report counts both events", e[1 + 6], 2);
+  const uint32_t* hand = e + 1 + kHeader / 4;
+  const uint32_t* finger = hand + kTouchData / 4;
+  expect("iOS 18 hand's data size", hand[0], kTouchData);
+  expect("iOS 18 finger follows the hand", finger[0], kTouchData);
+  expect("iOS 18 finger is a digitizer event", finger[1], 11);
+  expect("iOS 18 finger x", finger[4], 0x8000);
+  expect("iOS 18 finger y", finger[5], 0x4000);
+  expect("iOS 18 finger index", finger[7], 1);
+  expect("iOS 18 finger identity", finger[9], 2);
+  expect("iOS 18 finger orientation type", finger[16], 2);
+  expect("iOS 18 finger quality", finger[17], 0x10000);
+  expect("iOS 18 finger major radius", finger[20], 5 << 16);
+  send(Input::kTouch, 2, 0);
+
+  // A tap of the trackpad presses the button as it ends: the pointer and its button child.
+  e = pointer + 3 + pointer[2] / 4;
+  send(Input::kTrackpad, 0, 9'000'000'000);
+  send(Input::kTrackpad, 2, 9'050'000'000);
+  expect("iOS 18 click report's size", e[0], kHeader + kPointerData + kButtonData);
+  expect("iOS 18 pointer's data size", e[1 + kHeader / 4], kPointerData);
+  expect("iOS 18 pointer's button mask", e[1 + kHeader / 4 + 7], 1);
+  expect("iOS 18 button follows the pointer", e[1 + (kHeader + kPointerData) / 4 + 1], 2);
+  g_test_older = false;
 }
 
 static void test_touch_startup() {
@@ -1072,6 +1147,7 @@ static void test_touch_startup() {
            commpage::time_reads, trace ? 4 : 3);
   }
   g_log_mask = saved;
+  test_ios18_reports(touch, pointer);
 }
 
 // A request that answers with one port: what it names.
@@ -2575,6 +2651,16 @@ static void test_aks_ref_key_dispatch() {
     munmap(ool, 0x8000);
   }
 
+  // 参考/上游对 selector 10 总进入包装路径：空输入或超过 64 字节的密钥返回 kIOReturnBadArgument，
+  // 不能落入通用零填充成功。
+  {
+    uint8_t oversized[65] = {};
+    expect("AKS selector 10 empty input returns kIOReturnBadArgument",
+           call_method(aks_conn, 10, {0, 10, 0}, nullptr, 0, 128, 1).ret, kBadArg);
+    expect("AKS selector 10 oversized input returns kIOReturnBadArgument",
+           call_method(aks_conn, 10, {0, 10, 0}, oversized, sizeof oversized, 128, 1).ret, kBadArg);
+  }
+
   // Verify --log missing redacts raw body bytes on AppleKeyStore selectors 10, 11, and 43
   {
     bool cap_ok = false;
@@ -2610,13 +2696,31 @@ static void test_aks_ref_key_dispatch() {
            1);
   }
 
-  // Unknown AKS selector 43 op and non-symmetric key type return kIOReturnUnsupported
-  const auto bad_op = der_d({{"o", der_s("osgn")}});
+  // Unknown AKS selector 43 op and still-unsupported key types return kIOReturnUnsupported.
+  const auto bad_op = der_d({{"o", der_s("ozz")}});
   expect("AKS selector 43 unknown op returns kIOReturnUnsupported",
          call_method(aks_conn, 43, {0}, bad_op.data(), bad_op.size(), 256).ret, kUnsupported);
-  const auto ec_create = der_d({{"o", der_s("oc")}, {"bc", der_i(13)}, {"kt", der_i(4)}});
-  expect("AKS selector 43 non-symmetric key type returns kIOReturnUnsupported",
-         call_method(aks_conn, 43, {0}, ec_create.data(), ec_create.size(), 256).ret, kUnsupported);
+  const auto unsupported_kt = der_d({{"o", der_s("oc")}, {"bc", der_i(13)}, {"kt", der_i(6)}});
+  expect("AKS selector 43 unsupported key type returns kIOReturnUnsupported",
+         call_method(aks_conn, 43, {0}, unsupported_kt.data(), unsupported_kt.size(), 256).ret,
+         kUnsupported);
+
+  // ctkd's Apple Account key: P-256 reference key (kt=4) with an ACL is now created through
+  // the full selector-43 path, including the 32 KiB OOL reply libaks uses.
+  const auto ctkd_acl = der_d({{"acl", der_d({
+      {"ock", {0x01, 0x01, 0xff}},
+      {"odel", {0x01, 0x01, 0xff}},
+      {"osgn", {0x01, 0x01, 0xff}},
+      {"oa", {0x01, 0x01, 0xff}},
+      {"okd", {0x01, 0x01, 0xff}},
+  })}});
+  const auto ctkd_create = der_d({{"o", der_s("oc")}, {"bc", der_i(10)}, {"kt", der_i(4)},
+                                  {"ed", ctkd_acl}});
+  auto ec_rep = call_method(aks_conn, 43, {0}, ctkd_create.data(), ctkd_create.size(), 1024);
+  uint32_t ec_len = 0;
+  if (ec_rep.payload.size() >= 4) memcpy(&ec_len, ec_rep.payload.data(), 4);
+  expect("AKS selector 43 kt=4 create succeeds with ACL",
+         ec_rep.ret == 0 && ec_len > 0 && 4 + ec_len <= ec_rep.payload.size(), 1);
 }
 
 // The directory main() made for this run: tmpfile() would look for Android's, which the
@@ -2904,6 +3008,9 @@ static void test_credential_manager() {
   expect("ACM pool info", acm_call(conn, pool, 26, reply, logged), 0);
   const std::string info = inbandFrom(reply);
   expect("ACM pool info size", info.size(), 26u);
+  expect("ACM pool info 4-byte buffer falls back to reference zero",
+         acm_call(conn, pool, 4, reply, logged), 0);
+  expect("ACM pool info 4-byte buffer size", inbandFrom(reply).size(), 4u);
   if (info.size() >= 8) {
     uint16_t max_total = 0, max_disp = 0, active = 0;
     memcpy(&max_total, info.data(), 2);
@@ -2948,7 +3055,7 @@ static void test_credential_manager() {
   expect("ACM empty buffer", acm_call(conn, set, 0, reply, logged), 0);
   expect("ACM truncated write", acm_call(conn, set.substr(0, 35), 0, reply, logged), kBadArg);
   expect("ACM delete", acm_call(conn, command(0x02) + context, 0, reply, logged), 0);
-  expect("ACM deleted id", acm_call(conn, set, 0, reply, logged), static_cast<int32_t>(0xe00002f0));
+  expect("ACM deleted id", acm_call(conn, set, 0, reply, logged), static_cast<int32_t>(0xe00002c7));
 
   // External-form lookup (0x12: 5 bytes; 0x25: 9 bytes with tracking word).
   for (uint8_t op : {uint8_t{0x12}, uint8_t{0x25}}) {
@@ -2966,8 +3073,11 @@ static void test_credential_manager() {
 
     std::string nz_req = zero_req;
     nz_req[12] = 0x5a;
-    expect("ACM rejects an unknown nonzero id", acm_call(conn, nz_req, 32, reply, logged),
-           static_cast<int32_t>(0xe00002f0));
+    expect("ACM accepts an unknown nonzero id like reference/upstream",
+           acm_call(conn, nz_req, 32, reply, logged), 0);
+    body = inbandFrom(reply);
+    expect("ACM unknown nonzero id still reports valid=1",
+           body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
     expect("ACM create for external form", acm_call(conn, command(0x24), 21, reply, logged), 0);
     const std::string id = inbandFrom(reply).substr(0, 16);
     expect("ACM export for external form", acm_call(conn, command(0x13) + id, 0, reply, logged), 0);
@@ -2978,6 +3088,25 @@ static void test_credential_manager() {
     expect("ACM external form non-zero id returns valid=1",
            body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
     expect("ACM remove external context", acm_call(conn, command(0x02) + id, 0, reply, logged), 0);
+  }
+
+  {
+    const std::string unknown(16, '\x7f');
+    expect("ACM export unknown context succeeds",
+           acm_call(conn, command(0x13) + unknown, 0, reply, logged), 0);
+    std::string rem_unknown = command(0x09) + unknown;
+    put32(rem_unknown, 5);
+    put32(rem_unknown, 0);
+    expect("ACM remove credentials for unknown context succeeds",
+           acm_call(conn, rem_unknown, 0, reply, logged), 0);
+    std::string get_unknown = command(0x29) + unknown;
+    put32(get_unknown, 13);
+    get_unknown.push_back(1);
+    put32(get_unknown, 0);
+    expect("ACM seed query for unknown context succeeds",
+           acm_call(conn, get_unknown, 4, reply, logged), 0);
+    expect("ACM seed query for unknown context returns 4 zero bytes",
+           u32At(inbandFrom(reply), 0), 0u);
   }
 
   // ACL constraint verification (0x0b and 0x20).
@@ -3273,12 +3402,18 @@ static void test_keystore() {
   expect("AppleKeyStore extended device state", call(35, 4096, &p35), 0);
   expect("AppleKeyStore extended device state is sls=3", inbandFrom(p35) == sls, 1);
   expect("AppleKeyStore selectors 17 and 35 reply alike", inbandFrom(p17) == inbandFrom(p35), 1);
+  std::string p31;
+  expect("AppleKeyStore selector 31 configuration", call(31, 0x8000, &p31), 0);
+  const std::string cfg = inbandFrom(p31);
+  expect("AppleKeyStore selector 31 DER set",
+         cfg.size() > 4 && static_cast<uint8_t>(cfg[0]) == 0x31 &&
+             cfg.find("\x30\x08\x0c\x03mua\x02\x01\x0a") != std::string::npos, 1);
 
-  // selector 0 握手：成功、无输出；selector 14 系统 handle = 0。
+  // selector 0 握手：与参考/上游一致走通用零填充（保留调用方请求的输出尺寸）；selector 14 系统 handle = 0。
   {
     std::string p;
     expect("AppleKeyStore selector 0 handshake", call(0, 64, &p), 0);
-    expect("AppleKeyStore selector 0 no output", inbandFrom(p).size(), 0);
+    expect("AppleKeyStore selector 0 generic zero-filled reply", inbandFrom(p).size(), 64);
     auto sys = call_method(conn, 14, {}, nullptr, 0, 0, 1);
     expect("AppleKeyStore selector 14 system handle", sys.ret, 0);
     // 系统标量输出为 handle 0。
@@ -3295,7 +3430,49 @@ static void test_keystore() {
     std::string p2;
     call(23, 64, &p2);
     expect("AppleKeyStore selector 23 uuid stable", inbandFrom(p) == inbandFrom(p2), 1);
-    expect("AppleKeyStore selector 23 short buffer", call(23, 4, &p) != 0, 1);
+    expect("AppleKeyStore selector 23 short buffer falls back to zero-fill",
+           call(23, 4, &p), 0);
+    expect("AppleKeyStore selector 23 short buffer size", inbandFrom(p).size(), 4);
+  }
+  // selector 2/3/4/6：bag 生命周期。create_bag 返回标量 handle 0；save_bag 必须返回
+  // 非空 blob（否则 _KBSaveSystemBagHandle 会把 systembag 写成空数据）；load_bag 接受
+  // 新 blob、MobileKeyBag 用来查询系统 bag 的 4 字节魔数 "0dnh" 以及空数据，均映射到
+  // device handle 0；unload_bag 成功且无输出。
+  {
+    const auto created = call_method(conn, 2, {0, ~0ull, 0, 0, 0, 0, 0}, nullptr, 0, 0, 1);
+    expect("AppleKeyStore selector 2 create_bag", created.ret, 0);
+    expect("AppleKeyStore selector 2 handle is zero", scalarFrom(created.payload), 0);
+    expect("AppleKeyStore selector 2 bad scalar count",
+           call_method(conn, 2, {0, 0}, nullptr, 0, 0, 1).ret != 0, 1);
+
+    const auto saved = call_method(conn, 3, {0}, nullptr, 0, 4096, 0);
+    const std::string blob = inbandFrom(saved.payload);
+    expect("AppleKeyStore selector 3 save_bag", saved.ret, 0);
+    expect("AppleKeyStore selector 3 blob length", blob.size(), 40);
+    expect("AppleKeyStore selector 3 blob magic",
+           blob.size() >= 8 && memcmp(blob.data(), "IDROOTBG", 8) == 0, 1);
+    expect("AppleKeyStore selector 3 blob version", blob.size() >= 12 ? u32At(blob, 8) : 0, 1);
+    expect("AppleKeyStore selector 3 no-passcode flag",
+           blob.size() >= 16 ? u32At(blob, 12) : 0xff, 0);
+    expect("AppleKeyStore selector 3 short buffer rejected",
+           call_method(conn, 3, {0}, nullptr, 0, 8, 0).ret != 0, 1);
+
+    const auto loaded = call_method(conn, 6, {}, blob.data(), blob.size(), 0, 1);
+    expect("AppleKeyStore selector 6 load_bag", loaded.ret, 0);
+    expect("AppleKeyStore selector 6 handle is zero", scalarFrom(loaded.payload), 0);
+    const char sys_magic[4] = {'0', 'd', 'n', 'h'};
+    const auto sys = call_method(conn, 6, {}, sys_magic, sizeof sys_magic, 0, 1);
+    expect("AppleKeyStore selector 6 system magic", sys.ret, 0);
+    expect("AppleKeyStore selector 6 system handle is zero", scalarFrom(sys.payload), 0);
+    const auto empty = call_method(conn, 6, {}, nullptr, 0, 0, 1);
+    expect("AppleKeyStore selector 6 empty blob accepted", empty.ret, 0);
+    expect("AppleKeyStore selector 6 requires scalar output",
+           call_method(conn, 6, {}, blob.data(), blob.size(), 0, 0).ret != 0, 1);
+
+    const auto unloaded = call_method(conn, 4, {0}, nullptr, 0, 0, 0);
+    expect("AppleKeyStore selector 4 unload_bag", unloaded.ret, 0);
+    expect("AppleKeyStore selector 4 has no inband output", inbandFrom(unloaded.payload).size(), 0);
+    expect("AppleKeyStore selector 4 has no scalar output", scalarFrom(unloaded.payload), -1);
   }
   // selector 8/32 lock 与 9 unlock：无密码设备成功；单用户设备上 per-user 句柄与设备
   // keybag 是同一份，因此用 0xfffffffc（-4）锁屏同样成功并可由 selector 9 解锁。
@@ -3308,6 +3485,17 @@ static void test_keystore() {
     expect("AppleKeyStore selector 8 per-user handle aliases same keybag", r, 0);
     expect("AppleKeyStore selector 9 unlock after per-user lock",
            call(9, 0, &p), 0);
+    // Reference/upstream accepts arbitrary input shapes on a passcode-less device.
+    expect("AppleKeyStore selector 8 scalar output accepted on no-passcode device",
+           call_method(conn, 8, {}, nullptr, 0, 1).ret, 0);
+    std::vector<uint8_t> oversized(100, 0x5a);
+    expect("AppleKeyStore selector 9 oversized inband accepted on no-passcode device",
+           call_method(conn, 9, {}, oversized.data(), oversized.size(), 0).ret, 0);
+    // keybagd 走 selector 12/13（unlock_bag/lock_bag），不是 selector 9；两者必须操作同一份 keybag。
+    expect("AppleKeyStore selector 13 lock bag",
+           call_method(conn, 13, {1}, nullptr, 0, 0).ret, 0);
+    expect("AppleKeyStore selector 12 unlock bag empty passcode",
+           call_method(conn, 12, {1, 0, 0, 0, 0}, nullptr, 0, 0).ret, 0);
   }
   // selector 7 lock state (no passcode: 2|4) and selector 42 verify on a passcode-less device.
   {
@@ -3321,6 +3509,21 @@ static void test_keystore() {
     memcpy(packed.data(), &one, 4);  // count=1, slot0 length 0
     expect("AppleKeyStore selector 42 empty verify on no-passcode device",
            call_method(conn, 42, {}, packed.data(), packed.size(), 0).ret, 0);
+    // Reference/upstream zero-fill accepts selector 42 on a passcode-less device even
+    // without libaks's packed buffer or with an unknown ACM handle.
+    expect("AppleKeyStore selector 42 empty inband on no-passcode device",
+           call_method(conn, 42, {}, nullptr, 0, 0).ret, 0);
+    std::vector<uint8_t> raw = {1, 2, 3, 4};
+    expect("AppleKeyStore selector 42 raw verify on no-passcode device",
+           call_method(conn, 42, {}, raw.data(), raw.size(), 0).ret, 0);
+    std::vector<uint8_t> handle_req(8 + 4 + 16, 0);
+    const uint32_t count2 = 2, handle_len = 16;
+    memcpy(handle_req.data(), &count2, 4);
+    memcpy(handle_req.data() + 4, &handle_len, 4);  // slot0 len 0; slot1 starts at 8
+    memcpy(handle_req.data() + 8, &handle_len, 4);
+    for (size_t i = 0; i < 16; ++i) handle_req[12 + i] = static_cast<uint8_t>(i + 1);
+    expect("AppleKeyStore selector 42 unknown ACM handle on no-passcode device",
+           call_method(conn, 42, {}, handle_req.data(), handle_req.size(), 0).ret, 0);
   }
 }
 
@@ -3365,6 +3568,9 @@ static void test_sep_state_across_processes() {
     packed.append((4 - len % 4) % 4, '\0');
     return call_method(conn, 42, {}, packed.data(), packed.size(), 0).ret;
   };
+  auto set_system = [&](uint64_t addr, uint64_t len, uint64_t is_acm) -> int32_t {
+    return call_method(conn, 5, {0, 0, addr, len, is_acm}, nullptr, 0, 0).ret;
+  };
 
   expect("shared SEP starts with no passcode", state_bits(), 6u);
 
@@ -3380,6 +3586,23 @@ static void test_sep_state_across_processes() {
              WEXITSTATUS(status) == 0,
          1);
   expect("shared SEP: parent sees passcode state", state_bits(), 4u);
+  // selector 5（set_system）是 _KBChangeSystemNonSeSecret 在 selector 15 之后的必经确认步骤：
+  // 新密码匹配当前 verifier 时成功且不改解锁态；不匹配时 fail-closed 且不计失败次数。
+  expect("shared SEP: selector 5 confirms new passcode", set_system(pwd_addr, kPwdLen, 0), 0);
+  expect("shared SEP: selector 5 keeps unlocked state", state_bits(), 4u);
+  expect("shared SEP: selector 5 rejects mismatched secret", set_system(pwd_addr, kPwdLen - 1, 0),
+         static_cast<int32_t>(0xe00002e2));
+  expect("shared SEP: rejected selector 5 leaves state", state_bits(), 4u);
+  {
+    const auto saved = call_method(conn, 3, {0}, nullptr, 0, 4096, 0);
+    const std::string blob = inbandFrom(saved.payload);
+    expect("shared SEP: save_bag succeeds with passcode", saved.ret, 0);
+    expect("shared SEP: saved bag marks passcode set",
+           blob.size() >= 16 ? u32At(blob, 12) : 0xff, 1);
+    const auto loaded = call_method(conn, 6, {}, blob.data(), blob.size(), 0, 1);
+    expect("shared SEP: reloaded systembag yields device handle",
+           loaded.ret == 0 && scalarFrom(loaded.payload) == 0 ? 0 : 1, 0);
+  }
 
   // 密码校验器应落在 guest 数据卷的 /private/var/db/idroid/sep-keybag.bin：
   // 记录 104 字节、magic 正确、flags 指示已设密码（重启后靠它恢复锁定状态）。
@@ -3405,7 +3628,7 @@ static void test_sep_state_across_processes() {
     if (bad) memcpy(bad, "000000", 6);
     expect("shared SEP: change-secret with wrong old passcode",
            bad ? change_secret(bad_addr, 6, pwd_addr, kPwdLen) : 1,
-           static_cast<int32_t>(0xe007c006));
+           static_cast<int32_t>(0xe00002ce));
     expect("shared SEP: failed change-secret locks keybag", state_bits(), 5u);
     const std::string store =
         std::string(path::root()) + "/private/var/db/idroid/sep-keybag.bin";
@@ -3423,16 +3646,72 @@ static void test_sep_state_across_processes() {
 
   // 失败校验的锁定状态与失败计数也在共享 keybag 里。
   expect("shared SEP: wrong passcode rejected", verify("000000", 6),
-         static_cast<int32_t>(0xe007c006));
+         static_cast<int32_t>(0xe00002ce));
   expect("shared SEP: failed verify locks keybag", state_bits(), 5u);
   expect("shared SEP: selector 9 unlocks with passcode",
          call_method(conn, 9, {1, pwd_addr, kPwdLen}, nullptr, 0, 0).ret, 0);
   expect("shared SEP: unlock restores state bits", state_bits(), 4u);
   expect("shared SEP: correct passcode verifies", verify("123456", 6), 0);
 
+  // 指纹解锁：BioUnlocked 令牌（sls=7）生效期间，MobileKeyBag 会带空密码或无法
+  // 解析的 ACM 句柄走 selector 42/12/9。它们都必须消费令牌并解锁，而不是 fail-closed
+  // 或把空密码计成一次失败尝试。
+  {
+    uint8_t* scratch = static_cast<uint8_t*>(mem);
+    const uint64_t acm_addr = pwd_addr + 16;
+    memset(scratch + 16, 0xaa, 16);
+    uint32_t count = 1, slot_len = 16;
+    uint8_t* packed = scratch + 32;
+    memcpy(packed, &count, 4);
+    memcpy(packed + 4, &slot_len, 4);
+    memcpy(packed + 8, scratch + 16, 16);
+    const uint64_t packed_addr = pwd_addr + 32;
+
+    auto lock_device = [&]() -> int32_t {
+      return call_method(conn, 8, {1}, nullptr, 0, 0).ret;
+    };
+
+    expect("shared SEP: fingerprint setup locks device", lock_device(), 0);
+    expect("shared SEP: fingerprint setup state is locked", state_bits(), 5u);
+    expect("shared SEP: arm BioUnlocked token", iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: BioUnlocked state bits", state_bits(), 5u | 0x10u);
+    expect("shared SEP: selector 42 empty passcode consumes BioUnlocked", verify("", 0), 0);
+    expect("shared SEP: selector 42 fingerprint unlock state", state_bits(), 4u);
+
+    expect("shared SEP: lock for unresolved ACM verify", lock_device(), 0);
+    expect("shared SEP: unresolved ACM verify fails without BioUnlocked",
+           call_method(conn, 42, {1, 0, packed_addr, 24, 1}, nullptr, 0, 0).ret,
+           static_cast<int32_t>(0xe00002e2));
+    expect("shared SEP: rejected unresolved ACM verify keeps lock state", state_bits(), 5u);
+    expect("shared SEP: arm BioUnlocked for ACM verify",
+           iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: selector 42 unresolved ACM consumes BioUnlocked",
+           call_method(conn, 42, {1, 0, packed_addr, 24, 1}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 42 ACM fingerprint unlock state", state_bits(), 4u);
+
+    expect("shared SEP: lock bag for unresolved ACM unlock", call_method(conn, 13, {1}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 12 unresolved ACM fails without BioUnlocked",
+           call_method(conn, 12, {1, acm_addr, 16, 1, 0}, nullptr, 0, 0).ret,
+           static_cast<int32_t>(0xe00002e2));
+    expect("shared SEP: rejected selector 12 keeps lock state", state_bits(), 5u);
+    expect("shared SEP: arm BioUnlocked for unlock_bag",
+           iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: selector 12 unresolved ACM consumes BioUnlocked",
+           call_method(conn, 12, {1, acm_addr, 16, 1, 0}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 12 ACM fingerprint unlock state", state_bits(), 4u);
+
+    expect("shared SEP: lock device for unresolved ACM unlock_device", lock_device(), 0);
+    expect("shared SEP: arm BioUnlocked for unlock_device",
+           iokit::aks_arm_bio_unlock(30) ? 1 : 0, 1);
+    expect("shared SEP: selector 9 unresolved ACM consumes BioUnlocked",
+           call_method(conn, 9, {1, acm_addr, 16, 1}, nullptr, 0, 0).ret, 0);
+    expect("shared SEP: selector 9 ACM fingerprint unlock state", state_bits(), 4u);
+  }
+
   // 删除密码后回到无密码设备，父进程看到状态复原。
   expect("shared SEP: delete passcode", change_secret(pwd_addr, kPwdLen, 0, 0), 0);
   expect("shared SEP: deletion is visible to parent", state_bits(), 6u);
+  expect("shared SEP: selector 5 accepts empty secret after deletion", set_system(0, 0, 0), 0);
   {
     const std::string store =
         std::string(path::root()) + "/private/var/db/idroid/sep-keybag.bin";
@@ -3697,7 +3976,9 @@ static void test_acm_vault_across_processes() {
     const std::string in = inbandFrom(reply);
     uint8_t ctx[16] = {};
     if (r == 0 && in.size() >= 16) memcpy(ctx, in.data(), 16);
-    std::string set = cmd(0x28);
+    // 27.2/27.3 的密码设置流程会走 ACMContextAddCredentialWithScope (0x05)，
+    // 布局同样是 [ctx16][type4][len4][data]；验证内核会把它存入软件凭据库。
+    std::string set = cmd(0x05);
     set.append(reinterpret_cast<const char*>(ctx), 16);
     put32(set, 5);  // kCredTypePasscode
     put32(set, 6);
@@ -3740,6 +4021,22 @@ static void test_acm_vault_across_processes() {
   };
   expect("ACM vault: keybag shows passcode set", bits(), 4u);
 
+  // keybagd 锁屏/解锁走 selector 13/12（lock_bag/unlock_bag）：锁后 keybag 必须真正进入
+  // 锁定态并落盘，随后用原始密码经 selector 12 解锁恢复 unlocked_since_boot 位。
+  expect("ACM vault: lock bag with selector 13",
+         call_method(aks, 13, {1}, nullptr, 0, 0).ret, 0);
+  expect("ACM vault: selector 13 locked keybag", bits(), 5u);
+  void* pwmem = alloc_guest_ool(64);
+  if (pwmem) {
+    memcpy(pwmem, "654321", 6);
+    expect("ACM vault: selector 12 unlock bag with passcode",
+           call_method(aks, 12, {1, reinterpret_cast<uint64_t>(pwmem), 6, 0, 0}, nullptr, 0, 0)
+               .ret,
+           0);
+    expect("ACM vault: selector 12 unlocked keybag", bits(), 4u);
+    munmap(pwmem, 64);
+  }
+
   // selector 42 带 ACM 句柄校验密码 → 上下文在 300 秒窗口内被标记为已验证。
   auto acm_command = [](uint8_t id) {
     return std::string("DRCS") + static_cast<char>(id) + std::string("\0\0\x02", 3);
@@ -3775,6 +4072,137 @@ static void test_acm_vault_across_processes() {
       aks, 15, {1, 0, 0, handle_addr, 16, 0, 0, 0, 0, 0, 0, 4}, nullptr, 0, 0).ret;
   expect("ACM vault: parent deletes passcode using child's handle", del, 0);
   expect("ACM vault: keybag back to no passcode", bits(), 6u);
+  munmap(mem, 64);
+}
+
+// 软件 SEP 指纹：sbio 录入/校验后，生物识别验证态可满足 ACM 设备所有者策略（带密码回退
+// 与仅生物识别两种），...WithWatch 不行；锁屏清除验证态；删除密码同时清空全部模板。
+static void test_sep_biometry_policy() {
+  std::string match, type;
+  putCStr(match, "<dict><key>IOProviderClass</key><string>AppleCredentialManager</string></dict>");
+  put32(type, 0);
+  const uint64_t iter = ask_port(2804, mig::Kobj::kIoObject, 0, match);
+  const uint64_t node = ask_port(2802, mig::Kobj::kIoIterator, iter);
+  const uint64_t acm = ask_port(2862, mig::Kobj::kIoObject, node, type);
+  std::string kmatch;
+  putCStr(kmatch, "<dict><key>IOProviderClass</key><string>AppleKeyStore</string></dict>");
+  const uint64_t kiter = ask_port(2804, mig::Kobj::kIoObject, 0, kmatch);
+  const uint64_t knode = ask_port(2802, mig::Kobj::kIoIterator, kiter);
+  const uint64_t aks = ask_port(2862, mig::Kobj::kIoObject, knode, type);
+  expect("biometry: open services", acm != ~0ull && aks != ~0ull, 1);
+  if (acm == ~0ull || aks == ~0ull) return;
+
+  auto cmd = [](uint8_t id) {
+    return std::string("DRCS") + static_cast<char>(id) + std::string("\0\0\x02", 3);
+  };
+  std::string reply, logged;
+  expect("biometry: create ACM context", acm_call(acm, cmd(0x24), 21, reply, logged), 0);
+  const std::string created = inbandFrom(reply);
+  uint8_t ctx[16] = {};
+  if (created.size() >= 16) memcpy(ctx, created.data(), 16);
+
+  void* mem = alloc_guest_ool(64);
+  if (!mem) {
+    expect("biometry: guest password buffer", 0, 1);
+    return;
+  }
+  memcpy(mem, "654321", 6);
+  const uint64_t pwd_addr = reinterpret_cast<uint64_t>(mem);
+  // 先清掉可能遗留的密码，再从无密码状态设置 "654321"。
+  call_method(aks, 15, {1, 0, 0, pwd_addr, 6, 0, 0, 0, 0, 0, 0}, nullptr, 0, 0);
+  expect("biometry: set passcode",
+         call_method(aks, 15, {1, 0, 0, 0, 0, pwd_addr, 6, 0, 0, 0, 0}, nullptr, 0, 0).ret, 0);
+  expect("biometry: lock device", call_method(aks, 8, {0}, nullptr, 0, 0).ret, 0);
+
+  auto policy_verdict = [&](const char* policy) -> uint32_t {
+    std::string q = cmd(0x03);
+    q.append(reinterpret_cast<const char*>(ctx), 16);
+    q.append(policy, strlen(policy) + 1);
+    std::string r, l;
+    if (acm_call(acm, q, 24, r, l) != 0) return 0xffffffffu;
+    const std::string in = inbandFrom(r);
+    return in.size() >= 4 ? u32At(in, 0) : 0xffffffffu;
+  };
+  expect("biometry: locked passcode does not satisfy device owner policy",
+         policy_verdict("DeviceOwnerAuthentication"), 0u);
+  expect("biometry: locked passcode does not satisfy biometrics policy",
+         policy_verdict("DeviceOwnerAuthenticationWithBiometrics"), 0u);
+
+  std::vector<uint8_t> out;
+  auto sbio = [&](uint8_t op, const void* in, size_t n) -> int32_t {
+    return iokit::sep_transact(idroid::sep::kEndpointSbio, op,
+                               static_cast<const uint8_t*>(in), n, out);
+  };
+  uint8_t t1[16], t2[16];
+  for (size_t i = 0; i < 16; ++i) {
+    t1[i] = static_cast<uint8_t>(0x31 + i);
+    t2[i] = static_cast<uint8_t>(0x41 + i);
+  }
+  expect("biometry: verify before enroll fails", sbio(idroid::sep::kSbioVerify, t1, 16) != 0, 1);
+  expect("biometry: enroll first fingerprint", sbio(idroid::sep::kSbioEnroll, t1, 16), 0);
+  expect("biometry: enrolled id echoed",
+         out.size() == 16 && memcmp(out.data(), t1, 16) == 0, 1);
+  std::vector<uint8_t> v(16 + 16);
+  memcpy(v.data(), t1, 16);
+  const uint64_t now = 0, ttl = 1ull << 60;
+  memcpy(v.data() + 16, &now, 8);
+  memcpy(v.data() + 24, &ttl, 8);
+  expect("biometry: verify with reuse window",
+         iokit::sep_transact(idroid::sep::kEndpointSbio, idroid::sep::kSbioVerify, v.data(),
+                             v.size(), out),
+         0);
+  expect("biometry: DeviceOwnerAuthentication satisfied by fingerprint",
+         policy_verdict("DeviceOwnerAuthentication"), 1u);
+  expect("biometry: DeviceOwnerAuthenticationWithBiometrics satisfied by fingerprint",
+         policy_verdict("DeviceOwnerAuthenticationWithBiometrics"), 1u);
+  expect("biometry: ...WithWatch not satisfied by fingerprint",
+         policy_verdict("DeviceOwnerAuthenticationWithWatch"), 0u);
+
+  std::vector<uint8_t> q(8), r;
+  memcpy(q.data(), &now, 8);
+  auto scrd_bio = [&]() -> int32_t {
+    return iokit::sep_transact(idroid::sep::kEndpointScrd,
+                               idroid::sep::kScrdIsBiometryVerified, q.data(), q.size(), r);
+  };
+  expect("biometry: scrd reports biometric state", scrd_bio(), 0);
+  expect("biometry: scrd biometric state is 1", r.size() == 1 && r[0] == 1, 1);
+
+  // 锁屏清除指纹验证态；随后用密码解锁，系统回到可继续操作的状态。
+  expect("biometry: lock device again", call_method(aks, 8, {0}, nullptr, 0, 0).ret, 0);
+  expect("biometry: lock clears fingerprint policy state",
+         policy_verdict("DeviceOwnerAuthenticationWithBiometrics"), 0u);
+  expect("biometry: lock clears biometric vault flag", scrd_bio(), 0);
+  expect("biometry: biometric vault flag cleared", r.size() == 1 && r[0] == 0, 1);
+  {
+    std::string packed;
+    put32(packed, 1);
+    put32(packed, 6);
+    packed.append("654321", 6);
+    packed.append(2, '\0');  // slots are padded to 4 bytes
+    expect("biometry: unlock with passcode",
+           call_method(aks, 42, {}, packed.data(), packed.size(), 0).ret, 0);
+  }
+
+  auto count = [&]() -> uint32_t {
+    std::vector<uint8_t> s;
+    if (iokit::sep_transact(idroid::sep::kEndpointSbio, idroid::sep::kSbioGetState, nullptr, 0,
+                            s) != 0 || s.size() < 4)
+      return 0xffffffffu;
+    uint32_t n = 0;
+    memcpy(&n, s.data(), 4);
+    return n;
+  };
+  expect("biometry: enroll second fingerprint", sbio(idroid::sep::kSbioEnroll, t2, 16), 0);
+  expect("biometry: two templates reported", count(), 2u);
+  expect("biometry: delete one template",
+         sbio(idroid::sep::kSbioDelete, t1, 16), 0);
+  expect("biometry: one template left", count(), 1u);
+
+  // 删除密码 → 剩余指纹模板一并清空，校验回到失败。
+  expect("biometry: delete passcode",
+         call_method(aks, 15, {1, 0, 0, pwd_addr, 6, 0, 0, 0, 0, 0, 0}, nullptr, 0, 0).ret, 0);
+  expect("biometry: deleting passcode clears all templates", count(), 0u);
+  expect("biometry: verify after delete fails", sbio(idroid::sep::kSbioVerify, t2, 16) != 0, 1);
   munmap(mem, 64);
 }
 
@@ -5090,6 +5518,20 @@ int main() {
   put32(miss, 16);
   expect("get_property_bytes missing", ask(2812, 1, miss), kIOReturnNoResources);
   {
+    // io_registry_entry_get_property by name (XML): the names of the entry's own properties,
+    // an array XNU makes when asked and lists nowhere. The bytes of it there are not.
+    std::string names, listed;
+    putCStr(names, "IORegistryEntryPropertyKeys");
+    expect("property names", ask(2805, 1, names, nullptr, mig::Kobj::kIoObject, nullptr, &listed), 0);
+    expect("property names are an array", listed.find("<array>") != std::string::npos, 1);
+    for (const char* own : {"display-scale", "Numeric", "Flag", "Text", "Blob"})
+      expect(own, listed.find("<string>" + std::string(own) + "</string>") != std::string::npos, 1);
+    expect("property names do not name themselves",
+           listed.find("IORegistryEntryPropertyKeys") == std::string::npos, 1);
+    put32(names, 4096);
+    expect("property names have no bytes", ask(2812, 1, names), kIOReturnNoResources);
+  }
+  {
     std::string match;
     putCStr(match, "<dict><key>IONameMatch</key><string>product</string></dict>");
     const uint64_t node = ask_port(2873, mig::Kobj::kIoMain, 0, match);
@@ -5119,6 +5561,7 @@ int main() {
   test_sep_state_file();
   test_sep_mailbox_bridge();
   test_acm_vault_across_processes();
+  test_sep_biometry_policy();
   test_protected_key_lock_gate();
   test_acl_passcode_gate();
   test_akpu_destroyed_on_passcode_remove();

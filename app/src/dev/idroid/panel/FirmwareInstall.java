@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import java.io.FileDescriptor;
+import java.util.Collections;
 import java.util.UUID;
 import android.os.ParcelFileDescriptor;
 import android.system.Os;
@@ -121,12 +122,16 @@ final class FirmwareInstall {
         status.startedAt = System.nanoTime();
         status.error = null;
         status.phase = Phase.RUNNING;
-        File home = device.home(context), root = new File(home, "root"), staging = FirmwareStaging.dir(home);
+        // A new system is installed in its own slot (PhoneSystems); an update stays in the active home.
+        File home = device.downloadHome(context), root = new File(home, "root"), staging = FirmwareStaging.dir(home);
         File firmware = release.directory(home);
         String libs = context.getApplicationInfo().nativeLibraryDir;
         String lastError = null;
         File socketPath = local == null ? null : new File(home, "ipsw-" + UUID.randomUUID().toString().substring(0, 12) + ".sock");
         try (ParcelFileDescriptor fd = local == null ? null : context.getContentResolver().openFileDescriptor(local, "r")) {
+            // A new system's slot directory does not exist before its first install.
+            if (!home.isDirectory() && !home.mkdirs() && !home.isDirectory())
+                throw new IOException("Cannot create " + home);
             if (local != null && fd == null) throw new IOException("Cannot open local IPSW");
             ProcessBuilder b = new ProcessBuilder(Pin.wrap(libs + "/libfwprep.so", "install",
                     "-firmware", firmware.getPath(),
@@ -142,6 +147,7 @@ final class FirmwareInstall {
                 b.command().add("-build");
                 b.command().add(release.build);
             }
+            if (!device.latest()) Collections.addAll(b.command(), "-version", device.version);
             if (upgrade != null) b.command().add("-upgrade");
             if (fd != null) {
                 try { Os.lseek(fd.getFileDescriptor(), 0, OsConstants.SEEK_SET); }
@@ -193,7 +199,10 @@ final class FirmwareInstall {
                 if (local == null) cleanupMarker(firmware).createNewFile();
                 if (!staging.renameTo(root)) throw new IOException("cannot rename " + staging);
             }
+            if (device.iphone()) PhoneSystems.finishedInstall(context, release.build);
             finishCleanup(release, firmware, tree);
+            if (upgrade != null && device.iphone())
+                PhoneSystems.afterUpgrade(context, home, release.build);
             status.done = total();
             status.phase = Phase.DONE;
             Log.i(TAG, "firmware installed");
@@ -299,6 +308,12 @@ final class FirmwareInstall {
 
     /** Deletes a file or a tree, not following links; also Kernel.finishDeleting's. */
     static boolean deleteTree(File f) {
+        return deleteTree(f, null);
+    }
+
+    /** Deletes [f] recursively and reports bytes of regular files as they are removed. */
+    static boolean deleteTree(File f, java.util.function.LongConsumer progress) {
+        long bytes = 0;
         if (f.isDirectory() && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
             // A directory iOS made read-only in a root that booted: the app owns it all the same.
             if (!f.canWrite() || !f.canExecute() || !f.canRead()) {
@@ -307,8 +322,12 @@ final class FirmwareInstall {
                 f.setExecutable(true, true);
             }
             File[] all = f.listFiles();
-            if (all != null) for (File c : all) deleteTree(c);
+            if (all != null) for (File c : all) deleteTree(c, progress);
+        } else if (f.isFile()) {
+            bytes = f.length();
         }
-        return f.delete() || !f.exists();
+        boolean gone = f.delete() || !f.exists();
+        if (gone && progress != null && bytes > 0) progress.accept(bytes);
+        return gone;
     }
 }

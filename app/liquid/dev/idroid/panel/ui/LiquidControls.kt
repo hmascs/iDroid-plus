@@ -5,6 +5,7 @@ package dev.idroid.panel.ui
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,6 +25,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -90,9 +92,19 @@ fun Spinner(size: Dp, color: Color, modifier: Modifier = Modifier) =
     GlasmioActivityIndicator(modifier = modifier, color = color, size = size)
 
 @Composable
-fun ActionBar(title: String, detail: String, action: String, onAction: () -> Unit) {
+fun ActionBar(title: String, detail: String, action: String, onAction: () -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val stacked = maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.3f
     GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp), frostRadius = 18.dp) {
-        Row(
+        if (stacked) Column(
+            Modifier.fillMaxWidth().padding(start = 20.dp, top = 10.dp, end = 16.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(title, style = Type.section)
+                Text(detail, style = Type.footnote)
+            }
+            CapsuleButton(action, Modifier.fillMaxWidth(), onClick = onAction)
+        } else Row(
             Modifier.fillMaxWidth().padding(start = 20.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,

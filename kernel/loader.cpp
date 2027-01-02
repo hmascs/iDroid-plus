@@ -476,18 +476,30 @@ IOSCache ios_cache() {
       0x20, 0x31, 0xcc, 0x2c, 0xa3, 0x38, 0x37, 0x4f, 0xac, 0x86, 0xd0, 0x4d, 0x7e, 0x4b, 0x2b, 0x5c};
   static constexpr uint8_t kPhone273[] = {
       0x00, 0xbb, 0x62, 0x47, 0x29, 0x36, 0x3b, 0x1c, 0xa0, 0xfa, 0xbf, 0x66, 0x03, 0x31, 0x6e, 0xe8};
-  // iPhone 14 Plus has distinct main UUIDs. Its compositor and audio
-  // subcaches match iPhone 14 for these builds (fwprep/phone_profiles.go).
-  static constexpr uint8_t kPlus272[] = {
-      0x50, 0x31, 0x7d, 0x8e, 0xdd, 0x1b, 0x32, 0x26, 0x98, 0x5d, 0xf0, 0x60, 0x33, 0x3c, 0xf2, 0xb0};
-  static constexpr uint8_t kPlus273[] = {
-      0xbf, 0x6e, 0xaa, 0xa4, 0x39, 0x06, 0x38, 0x73, 0x85, 0x46, 0xac, 0x11, 0x72, 0xba, 0xa0, 0x88};
+  // The other supported iPhone models have distinct main UUIDs; their
+  // compositor and audio subcaches follow these two layouts (fwprep/phone_profiles.go).
+  static constexpr uint8_t kPhone272Models[][16] = {
+      {0x50, 0x31, 0x7d, 0x8e, 0xdd, 0x1b, 0x32, 0x26, 0x98, 0x5d, 0xf0, 0x60, 0x33, 0x3c, 0xf2, 0xb0}, // iPhone14,8
+      {0x92, 0x16, 0xd7, 0x1d, 0x64, 0x58, 0x3b, 0x30, 0xb7, 0x7b, 0xb7, 0x36, 0x78, 0xdd, 0xa7, 0xe3}, // iPhone14,3
+      {0xd0, 0x20, 0x1b, 0x0c, 0x89, 0xbd, 0x38, 0x68, 0xb8, 0x0b, 0x8c, 0x62, 0x8d, 0x0e, 0x95, 0x54}, // iPhone14,6
+      {0x15, 0x1c, 0x62, 0x8e, 0x9a, 0x73, 0x3f, 0x69, 0xbd, 0x30, 0x3f, 0xa1, 0xfa, 0xf4, 0x75, 0xd8}, // iPhone15,2
+      {0xc1, 0xe5, 0x79, 0x89, 0x67, 0x3e, 0x3d, 0xd3, 0x87, 0x46, 0x4e, 0x4a, 0xf5, 0xaa, 0x8f, 0x06}, // iPhone15,3
+  };
+  static constexpr uint8_t kPhone273Models[][16] = {
+      {0xbf, 0x6e, 0xaa, 0xa4, 0x39, 0x06, 0x38, 0x73, 0x85, 0x46, 0xac, 0x11, 0x72, 0xba, 0xa0, 0x88}, // iPhone14,8
+      {0xa5, 0xdf, 0x74, 0x08, 0xf3, 0x6f, 0x34, 0x8c, 0x9c, 0x4b, 0x85, 0x72, 0x55, 0x2a, 0x1c, 0xda}, // iPhone14,3
+      {0xe5, 0x3c, 0xa3, 0xbf, 0x77, 0x54, 0x32, 0x91, 0x92, 0x39, 0x70, 0xb8, 0x84, 0x29, 0xd3, 0xf6}, // iPhone14,6
+      {0x9a, 0x6c, 0x5f, 0xc6, 0xa1, 0x16, 0x3d, 0xce, 0xb8, 0x2e, 0xd8, 0xe3, 0xf6, 0x24, 0x71, 0xac}, // iPhone15,2
+      {0xd9, 0x25, 0x59, 0x24, 0x30, 0x5f, 0x35, 0xdd, 0xb9, 0xc5, 0x19, 0xdc, 0x56, 0x05, 0xe8, 0x25}, // iPhone15,3
+  };
   static constexpr uint8_t kPad272[] = {
       0xa9, 0xb5, 0xc4, 0x9d, 0xec, 0x3a, 0x39, 0x07, 0x9f, 0x12, 0x6f, 0xb7, 0x34, 0xda, 0x05, 0xa1};
-  if (memcmp(g_cache.uuid, kPhone272, sizeof kPhone272) == 0 ||
-      memcmp(g_cache.uuid, kPlus272, sizeof kPlus272) == 0) return IOSCache::phone272;
-  if (memcmp(g_cache.uuid, kPhone273, sizeof kPhone273) == 0 ||
-      memcmp(g_cache.uuid, kPlus273, sizeof kPlus273) == 0) return IOSCache::phone273;
+  if (memcmp(g_cache.uuid, kPhone272, sizeof kPhone272) == 0) return IOSCache::phone272;
+  for (const auto& id : kPhone272Models)
+    if (memcmp(g_cache.uuid, id, sizeof id) == 0) return IOSCache::phone272;
+  if (memcmp(g_cache.uuid, kPhone273, sizeof kPhone273) == 0) return IOSCache::phone273;
+  for (const auto& id : kPhone273Models)
+    if (memcmp(g_cache.uuid, id, sizeof id) == 0) return IOSCache::phone273;
   if (memcmp(g_cache.uuid, kPad272, sizeof kPad272) == 0) return IOSCache::pad272;
   return IOSCache::other;
 }
@@ -527,7 +539,7 @@ void restore_metal_compositor() {
 // this process's copy of the pages. Nothing of the firmware is in ikernel for it. The file
 // must be this cache's, by the UUID in the cache's header; a root without one (prepared
 // before fwprep kept it) stays as it is, drawn on the CPU. Where the window server is kept
-// from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), the words are
+// from the GPU (--gpu-not backboardd: a GPU that draws for the apps alone), a watch's words are
 // those of fwprep's second file, which has all but the window server's (appsRestoreFile).
 // With software compositing, idroid-cpu supplies this cache's fallbacks;
 // for a phone process without Metal, idroid-cpu-apps supplies app fallbacks. idroid-always is
@@ -1332,9 +1344,12 @@ void map_shared_cache(const char* guest_dir) {
   if (g_cache_metal) {
     // An iPad's QuartzCore is the phone's, at the phone's addresses (restore_metal_compositor
     // looks before it writes). macOS has no CPU-only QuartzCore patches to undo.
-    if (identity::ios()) restore_metal_compositor();
+    if (identity::ios() && !identity::older()) restore_metal_compositor();
+    // needs_metal() leaves iOS's own window server out where it is kept from the GPU; the
+    // programs that are not need CAMetalContextCreate back, one of its two patches.
     else if (!identity::mac())
-      apply_cache_words(host, gpu::kept_from("backboardd") ? "idroid-restore-apps" : "idroid-restore");
+      apply_cache_words(host, gpu::kept_from("backboardd") && !identity::ios() ? "idroid-restore-apps"
+                                                                               : "idroid-restore");
   }
   // Even GPU-backed extensions send their snapshots to the CPU window server.
   if (identity::ios() && (!gpu::present() || gpu::kept_from("backboardd"))) {

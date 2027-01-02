@@ -232,6 +232,39 @@ func TestDataImport(t *testing.T) {
 	check("root/private/preboot/firmware.dmg", "NEVER EXPORT")
 }
 
+func TestCheckInstalledModelSpoofedAirIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name, machine, board string
+		models               map[string]bool
+	}{
+		{"air on D27", airModel, "D27AP", map[string]bool{phoneDevice: true, phonePlusDevice: false}},
+		{"air on D28", airModel, "D28AP", map[string]bool{phoneDevice: false, phonePlusDevice: true}},
+		{"air without board", airModel, "", map[string]bool{phoneDevice: false, phonePlusDevice: false}},
+		{"plus", phonePlusDevice, "D28AP", map[string]bool{phoneDevice: false, phonePlusDevice: true}},
+		{"14", phoneDevice, "D27AP", map[string]bool{phoneDevice: true, phonePlusDevice: false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, registryDir)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			lines := "machine=" + tc.machine + "\n"
+			if tc.board != "" {
+				lines += "board=" + tc.board + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, identityFile), []byte(lines), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for model, wantOK := range tc.models {
+				if err := checkInstalledModel(root, model); (err == nil) != wantOK {
+					t.Errorf("checkInstalledModel(%s) = %v, want ok %v", model, err, wantOK)
+				}
+			}
+		})
+	}
+}
+
 func TestDataPhoneIsolation(t *testing.T) {
 	t.Chdir(t.TempDir())
 	active := volumeFixture(t, "root", phone272Version, phone272Build)

@@ -417,7 +417,7 @@ int main() {
   });
   const auto unknown_op_acl = make_dict({
       {"dacl", der_bool(true)},
-      {"osgn", der_bool(true)},
+      {"ozz", der_bool(true)},
   });
   const auto prp_acl = make_dict({
       {"dacl", der_bool(true)},
@@ -465,7 +465,7 @@ int main() {
   }
 
   // Non-symmetric key types (anything other than kKeyTypeSym = 0) return kReturnUnsupported.
-  for (int64_t bad_kt : {int64_t{-1}, int64_t{1}, int64_t{4}}) {
+  for (int64_t bad_kt : {int64_t{-1}, int64_t{1}, int64_t{6}, int64_t{9}}) {
     const auto kt_create = make_dict({{"o", der_str("oc")}, {"bc", der_num(13)}, {"kt", der_num(bad_kt)}});
     check(ref_key_method(test_root(), 0, kt_create.data(), kt_create.size(), out, fixed_rng) == kReturnUnsupported,
           "non-symmetric key_type create returns kReturnUnsupported");
@@ -506,7 +506,7 @@ int main() {
     check(ref_key_method(test_root(), 0, prot_del.data(), prot_del.size(), out) == kReturnPolicyError,
           "delete on protected-odel blob is refused with kReturnPolicyError");
 
-    const auto oe_plus_unknown_acl = make_dict({{"oe", der_bool(true)}, {"osgn", der_bool(true)}});
+    const auto oe_plus_unknown_acl = make_dict({{"oe", der_bool(true)}, {"ozz", der_bool(true)}});
     auto unknown_blob = craft_blob(10, make_ed_with_acl(oe_plus_unknown_acl), 0x37);
     const auto unknown_enc =
         make_dict({{"o", der_str("oe")}, {"rk", unknown_blob}, {"d", der_data(symkey)}});
@@ -565,7 +565,7 @@ int main() {
     check(ref_key_method(test_root(), 0, akpu_del.data(), akpu_del.size(), out) == kReturnNotFound,
           "delete on akpu blob is refused with kReturnNotFound");
 
-    auto ec_blob = craft_blob(10, ed_empty, 0x39, 4);
+    auto ec_blob = craft_blob(10, ed_empty, 0x39, 6);
     const auto ec_del = make_dict({{"o", der_str("odel")}, {"rk", ec_blob}});
     check(ref_key_method(test_root(), 0, ec_del.data(), ec_del.size(), out) == kReturnUnsupported,
           "delete on non-symmetric key_type blob returns kReturnUnsupported");
@@ -789,7 +789,7 @@ int main() {
         all_trunc_bad && ref_key_method(test_root(), 0, create_req.data(), sz, out, fixed_rng) == kReturnBadArgument;
   check(all_trunc_bad, "every truncated DER request is rejected with kReturnBadArgument");
 
-  const auto unknown_op = make_dict({{"o", der_str("osgn")}});
+  const auto unknown_op = make_dict({{"o", der_str("ozz")}});
   check(ref_key_method(test_root(), 0, unknown_op.data(), unknown_op.size(), out) == kReturnUnsupported,
         "unknown ref-key operation returns kReturnUnsupported");
 
@@ -1033,6 +1033,226 @@ int main() {
     check(ref_key_method(test_root(), 0, create.data(), create.size(), rout, fixed_rng, false,
                          true, &reg) == kReturnNotFound,
           "registry: recreating a revoked key id is refused");
+  }
+
+  // 6.4 Exact selector-43 requests captured from akd/ctkd during Apple Account sign-in
+  //     (tians/iDroid#5670 and #2377): 33-byte osko UIK bump and 132-byte oc kt=4 with ACL.
+  {
+    static const uint8_t captured_osko[] = {
+        0x31, 0x1f, 0x30, 0x09, 0x0c, 0x01, 0x6f, 0x0c, 0x04, 0x6f, 0x73, 0x6b, 0x6f, 0x30, 0x08,
+        0x0c, 0x03, 0x73, 0x6b, 0x6f, 0x02, 0x01, 0x01, 0x30, 0x08, 0x0c, 0x03, 0x73, 0x6b, 0x74,
+        0x02, 0x01, 0x02,
+    };
+    std::vector<uint8_t> osko_out;
+    check(ref_key_method(test_root(), 0, captured_osko, sizeof captured_osko, osko_out) ==
+              kReturnSuccess && osko_out.empty(),
+          "capture: 33-byte osko UIK bump succeeds with empty reply");
+
+    static const uint8_t captured_oc_kt4[] = {
+        0x31, 0x81, 0x81,
+        0x30, 0x18, 0x0c, 0x04, 'a', 'c', 'm', 'h', 0x04, 0x10,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+        0x30, 0x06, 0x0c, 0x02, 'a', 'g', 0x30, 0x00,
+        0x30, 0x07, 0x0c, 0x02, 'b', 'c', 0x02, 0x01, 0x0a,
+        0x30, 0x42, 0x0c, 0x02, 'e', 'd', 0x31, 0x3c, 0x30, 0x3a, 0x0c, 0x03, 'a', 'c', 'l',
+        0x31, 0x33,
+        0x30, 0x08, 0x0c, 0x03, 'o', 'c', 'k', 0x01, 0x01, 0x01,
+        0x30, 0x09, 0x0c, 0x04, 'o', 'd', 'e', 'l', 0x01, 0x01, 0x01,
+        0x30, 0x09, 0x0c, 0x04, 'o', 's', 'g', 'n', 0x01, 0x01, 0x01,
+        0x30, 0x07, 0x0c, 0x02, 'o', 'a', 0x01, 0x01, 0x01,
+        0x30, 0x08, 0x0c, 0x03, 'o', 'k', 'd', 0x01, 0x01, 0x01,
+        0x30, 0x07, 0x0c, 0x02, 'k', 't', 0x02, 0x01, 0x04,
+        0x30, 0x07, 0x0c, 0x01, 'o', 0x0c, 0x02, 'o', 'c',
+    };
+    std::vector<uint8_t> ec_blob;
+    check(ref_key_method(test_root(), 0, captured_oc_kt4, sizeof captured_oc_kt4, ec_blob,
+                         fixed_rng) == kReturnSuccess,
+          "capture: 132-byte oc kt=4 with acmh/ag/ACL succeeds");
+    ParsedRefKey captured_rk;
+    check(parse_ref_key_blob({ec_blob.data(), ec_blob.size()}, captured_rk) == kReturnSuccess &&
+              captured_rk.key_type == kKeyTypeEcP256 && captured_rk.key_class == 10 &&
+              captured_rk.pub.len == 32,
+          "capture: created kt=4 blob has class 10, compact pub and kid");
+    DerView inner_rk, kid_der, kid_bytes;
+    check(dict_find({ec_blob.data(), ec_blob.size()}, "rk", inner_rk) &&
+              dict_find(inner_rk, "kid", kid_der) &&
+              read_exact_tlv(kid_der, kTagOctet, kid_bytes) && kid_bytes.len == 16,
+          "capture: blob carries the 16-byte kid field AppleKeyStore.framework reads");
+    std::vector<uint8_t> digest32(32, 0x5a);
+    static const uint8_t captured_oc_no_acl_63[] = {
+        0x31, 0x3d,
+        0x30, 0x18, 0x0c, 0x04, 'a', 'c', 'm', 'h', 0x04, 0x10,
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
+        0x30, 0x06, 0x0c, 0x02, 'a', 'g', 0x30, 0x00,
+        0x30, 0x07, 0x0c, 0x02, 'b', 'c', 0x02, 0x01, 0x0b,
+        0x30, 0x07, 0x0c, 0x02, 'k', 't', 0x02, 0x01, 0x04,
+        0x30, 0x07, 0x0c, 0x01, 'o', 0x0c, 0x02, 'o', 'c',
+    };
+    std::vector<uint8_t> ec_no_acl_blob;
+    check(ref_key_method(test_root(), 0, captured_oc_no_acl_63,
+                         sizeof captured_oc_no_acl_63, ec_no_acl_blob, fixed_rng) ==
+              kReturnSuccess,
+          "capture: 63-byte oc kt=4 class 11 with acmh/ag and no ed succeeds");
+    ParsedRefKey no_acl_rk;
+    check(parse_ref_key_blob({ec_no_acl_blob.data(), ec_no_acl_blob.size()}, no_acl_rk) ==
+              kReturnSuccess &&
+              no_acl_rk.key_type == kKeyTypeEcP256 && no_acl_rk.key_class == 11 &&
+              no_acl_rk.pub.len == 32 && no_acl_rk.ed.len == 0,
+          "capture: no-ACL kt=4 blob keeps class 11, compact pub and empty ed");
+    std::vector<uint8_t> no_acl_sig;
+    const auto no_acl_sign = make_dict({{"o", der_str("osgn")},
+                                        {"rk", ec_no_acl_blob},
+                                        {"d", der_data(digest32)}});
+    check(ref_key_method(test_root(), 0, no_acl_sign.data(), no_acl_sign.size(), no_acl_sig,
+                         fixed_rng) == kReturnSuccess,
+          "capture: osgn on no-ACL kt=4 class 11 key succeeds");
+
+    const auto sign_req = make_dict({{"o", der_str("osgn")},
+                                     {"rk", ec_blob},
+                                     {"d", der_data(digest32)}});
+    std::vector<uint8_t> signed_out;
+    check(ref_key_method(test_root(), 0, sign_req.data(), sign_req.size(), signed_out, fixed_rng) ==
+              kReturnSuccess,
+          "capture: osgn on captured-ACL kt=4 key succeeds");
+  }
+
+  // 6.5 Software EC (P-256) ref-keys used by ctkd/akd: oc, osgn, ock, ovk, oskc, osko.
+  {
+    const auto ec_acl = make_dict({
+        {"dacl", der_bool(true)},
+        {"oa", der_bool(true)},
+        {"osgn", der_bool(true)},
+        {"ock", der_bool(true)},
+        {"odel", der_bool(true)},
+        {"ovk", der_bool(true)},
+        {"oskc", der_bool(true)},
+    });
+    const auto ec_create = make_dict({{"o", der_str("oc")},
+                                      {"bc", der_num(10)},
+                                      {"kt", der_num(kKeyTypeEcP256)},
+                                      {"ed", make_ed_with_acl(ec_acl)}});
+    std::vector<uint8_t> blob1, blob2;
+    g_rng_seed = 0x51;
+    check(ref_key_method(test_root(), 0, ec_create.data(), ec_create.size(), blob1, fixed_rng) ==
+              kReturnSuccess,
+          "ec: create kt=4 ref-key succeeds");
+    g_rng_seed = 0x52;
+    check(ref_key_method(test_root(), 0, ec_create.data(), ec_create.size(), blob2, fixed_rng) ==
+              kReturnSuccess,
+          "ec: create second kt=4 ref-key succeeds");
+
+    ParsedRefKey rk1, rk2;
+    check(parse_ref_key_blob({blob1.data(), blob1.size()}, rk1) == kReturnSuccess &&
+              rk1.key_type == kKeyTypeEcP256 && rk1.pub.len == 32 && rk1.pd.data != nullptr,
+          "ec: blob parses with 32-byte compact pub and sealed pd");
+    check(parse_ref_key_blob({blob2.data(), blob2.size()}, rk2) == kReturnSuccess &&
+              rk2.key_type == kKeyTypeEcP256,
+          "ec: second blob parses");
+
+    const auto osko = make_dict({{"o", der_str("osko")}, {"sko", der_num(1)}, {"skt", der_num(2)}});
+    check(ref_key_method(test_root(), 0, osko.data(), osko.size(), out) == kReturnSuccess && out.empty(),
+          "ec: osko sko=1 skt=2 succeeds with empty reply");
+    const auto osko_bad = make_dict({{"o", der_str("osko")}, {"sko", der_num(1)}, {"skt", der_num(9)}});
+    check(ref_key_method(test_root(), 0, osko_bad.data(), osko_bad.size(), out) == kReturnUnsupported,
+          "ec: osko with unsupported skt returns Unsupported");
+
+    std::vector<uint8_t> digest(32);
+    for (size_t i = 0; i < digest.size(); ++i) digest[i] = static_cast<uint8_t>(i * 7 + 3);
+    const auto osgn = make_dict({{"o", der_str("osgn")}, {"rk", blob1}, {"d", der_data(digest)}});
+    std::vector<uint8_t> sig_wrapped;
+    check(ref_key_method(test_root(), 0, osgn.data(), osgn.size(), sig_wrapped, fixed_rng) ==
+              kReturnSuccess,
+          "ec: osgn signs digest");
+    DerView sig_der;
+    check(read_exact_tlv({sig_wrapped.data(), sig_wrapped.size()}, kTagOctet, sig_der),
+          "ec: osgn output is OCTET STRING");
+    bool sig_ok = false;
+    if (sig_der.len != 0) {
+      ec::Fp f;
+      f.init();
+      uint8_t pub65[65];
+      sig_ok = ec::expand_public_key(f, rk1.pub.data, rk1.pub.len, pub65) &&
+               ec::verify_digest(f, ec::p256_order(), pub65, digest.data(), digest.size(),
+                                 std::vector<uint8_t>(sig_der.data, sig_der.data + sig_der.len));
+    }
+    check(sig_ok, "ec: osgn signature verifies against blob public key");
+
+    const auto ovk = make_dict({{"o", der_str("ovk")}, {"rk", blob1}});
+    check(ref_key_method(test_root(), 0, ovk.data(), ovk.size(), out) == kReturnSuccess,
+          "ec: ovk accepts matching pub/pd");
+
+    std::vector<uint8_t> pub2_der;
+    write_octet(pub2_der, rk2.pub.data, rk2.pub.len);
+    const auto ock_a = make_dict({{"o", der_str("ock")}, {"rk", blob1}, {"pub", pub2_der}});
+    std::vector<uint8_t> shared_a, shared_b;
+    check(ref_key_method(test_root(), 0, ock_a.data(), ock_a.size(), shared_a, fixed_rng) ==
+              kReturnSuccess,
+          "ec: ock computes shared secret");
+    std::vector<uint8_t> pub1_der;
+    write_octet(pub1_der, rk1.pub.data, rk1.pub.len);
+    const auto ock_b = make_dict({{"o", der_str("ock")}, {"rk", blob2}, {"pub", pub1_der}});
+    check(ref_key_method(test_root(), 0, ock_b.data(), ock_b.size(), shared_b, fixed_rng) ==
+              kReturnSuccess,
+          "ec: peer ock computes shared secret");
+    DerView sa, sb;
+    check(read_exact_tlv({shared_a.data(), shared_a.size()}, kTagOctet, sa) && sa.len == 32 &&
+              read_exact_tlv({shared_b.data(), shared_b.size()}, kTagOctet, sb) && view_eq(sa, sb),
+          "ec: both sides derive the same 32-byte ECDH secret");
+  }
+
+  // 7. Legacy aks.key compatibility: AES-KW/KWP wrapping and IDR2 ref-key ciphertexts.
+  {
+    uint8_t mk[kMasterKeySize];
+    for (size_t i = 0; i < sizeof mk; ++i) mk[i] = static_cast<uint8_t>(0x40 + i);
+    set_master_key_for_test(mk);
+    const uint64_t key = 0x0102030405060708ull;
+    std::vector<uint8_t> wrapped;
+    check(legacy_wrap_key(3, 8, reinterpret_cast<const uint8_t*>(&key), sizeof key, wrapped) ==
+              kReturnSuccess && wrapped.size() == sizeof key + 8,
+          "legacy wrap uses AES-KW (key length + 8)");
+    std::vector<uint8_t> unwrapped;
+    check(legacy_unwrap_key(3, 8, wrapped.data(), wrapped.size(), unwrapped) == kReturnSuccess &&
+              unwrapped.size() == sizeof key &&
+              memcmp(unwrapped.data(), &key, sizeof key) == 0,
+          "legacy unwrap recovers wrapped class key");
+    std::vector<uint8_t> wrong;
+    check(legacy_unwrap_key(3, 9, wrapped.data(), wrapped.size(), wrong) != kReturnSuccess,
+          "legacy unwrap rejects another class");
+
+    const auto create_legacy = make_dict({{"o", der_str("oc")},
+                                          {"bc", der_num(10)},
+                                          {"kt", der_num(0)},
+                                          {"ed", ed_empty}});
+    std::vector<uint8_t> blob;
+    g_rng_seed = 0x44;
+    check(ref_key_method(test_root(), 0, create_legacy.data(), create_legacy.size(), blob,
+                         fixed_rng) == kReturnSuccess,
+          "legacy compat: create ref-key with master key");
+    const std::vector<uint8_t> plain = {9, 8, 7, 6};
+    const auto enc = make_dict({{"o", der_str("oe")},
+                                {"rk", blob},
+                                {"d", der_data(plain)}});
+    std::vector<uint8_t> cipher;
+    check(ref_key_method(test_root(), 0, enc.data(), enc.size(), cipher, fixed_rng) ==
+              kReturnSuccess,
+          "legacy compat: encrypt ref-key payload");
+    DerView env;
+    check(read_exact_tlv({cipher.data(), cipher.size()}, kTagOctet, env) && env.len >= 4 &&
+              crypto::load_le32(env.data) == kRefCipherMagic,
+          "legacy compat: ref-key ciphertext uses IDR2 envelope");
+    const auto dec = make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", cipher}});
+    std::vector<uint8_t> opened;
+    check(ref_key_method(test_root(), 0, dec.data(), dec.size(), opened, fixed_rng) ==
+              kReturnSuccess,
+          "legacy compat: decrypt IDR2 ref-key payload");
+    DerView opened_view;
+    check(read_exact_tlv({opened.data(), opened.size()}, kTagOctet, opened_view) &&
+              opened_view.len == plain.size() &&
+              memcmp(opened_view.data, plain.data(), plain.size()) == 0,
+          "legacy compat: decrypted plaintext matches");
+    reset_master_key_for_test();
   }
 
   if (failures) {

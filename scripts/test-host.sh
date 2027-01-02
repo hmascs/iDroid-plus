@@ -15,6 +15,7 @@ sh tests/host/triagelogtest.sh
 # original execution order, and locktest stays last at run time because callers
 # check its final "done" line.
 PREBUILT_TESTS="
+  biometrictest
   bluetoothaudiotest
   bluetoothtest
   bsdlocktest
@@ -61,6 +62,7 @@ PREBUILT_TESTS="
   sysvsemtest
   sysvshmtest
   stattest
+  storetest
   surfaceexittest
   threadinfotest
   torchtest
@@ -91,11 +93,13 @@ HOST_TESTS="
   bsdproctest
   procstatparsetest
   backlighttest
+  storehookarm64test
   xattrtest
   pkgspawntest
   bundletest
   bluetoothtest
   bluetoothaudiotest
+  biometrictest
   audiolinktest
   panelresendtest
   torchtest
@@ -338,6 +342,8 @@ if [ -x "$CXX" ]; then
   link_test bsdifmibtest   tests/host/bsdifmibtest.cpp kernel/bsd_if.cpp "$OBJ/device_id.o" "$OBJ/darwin.o"
   link_test stattest       tests/host/stattest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
   link_test xattrtest      tests/host/xattrtest.cpp "$OBJ/darwin.o" "$OBJ/path.o"
+  link_test storehookarm64test tests/host/storehookarm64test.cpp
+  link_test storetest      tests/host/storetest.cpp
   link_test pkgspawntest  tests/host/pkgspawntest.cpp
   link_test bundletest     tests/host/bundletest.cpp "$OBJ/darwin.o" "$OBJ/path.o" "$OBJ/log.o"
   link_test fileporttest   -Wl,-z,separate-code -Wl,--wrap=open,--wrap=getpid tests/host/fileporttest.cpp "$OBJ/fileport.o" "$OBJ/ipc.o" "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
@@ -416,6 +422,7 @@ if [ -x "$CXX" ]; then
   link_test akscryptotest  tests/host/akscryptotest.cpp
   link_test acmtest        tests/host/acmtest.cpp
   link_test septest        tests/host/septest.cpp
+  link_test biometrictest  tests/host/biometrictest.cpp
   link_test amfitest       tests/host/amfitest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test commpagetest   tests/host/commpagetest.cpp "$OBJ/commpage.o" "$OBJ/counter.o"
   link_test countertest    tests/host/countertest.cpp "$OBJ/counter.o"
@@ -546,6 +553,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/xattrtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/xattrtest.cpp kernel/darwin.cpp kernel/path.cpp -o build/host/xattrtest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/storehookarm64test ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/storehookarm64test.cpp -o build/host/storehookarm64test
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/pkgspawntest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
@@ -761,6 +772,10 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/septest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/septest.cpp -o build/host/septest
+fi
+if [ "$TARGET" = local ] && [ ! -x build/host/biometrictest ]; then
+  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
+    tests/host/biometrictest.cpp -o build/host/biometrictest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/amfitest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \

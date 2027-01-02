@@ -143,7 +143,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         fun points(n: Int) = text(R.string.phone_points_short, n)
         add(Section(
             header = text(R.string.phone_display),
-            items = listOf(
+            items = listOfNotNull(
                 ChoiceItem(
                     text(R.string.phone_zoom),
                     when (now.requestedWidth) {
@@ -155,7 +155,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                     widths.indexOf(now.requestedWidth),
                     note = text(R.string.phone_zoom_detail),
                     keywords = "zoom points display size resolution 缩放 显示大小 分辨率",
-                ) { prefs.edit().putInt(PhoneDisplay.WIDTH, widths[it]).apply(); a.changed() },
+                ) { prefs.edit().putInt(PhoneDisplay.WIDTH, widths[it]).apply(); a.changed() }.takeIf { !Device.olderIOS(a) },
                 ChoiceItem(
                     text(R.string.phone_quality),
                     if (now.quality == PhoneDisplay.AUTO) "$auto · ${now.scale}×" else "${now.scale}×",
@@ -177,7 +177,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                         text(R.string.settings_dynamic_island), names[at], { names.map { Option(it) } }, at,
                         keywords = "dynamic island notch cutout live activity 灵动岛 刘海 遮挡 实时活动",
                     ) { panel.edit().putString(Kernel.DYNAMIC_ISLAND, islands[it]).apply(); a.changed() }
-                },
+                }.takeIf { !Device.olderIOS(a) },
             ),
         ))
         fun switch(title: Int, footer: Int, store: SharedPreferences, key: String, keywords: String) = add(Section(
@@ -189,7 +189,7 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
         ))
         offersImmersive = offersImmersive || Device.offersImmersive(a)
         // The iPhone 14's own size stays as it is.
-        if (offersImmersive && now.requestedWidth != PhoneDisplay.IPHONE_14) switch(
+        if (offersImmersive && now.requestedWidth != PhoneDisplay.IPHONE_14 && !Device.olderIOS(a)) switch(
             R.string.phone_immersive, R.string.phone_immersive_detail, prefs, PhoneDisplay.IMMERSIVE,
             "tall screen immersive aspect black bars 全屏 黑边",
         )
@@ -238,14 +238,14 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
 
     private fun brightness(device: Device) = Section(
         header = text(R.string.panel_brightness),
-        footer = text(R.string.panel_guest_detail).takeIf { device == Device.PHONE },
+        footer = text(R.string.panel_guest_detail).takeIf { device.iphone() },
         items = buildList {
             add(SwitchItem(text(R.string.panel_brightness_follow), WindowBrightness.follows(a), "auto screen 自动亮度 屏幕") {
                 WindowBrightness.follow(a, it)
                 a.changed()
             })
             add(CustomItem(text(R.string.panel_brightness), "brightness screen 亮度 屏幕") { Brightness() })
-            if (device == Device.PHONE)
+            if (device.iphone())
                 add(switch(R.string.panel_guest, WindowBrightness.GUEST, keywords = "guest brightness dim 调光") {
                     MainActivity.refreshBrightnessFromPrefs()
                 })
@@ -298,46 +298,64 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                 PerformanceOverlay.setEnabled(a, it)
                 a.changed()
             },
-        )))
-        // Chosen in the guide, where the GPU could not draw for iOS: turned off from here.
-        val cpu = Gpu.cpuChosen(a)
-        offersCpu = offersCpu || cpu
-        if (offersCpu) add(Section(
-            // What it takes on an iPhone: 2x (Kernel.boot) and Reduce Transparency
-            // (Locales.reduceTransparency); the quality above stays the GPU's.
-            footer = if (device == Device.PHONE) text(R.string.settings_cpu_rendering_lighter)
-                else words(R.string.settings_cpu_rendering_detail),
-            items = listOf(
-                SwitchItem(text(R.string.settings_cpu_rendering), cpu, "cpu software gpu 软件 渲染 显卡") {
-                    Gpu.chooseCpu(a, it)
-                    a.changed()
-                },
-            ),
+        ), header = text(R.string.settings_graphics_performance)))
+
+        // Both compatibility switches render the guest in a safer way; keep them together.
+        val compatibility = buildList {
+            if (device.ios()) add(SwitchItem(
+                text(R.string.settings_renderbox_gpu), Gpu.renderBoxGpuEnabled(a),
+                "swiftui renderbox gpu blank white empty text font 空白 白屏 字体 文字 渲染",
+            ) {
+                Gpu.setRenderBoxGpu(a, it)
+                a.changed()
+            })
+            val cpu = Gpu.cpuChosen(a)
+            offersCpu = offersCpu || cpu
+            if (offersCpu) add(SwitchItem(
+                text(R.string.settings_cpu_rendering), cpu, "cpu software gpu 软件 渲染 显卡",
+            ) {
+                Gpu.chooseCpu(a, it)
+                a.changed()
+            })
+        }
+        if (compatibility.isNotEmpty()) add(Section(
+            compatibility,
+            header = text(R.string.settings_render_compatibility),
+            footer = listOfNotNull(
+                if (device.ios()) text(R.string.settings_renderbox_gpu_detail) else null,
+                if (offersCpu) {
+                    if (device.iphone()) text(R.string.settings_cpu_rendering_lighter)
+                    else words(R.string.settings_cpu_rendering_detail)
+                } else null,
+            ).joinToString("\n\n").ifEmpty { null },
         ))
-        if (!Gpu.carriesBundledDriver(a)) return
-        val drivers = Gpu.driverModes(a)
-        val driver = drivers.indexOf(Gpu.DriverMode.current(a)).coerceAtLeast(0)
-        add(Section(
-            header = text(R.string.settings_advanced_graphics),
-            items = listOf(
-                ChoiceItem(
+
+        val bundled = Gpu.carriesBundledDriver(a)
+        val turnipCapable = Gpu.carriesTurnip(a)
+        if (!bundled && !turnipCapable) return
+        val advanced = buildList {
+            if (bundled) {
+                val drivers = Gpu.driverModes(a)
+                val driver = drivers.indexOf(Gpu.DriverMode.current(a)).coerceAtLeast(0)
+                add(ChoiceItem(
                     text(R.string.settings_gpu_driver), text(drivers[driver].label),
                     { drivers.map { Option(text(it.label)) } }, driver,
                     keywords = "gpu driver vulkan adreno mali mesa turnip panvk 骁龙 显卡 驱动",
-                ) { drivers[it].save(a); a.changed() },
-            ),
-        ))
-        if (!Gpu.carriesTurnip(a)) return
-        val turnip = Gpu.TurnipMode.current(a)
-        add(Section(
-            footer = text(R.string.settings_turnip_help),
-            items = listOf(
-                ChoiceItem(
+                ) { drivers[it].save(a); a.changed() })
+            }
+            if (turnipCapable) {
+                val turnip = Gpu.TurnipMode.current(a)
+                add(ChoiceItem(
                     text(R.string.settings_turnip_mode), text(turnip.label),
                     { Gpu.TurnipMode.entries.map { Option(text(it.label)) } }, turnip.ordinal,
                     keywords = "vulkan gpu ubwc sysmem 显卡 渲染 安全模式",
-                ) { Gpu.TurnipMode.entries[it].save(a); a.changed() },
-            ),
+                ) { Gpu.TurnipMode.entries[it].save(a); a.changed() })
+            }
+        }
+        add(Section(
+            advanced,
+            header = text(R.string.settings_advanced_graphics),
+            footer = if (turnipCapable) text(R.string.settings_turnip_help) else null,
         ))
     }
 

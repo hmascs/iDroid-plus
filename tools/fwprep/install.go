@@ -60,6 +60,7 @@ type firmwareSet struct {
 
 const (
 	phoneDevice  = "iPhone14,7"
+	phone18      = "iPhone14,7@18.6.2" // -device iPhone14,7 -version 18.6.2
 	macDevice    = "MacBookAir10,1"
 	tvDevice     = "AppleTV14,1"
 	visionDevice = "RealityDevice14,1"
@@ -75,7 +76,10 @@ var firmwares = map[string]firmwareSet{
 		deviceTree: "DeviceTree.n301ap.im4p", deviceTreeSize: 47079,
 	},
 	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, appCryptexImage, appCryptexSize, deviceTree, deviceTreeSize, "", 0},
-	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, "", 0},
+	// iOS 18.6.2 (22G100), the last iOS 18 for this iPhone. An experiment.
+	phone18: {9178153651, "043-19442-102.dmg.aea", 6979321856, "043-19195-102.dmg.aea", 1677721600,
+		"043-18958-102.dmg", 16777216, deviceTree, 50862, "", 0},
+	"Watch7,1": {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, "", 0},
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
 	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, "", 0},
 	// iPad mini (6th generation), Wi-Fi: iPadOS 27.2.1 (24B156), laid out as the phone's.
@@ -100,6 +104,13 @@ type phoneRelease struct {
 
 var phoneReleases = map[string]phoneRelease{
 	phoneBuild: {phoneVersion, phone273CacheUUID, firmwares[phoneDevice]},
+	// iOS 18.6.2 (22G100), the last iOS 18 for iPhone14,7: an older system beside 27.x.
+	phone18Build: {phone18Version, phone18CacheUUID, firmwareSet{
+		ipswSize: 9178153651, systemImage: "043-19442-102.dmg.aea", systemSize: 6979321856,
+		cryptexImage: "043-19195-102.dmg.aea", cryptexSize: 1677721600,
+		appCryptexImage: "043-18958-102.dmg", appCryptexSize: 16777216,
+		deviceTree: deviceTree, deviceTreeSize: 50862,
+	}},
 	phone272Build: {phone272Version, phoneCacheUUID, firmwareSet{
 		ipswSize: 11435790353, systemImage: "141-10327-223.dmg.aea", systemSize: 8388608000,
 		cryptexImage: "141-09773-235.dmg.aea", cryptexSize: 2415919104,
@@ -163,12 +174,12 @@ func installEntries(system bool, cacheDir string) entryFilter {
 }
 
 // Rebase and rewrite each subcache while its pages are still hot. Waiting for the
-// entire volume to be written can cost a second read of several GB on a phone.
-func installOptions(dest string, system bool, cacheDir string) extractOptions {
+// entire volume to be written can cost a second read of several GB on a phone. host are the
+// features of the device the cache is for.
+func installOptions(dest string, system bool, cacheDir string, host Options) extractOptions {
 	opts := extractOptions{filter: installEntries(system, cacheDir)}
 	if cacheDir != "" {
 		prefix := filepath.Join(dest, cacheDir) + "/"
-		host := HostOptions()
 		opts.afterWrite = func(path string) error {
 			if name, ok := strings.CutPrefix(path, prefix); ok && cacheFileName.MatchString(name) {
 				return prepareCacheFile(path, host, false)
@@ -238,10 +249,23 @@ func install(args []string) error {
 	upgrade := fl.Bool("upgrade", false, "copy the installed phone data into root.new")
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
-	build := fl.String("build", "", "target iPhone build (24B156 or 24C101, defaults to 24C101)")
+	build := fl.String("build", "", "target iPhone build (24B156, 24C101 or 22G100, defaults to 24C101)")
+	version := fl.String("version", "", "an older system of the device's (18.6.2, the same as -build 22G100)")
+	host := optionFlags(fl)
 	fl.Parse(args)
+	if *version != "" {
+		if *version != phone18Version || (*build != "" && *build != phone18Build) {
+			return fmt.Errorf("no firmware known for %s@%s (build %q)", *device, *version, *build)
+		}
+		*build = phone18Build
+	}
 	releases, phone := phoneProfiles[*device]
-	if phone && *build == "" {
+	if *version != "" {
+		if *version != phone18Version || (*build != "" && *build != phone18Build) {
+			return fmt.Errorf("no firmware known for %s@%s (build %q)", *device, *version, *build)
+		}
+		*build = phone18Build
+	} else if phone && *build == "" {
 		*build = phoneBuild
 	}
 	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
@@ -325,9 +349,9 @@ func install(args []string) error {
 		systemCache = iosCacheDir
 	}
 	if fw.ota != "" {
-		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptions(*root), progressBytes)
+		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptions(*root, *host), progressBytes)
 	} else {
-		err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
+		err = extract(im, "", *root, installOptions(*root, true, systemCache, *host), progressBytes)
 	}
 	im.Close()
 	if err != nil {
@@ -350,7 +374,7 @@ func install(args []string) error {
 			cryptexCache = macCacheDir
 		}
 		if err = mkdirInRoot(*root, cryptexRoot); err == nil {
-			err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
+			err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache, *host), progressBytes)
 		}
 		im.Close()
 		if err != nil {
@@ -429,7 +453,7 @@ func install(args []string) error {
 	if err := patchCache(cacheDir); err != nil {
 		return fmt.Errorf("shared cache: %w", err)
 	}
-	if HostOptions().NoLse {
+	if host.NoLse {
 		if err := rewriteLse(cacheDir); err != nil {
 			return fmt.Errorf("shared cache: %w", err)
 		}

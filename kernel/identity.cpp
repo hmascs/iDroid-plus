@@ -22,6 +22,7 @@ char g_root_machine[32] = "iPhone14,7";
 bool g_loaded = false;
 bool g_model_overridden = false;
 unsigned g_scale = 3;
+char g_release[16] = "27.2.0";
 
 void set(char* dst, size_t cap, const char* v) { snprintf(dst, cap, "%s", v); }
 
@@ -67,11 +68,18 @@ const Identity& get() {
     }
     line = nl ? nl + 1 : nullptr;
   }
+  // "Darwin Kernel Version 24.6.0: ..."
+  sscanf(g_id.kern_version, "Darwin Kernel Version %15[0-9.]", g_release);
   if (!g_id.panel_width || !g_id.panel_height || !g_id.panel_ppi) {
     Identity phone;
     g_id.panel_width = phone.panel_width, g_id.panel_height = phone.panel_height, g_id.panel_ppi = phone.panel_ppi;
   }
   return g_id;
+}
+
+const char* os_release() {
+  get();
+  return g_release;
 }
 
 unsigned display_scale() { return vision() ? 2 : g_scale; }
@@ -130,7 +138,11 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
   }
 
   char flags[48];
-  snprintf(flags, sizeof flags, "%s%s", dynamic_island ? " island" : "", touch_id ? " touch-id" : "");
+  // " touch-id2" invalidates caches written by earlier Touch ID builds, which still had
+  // Face ID's pearl node and so answered PearlIDCapability. The marker is only a cache key;
+  // the kernel now also hides pearl nodes whenever --touch-id is active.
+  snprintf(flags, sizeof flags, "%s%s", dynamic_island ? " island" : "",
+           touch_id ? " touch-id2" : "");
   char mode[96];
   if (!model_overridden()) {
     snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(), flags);
@@ -159,9 +171,11 @@ unsigned panel_ppi_for(unsigned width, unsigned height) {
   struct PanelSize { unsigned width, height, ppi; };
   static constexpr PanelSize kPanels[] = {
       {1080, 2340, 476},  // iPhone 12/13 mini, 360 x 780 pt
+      {750, 1334, 326},   // iPhone SE (2nd/3rd generation), 375 x 667 pt
       {1125, 2436, 458},  // iPhone X/XS/11 Pro, 375 x 812 pt
       {1170, 2532, 460},  // iPhone 12/13/14, 390 x 844 pt
-      {1170, 2556, 460},  // iPhone 14 Pro, 393 x 852 pt
+      {1170, 2556, 460},  // iPhone 12/13 Pro, 390 x 852 pt
+      {1179, 2556, 460},  // iPhone 14 Pro, 393 x 852 pt
       {1206, 2622, 460},  // iPhone 16 Pro/17, 402 x 874 pt
       {1284, 2778, 458},  // iPhone 12/13 Pro Max and 14 Plus, 428 x 926 pt
       {1290, 2796, 460},  // iPhone 14 Pro Max/15 Plus, 430 x 932 pt
@@ -206,5 +220,6 @@ bool vision() { get(); return strcmp(g_root_machine, "RealityDevice14,1") == 0; 
 bool mac() { get(); return strncmp(g_root_machine, "Mac", 3) == 0; }
 
 bool ios() { return phone() || strncmp(g_root_machine, "iPad", 4) == 0; }
+bool older() { return atoi(get().os_version) < 27 && ios(); }
 
 }  // namespace idroid::identity

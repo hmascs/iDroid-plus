@@ -122,6 +122,10 @@ class SetupActivity : ScreenActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (SystemDeletion.screen || SystemDeletion.running) {
+            finish()
+            return
+        }
         if (savedInstanceState?.containsKey("step") == true) {
             firstStep = false
             // By name, and not one of a version before the app's update.
@@ -391,7 +395,9 @@ class SetupActivity : ScreenActivity() {
             ) { if (d != chosen) choose(d) }
         }
         val more = RowItem(
-            getString(R.string.welcome_more), all.drop(shown.size).joinToString(" · ") { it.system },
+            getString(R.string.welcome_more), all.drop(shown.size).joinToString(" · ") {
+                if (it.latest()) it.system else "${it.system} ${it.version}"
+            },
             icon = Tile(Signs.More, Hue.Grey), mark = Mark.NEXT,
         ) { allSystems = true }
         val note = getString(R.string.welcome_note)
@@ -427,11 +433,14 @@ class SetupActivity : ScreenActivity() {
     }
 
     private fun phoneReleases(s: Seen) = Section(
-        items = listOf(FirmwareRelease.IOS_272.build, FirmwareRelease.IOS_273.build)
+        items = listOf(FirmwareRelease.IOS_18.build, FirmwareRelease.IOS_272.build, FirmwareRelease.IOS_273.build)
             .mapNotNull { s.profile.release(it) }.map { release ->
+            val experimental = release.build == FirmwareRelease.IOS_18.build
             RowItem(
-                "iOS ${release.version}",
-                "${release.build} · ${Setup.bytes(release.downloadTotal())}",
+                if (experimental) getString(R.string.welcome_phone_firmware_ios18, release.version)
+                else "iOS ${release.version}",
+                "${release.build} · ${Setup.bytes(release.downloadTotal())}" +
+                    if (experimental) " · " + getString(R.string.welcome_phone_firmware_experimental) else "",
                 selected = release == s.firmware,
                 enabled = !s.running && !s.cleaning,
             ) {
@@ -563,7 +572,7 @@ class SetupActivity : ScreenActivity() {
             ).takeIf { hardware },
             storage(true).takeIf { !unsupported },
         )
-        val noCamera = s.device == Device.PHONE && hardware && s.cpuAllowed && !asking &&
+        val noCamera = s.device.iphone() && hardware && s.cpuAllowed && !asking &&
             verdict?.cpuRendering() != false && verdict != Gpu.Probe.SERVICES
         val again = {
             if (verdict == Gpu.Probe.FAILED) gpu = null
@@ -669,7 +678,7 @@ class SetupActivity : ScreenActivity() {
         val total = Setup.totalMemory(this)
         val sold = DeviceTier.soldMemoryGb(total)
         val size = "$sold GB"
-        val phone = sold == 6 && seen.device == Device.PHONE
+        val phone = sold == 6 && seen.device.iphone()
         val supported = DeviceTier.memorySupported(total)
         return RowItem(
             getString(R.string.device_memory),
@@ -737,6 +746,12 @@ class SetupActivity : ScreenActivity() {
             )
         }
     }
+
+    private fun askDeleteDownload() = overlay.alert(
+        getString(R.string.firmware_delete), getString(R.string.firmware_delete_detail),
+        AlertButton(getString(android.R.string.cancel)),
+        AlertButton(getString(R.string.firmware_delete), danger = true) { deleteDownload() },
+    )
 
     private fun deleteDownload() {
         if (!DownloadService.running()) FirmwareDownload.delete(this)
@@ -937,8 +952,16 @@ class SetupActivity : ScreenActivity() {
                     else -> getString(R.string.install_starting)
                 },
                 listOf(Section(listOf(stages()))),
-                GuideAction(getString(R.string.local_cancel), quiet = true) { DownloadService.pause(this); lookSoon() }
-                    .takeIf { s.local },
+                GuideAction(getString(R.string.local_cancel), quiet = true) {
+                    overlay.alert(
+                        getString(R.string.local_cancel_confirm), getString(R.string.local_cancel_detail),
+                        AlertButton(getString(android.R.string.cancel)),
+                        AlertButton(getString(R.string.local_cancel_confirm_action), danger = true) {
+                            DownloadService.pause(this@SetupActivity)
+                            lookSoon()
+                        },
+                    )
+                }.takeIf { s.local },
                 note = getString(R.string.install_leave),
             ) { Done(s.permille / 1000f, null) }
             s.downloaded -> page(
@@ -948,7 +971,7 @@ class SetupActivity : ScreenActivity() {
                     Section(
                         listOfNotNull(
                             cleanup(),
-                            RowItem(getString(R.string.firmware_delete), danger = true) { deleteDownload() },
+                            RowItem(getString(R.string.firmware_delete), danger = true) { askDeleteDownload() },
                         ),
                     ),
                 ),

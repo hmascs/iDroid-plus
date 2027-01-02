@@ -4995,6 +4995,26 @@ uint64_t io_interest_create(uint32_t wake_port, uint64_t service_node) {
   return io_notifier_create(wake_port, mig::Kobj::kIoInterest, service_node);
 }
 
+uint64_t io_interest_create_connect(uint32_t wake_port, uint64_t connect) {
+  IpcHold h;
+  Entry* wake = entry(wake_port);
+  if (!wake || wake->dead_urefs || (!wake->recv && !wake->send_urefs) ||
+      g->ports[wake->port].kind != Kind::kNormal) return 0;
+  g->ports[wake->port].srights++;
+  const uint32_t id = alloc_port(Kind::kKobj);
+  Port& notifier = g->ports[id];
+  notifier.kobj = mig::Kobj::kIoInterest;
+  notifier.interest_wake = port_key(wake->port);
+  // A port for the IOConnect itself; io_interest_notify attaches this as a send right in
+  // the callback's service argument, just as io_object_id does for a provider service.
+  const uint32_t service = alloc_port(Kind::kKobj);
+  g->ports[service].kobj = mig::Kobj::kIoConnect;
+  g->ports[service].kobj_data = connect;
+  notifier.interest_service = service;
+  notifier.srights = 1;
+  return port_key(id);
+}
+
 uint64_t io_matching_create(uint32_t wake_port, uint32_t iterator) {
   return io_notifier_create(wake_port, mig::Kobj::kIoIterator, iterator);
 }

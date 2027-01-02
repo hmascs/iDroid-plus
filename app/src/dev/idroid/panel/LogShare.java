@@ -42,7 +42,7 @@ final class LogShare {
     private static final long LOGCAT_REAP_MS = 2000L;
     private static final int CRASH_REPORTS = 30;
     static final String LOST_GPU = "gpu-host.lost.log";
-    private static final String[] LOGS = {"gpu-host.log", LOST_GPU,
+    private static final String[] LOGS = {"ikernel.log", "sapd.log", "gpu-host.log", LOST_GPU,
             "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log"};
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
     // Metadata only. Earlier builds can leave sign-in payloads in the guest.
@@ -67,10 +67,25 @@ final class LogShare {
     /** Writes the archive (on a thread of the caller's: it reads megabytes) and returns it. */
     static File collect(Context c) throws IOException {
         Device guest = Device.current(c);
-        return collect(c, guest, guest.home(c));
+        return collect(c, guest, guest.home(c), true);
+    }
+
+    /**
+     * The automatic local snapshot. The full report runs the firmware preparation
+     * helper and walks crash reports, which is too costly to repeat every 30 seconds
+     * while iOS is running; this keeps the logs needed to diagnose a freeze and leaves
+     * the full report for an explicit share.
+     */
+    static File collectForLocalSnapshot(Context c) throws IOException {
+        Device guest = Device.current(c);
+        return collect(c, guest, guest.home(c), false);
     }
 
     static File collect(Context c, Device guest, File home) throws IOException {
+        return collect(c, guest, home, true);
+    }
+
+    private static File collect(Context c, Device guest, File home, boolean full) throws IOException {
         return archive(LogProvider.dir(c), out -> {
             BootStats boot = Kernel.stats;
             text(out, "device.txt", "Collected " + new Date() + "\n\n" + device(c)
@@ -80,23 +95,25 @@ final class LogShare {
                     + "\n- GPU driver: " + Gpu.driverSummary(c, home)
                     + ExitReport.archiveDetail(c, guest.system)
                     + "\n\n" + listing(home));
-            String checks = guest.ios() ? NetworkCheck.lastReport(c, guest) : "";
-            text(out, "network-probe.txt", networkProbe(c) + checks);
+            String checks = full && guest.ios() ? NetworkCheck.lastReport(c, guest) : "";
+            if (full) text(out, "network-probe.txt", networkProbe(c) + checks);
             String latest = tail(out, "ikernel.log", new File(home, "ikernel.log"), LOG_TAIL);
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             String previous = tail(out, PREVIOUS, new File(home, PREVIOUS), PREVIOUS_BYTES);
             logcat(out);
             if (guest.ios()) {
-                File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-                text(out, "guest-store-status.txt", checks + "\n" + StoreFiles.report(fwprep, new File(home, "root"))
-                        + "\nPort 443 traffic by process. A reply does not prove TLS, login or purchase.\n"
-                        + "TCP pending (Darwin 36) is a normal nonblocking start.\n"
-                        + "\nLatest kernel log (up to 16 MiB)\n" + latest
-                        + "\nPrevious boot (last 64 KiB)\n" + previous);
+                if (full) {
+                    File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
+                    text(out, "guest-store-status.txt", checks + "\n" + StoreFiles.report(fwprep, new File(home, "root"))
+                            + "\nPort 443 traffic by process. A reply does not prove TLS, login or purchase.\n"
+                            + "TCP pending (Darwin 36) is a normal nonblocking start.\n"
+                            + "\nLatest kernel log (up to 16 MiB)\n" + latest
+                            + "\nPrevious boot (last 64 KiB)\n" + previous);
+                }
                 guestLogs(out, new File(home, "root"));
             }
-            for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
+            if (full) for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
     }
 

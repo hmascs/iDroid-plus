@@ -15,6 +15,7 @@ public class Context {
     private final File home;
     public Context(File home) { this.home = home; }
     public File getFilesDir() { return home; }
+    public Context getApplicationContext() { return this; }
     public String getString(int id) { return "busy"; }
 }
 """
@@ -58,6 +59,14 @@ class GuestFiles {
     static File cancelled;
     static void cancelAppCryptexBackfill(File root) { cancelled = root; }
 }
+class PhoneSystems {
+    static boolean installedIn(File base) {
+        if (new File(base, "root/sbin/launchd").isFile()) return true;
+        File[] slots = new File(base, "systems").listFiles();
+        if (slots != null) for (File s : slots) if (new File(s, "root/sbin/launchd").isFile()) return true;
+        return false;
+    }
+}
 class AndroidFolder { static void stop(Device d) { assert d == Device.PHONE; } }
 class FirmwareDownload { static int resets; static void resetStatus() { ++resets; } }
 class FirmwareInstall {
@@ -65,6 +74,7 @@ class FirmwareInstall {
     enum Phase { IDLE, FAILED }
     Phase phase = Phase.FAILED;
     String error = "old";
+    static boolean deleteTree(File f) { return true; }
 }
 
 public class TestPhones {
@@ -114,12 +124,48 @@ public class TestPhones {
                 catch (IllegalArgumentException expected) { }
             }
         }
-        assert supported == 2;
+        assert supported == 6;
+        FirmwareRelease ios18 = base.release("22G100"), plus18 = plus.release("22G100");
+        assert ios18 != null && "18.6.2".equals(ios18.version);
+        assert ios18.ipswUrl.endsWith("iPhone14,7_18.6.2_22G100_Restore.ipsw");
+        assert plus18.ipswUrl.endsWith("iPhone14,8_18.6.2_22G100_Restore.ipsw");
+        assert ios18.matches(0, 50882L, 0x797f3f58L) && ios18.matches(3, 6979321856L, 0x16b671daL);
+        assert plus18.matches(0, 48772L, 0x39227137L) && plus18.matches(3, 6979321856L, 0xa97c9d14L);
+        assert ios18.members[0].endsWith("/DeviceTree.d27ap.im4p");
+        assert plus18.members[0].endsWith("/DeviceTree.d28ap.im4p");
+        for (PhoneProfile p : PhoneProfile.values()) {
+            FirmwareRelease r = p.release("22G100");
+            assert r != null && r != p.latest() && p.latest() == p.release("24C101");
+            assert r.version.equals("18.6.2") && r.ipswUrl.endsWith("/" + p.model + "_18.6.2_22G100_Restore.ipsw");
+            assert r.members.length == 4 && r.deviceTree().startsWith("DeviceTree.");
+        }
+        assert PhoneProfile.IPHONE_13_PRO_MAX.release("22G100").matches(0, 48316L, 0x84b6d77eL);
+        assert PhoneProfile.IPHONE_SE_3.release("22G100").matches(0, 47699L, 0x75def82dL);
+        assert PhoneProfile.IPHONE_14_PRO.release("22G100").matches(0, 50066L, 0x15b445a4L);
+        assert PhoneProfile.IPHONE_14_PRO_MAX.release("22G100").matches(0, 51590L, 0x8d11ddf3L);
+        for (PhoneProfile p : new PhoneProfile[] {PhoneProfile.IPHONE_13_PRO_MAX,
+                PhoneProfile.IPHONE_SE_3, PhoneProfile.IPHONE_14_PRO, PhoneProfile.IPHONE_14_PRO_MAX}) {
+            assert p.release("24B156").ipswUrl.endsWith("/" + p.model + "_27.2.1_24B156_Restore.ipsw");
+            assert p.latest().ipswUrl.endsWith("/" + p.model + "_27.3.1_24C101_Restore.ipsw");
+        }
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_13_PRO_MAX).getName().equals("p143");
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_SE_3).getName().equals("p146");
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_14_PRO).getName().equals("p152");
+        assert PhoneProfiles.home(c, PhoneProfile.IPHONE_14_PRO_MAX).getName().equals("p153");
         assert plus.release("24B156").matches(0, 49453L, 0xc3efb3ccL);
         assert plus.release("24C101").matches(0, 49454L, 0x30ce4d6eL);
         assert !plus.latest().matches(0, 49454L, 0xc3efb3ccL);
         assert !plus.latest().matches(0, 51588L, 0x01bce8f1L);
         assert plus.latest().members[0].endsWith("/DeviceTree.d28ap.im4p");
+        FirmwareRelease ios18 = base.release("22G100"), plus18 = plus.release("22G100");
+        assert ios18 != null && ios18.downloadable() && plus18 != null && plus18.downloadable();
+        assert ios18.version.equals("18.6.2") && ios18.ipswUrl.endsWith("iPhone14,7_18.6.2_22G100_Restore.ipsw");
+        assert plus18.ipswUrl.endsWith("iPhone14,8_18.6.2_22G100_Restore.ipsw");
+        assert ios18.matches(0, 50882L, 0x797f3f58L) && ios18.matches(3, 6979321856L, 0x16b671daL);
+        assert plus18.matches(0, 48772L, 0x39227137L) && plus18.matches(3, 6979321856L, 0xa97c9d14L);
+        assert plus18.members[0].endsWith("/DeviceTree.d28ap.im4p");
+        assert !plus18.matches(0, 50882L, 0x797f3f58L);
+        assert ios18.downloadTotal() == 8665311145L && plus18.downloadTotal() == 8665309035L;
         for (int k = 1; k <= 3; ++k) { DownloadService.task = k; busy(c); }
         DownloadService.task = 0;
         Kernel.booted = true; busy(c); Kernel.booted = false;

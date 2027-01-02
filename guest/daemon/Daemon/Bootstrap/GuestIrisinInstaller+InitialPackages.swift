@@ -174,7 +174,7 @@ extension GuestIrisinInstaller {
         guard !sources.isEmpty else {
             throw GuestAPIError.operationFailed("Irisin recommends no repositories for \(architecture) on this system")
         }
-        return sources
+        return sources.map(GuestIrisinInstaller.rewriteRepositorySource)
     }
 
     private final class LineCallbackBox {

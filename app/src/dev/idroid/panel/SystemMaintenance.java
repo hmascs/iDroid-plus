@@ -39,7 +39,6 @@ final class SystemMaintenance {
     }
 
     static volatile Outcome result;
-    private static final java.util.Set<String> offered = new java.util.HashSet<>();
     final String model;
     final Device device;
     final Task task;
@@ -66,19 +65,18 @@ final class SystemMaintenance {
 
     // A cold launch offers the system before booting it. APK updates use a separate dialog.
     static boolean redirect(Activity a) {
-        if (active == null) {
-            if (Device.current(a) != Device.PHONE || DownloadService.running()
-                    || !Intent.ACTION_MAIN.equals(a.getIntent().getAction())) return false;
-            if (!offered.add(Device.PHONE.model(a))) return false;
-            String version = Device.PHONE.installedVersion(a);
-            if (version != null && !newer(version)) return false;
-        }
+        // An installed older release is never a reason to interrupt start-up: iOS 27.3.1
+        // is optional and is not yet at feature parity with 27.2.1. Only resume a job that
+        // is already running (for example after the activity was recreated), leaving the
+        // upgrade choice, with its warning, to Settings -> System update and data.
+        if (active == null) return false;
         a.startActivity(new Intent(a, MaintenanceActivity.class).putExtra("launch", true));
         return true;
     }
 
     static void start(Context c, Device d, Task task, Uri uri, boolean anyNetwork) {
         if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
+                || PhoneSystems.pendingInstall(c) != null
                 || Device.current(c) != d || !d.installed(c)) {
             if (active == null)
                 result = new Outcome(d, d.model(c), task, Status.FAILED, c.getString(R.string.settings_device_busy));

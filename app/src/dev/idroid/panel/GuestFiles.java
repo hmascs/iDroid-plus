@@ -89,17 +89,39 @@ final class GuestFiles {
             registry(c, root);
             return;
         }
-        if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
+        if (device.iphone()) MicLink.prepare(c, root.getParentFile());
         copyCached(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copyCached(c, "assets/daemons/", new File(root, "usr/libexec"));
         deleteRetiredDaemons(root, "idroid-installd", "idroid-dns", "idroid-location", "idroid-cellular");
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             // SpringBoard keeps previously published status bar overrides over a restart;
             // idroid-daemon republishes fresh data when cellular is enabled, and clearing
             // here ensures turning cellular off removes stale overrides.
             new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
+        // The Mesa Touch ID plugin (scripts/build-touchid.sh), loaded by biometrickitd -module 1
+        // once fwprep installs its job. Stage it only while both Touch ID and the Mesa plugin
+        // compatibility switch are on: the K90 plugin was built for 23G90 and an incompatible
+        // daemon must not be planted in a guest it breaks. fwprep uses the marker to rebuild
+        // the firmware's own pearl job when the plugin is not staged.
+        File touchIdMarker = new File(root, "private/var/db/idroid/touch-id.enabled");
+        File touchIdLib = new File(root, "usr/lib/libBKDM1.dylib");
+        if (BiometricLink.nativePluginEnabled(c)) {
+            copyCached(c, "assets/touchid/", new File(root, "usr/lib"));
+            if (touchIdLib.isFile()) {
+                File dir = touchIdMarker.getParentFile();
+                if (dir != null) dir.mkdirs();
+                try {
+                    if (!touchIdMarker.isFile()) touchIdMarker.createNewFile();
+                } catch (IOException e) {
+                    Log.w(TAG, "Touch ID enabled but its marker could not be written", e);
+                }
+            }
+        } else {
+            touchIdMarker.delete();
+            touchIdLib.delete();
+        }
         // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
         // An iPad takes it for ftvc: ikernel keeps the HEVC encoder to an iPhone.
         int videoEncoders = copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
@@ -112,8 +134,9 @@ final class GuestFiles {
         appStoreLogin(c, root);
         // Package LaunchDaemons are now managed dynamically at runtime by idroid-daemon;
         // fwprep job still cleans up any legacy synthetic entries from older boots.
+        boolean older = device == Device.PHONE && Device.olderIOS(c);
         boolean jobsReady = daemonJobs(c, root, false,
-                device == Device.PHONE ? (islandFill ? "yes" : "no") : null,
+                device == Device.PHONE && !older ? (islandFill ? "yes" : "no") : null,
                 device == Device.PHONE ? (lockScreen ? "yes" : "no") : null);
         if (!jobsReady && CarPlay.enabled(c)) {
             Log.w(TAG, "CarPlay disabled for this boot: the guest services could not be prepared");
@@ -122,7 +145,7 @@ final class GuestFiles {
         shallowFramebuffer(root);
         timeZone(root, device);
         registry(c, root);
-        if (device == Device.PHONE) dynamicIsland(c, root, island);
+        if (device == Device.PHONE && !older) dynamicIsland(c, root, island);
         if (enableCamera) {
             camera(c, root);
         }
@@ -482,7 +505,7 @@ final class GuestFiles {
      * exists; otherwise the new lens list would need an extra iOS restart to reach CameraUI.
      */
     private static void cameraCache(Context c, File root) {
-        if (Device.current(c) != Device.PHONE) return;
+        if (Device.current(c) != Device.PHONE || Device.olderIOS(c)) return;
         File cache = new File(root,
                 "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld");
         if (!new File(cache, "dyld_shared_cache_arm64e").isFile())
@@ -504,10 +527,15 @@ final class GuestFiles {
     }
 
     /**
-     * Enables the bundled App Store login/download path only when every piece it needs is in
-     * this APK and installed: the local Anisette daemon, both injected libraries, the FairPlay
-     * CLI and its signing helper. The URL file is also the kernel's and store hooks' opt-in
-     * marker, so a build without those pieces turns the path off.
+     * Enables the bundled Apple Account / App Store compatibility path when every piece it
+     * needs is installed: the local Anisette daemon, both injected libraries, the FairPlay CLI
+     * and its signing helper. The two marker files are also the kernel's injection switches:
+     * anisette_url.txt enables the store / FairPlay hooks and starts the local Anisette
+     * daemon, while apple_account_hooks.txt adds the Apple Account, iCloud and AuthKit
+     * processes. On a device without a real SEP those account hooks exclude hardware BAA and
+     * feed AuthKit GSA/IDMSA headers from the software Anisette identity, which the native
+     * path cannot provide. The path is on by default; a file named disable_store_hooks.txt in
+     * the app's external files directory turns it off and restores the stock firmware path.
      */
     private static void appStoreLogin(Context c, File root) {
         File libexec = new File(root, "usr/libexec");
@@ -517,38 +545,30 @@ final class GuestFiles {
         };
         File dir = new File(root, "private/var/idroid/sapd");
         File url = new File(dir, "anisette_url.txt");
+        File accountHooks = new File(dir, "apple_account_hooks.txt");
         File manual = new File(dir, "nac_manual.txt");
+        File external = c.getExternalFilesDir(null);
+        if (external != null && new File(external, "disable_store_hooks.txt").isFile()) {
+            StoreFiles.retireLegacy(root);
+            return;
+        }
         try (ZipFile apk = new ZipFile(c.getApplicationInfo().sourceDir)) {
             for (String name : needed) {
                 if (apk.getEntry("assets/daemons/" + name) == null || !new File(libexec, name).isFile()) {
-                    if (url.exists()) url.delete();
-                    if (manual.exists()) manual.delete();
+                    StoreFiles.retireLegacy(root);
                     return;
                 }
             }
         } catch (IOException e) {
             Log.w(TAG, "cannot check App Store assets", e);
-            if (url.exists()) url.delete();
-            if (manual.exists()) manual.delete();
+            StoreFiles.retireLegacy(root);
             return;
         }
         try {
             if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot make " + dir);
             chmod(dir, 0755);
-            File temp = new File(dir, ".anisette_url.txt.tmp");
-            try (FileOutputStream out = new FileOutputStream(temp)) {
-                out.write("http://127.0.0.1:6969\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                out.getFD().sync();
-            }
-            chmod(temp, 0644);
-            if (!temp.renameTo(url)) {
-                if (!temp.delete()) throw new IOException("cannot remove " + temp);
-                try (FileOutputStream out = new FileOutputStream(url)) {
-                    out.write("http://127.0.0.1:6969\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                    out.getFD().sync();
-                }
-                chmod(url, 0644);
-            }
+            writeMarker(dir, "anisette_url.txt", "http://127.0.0.1:6969\n");
+            writeMarker(dir, "apple_account_hooks.txt", "1\n");
             // Manual Mac NAC signing is disabled. The request data changes on every
             // attempt, and signatures made on another Mac kept failing with
             // "not a signature for this data". Delete any old marker so the guest
@@ -563,7 +583,28 @@ final class GuestFiles {
         } catch (IOException e) {
             Log.w(TAG, "cannot enable App Store login", e);
             if (url.exists()) url.delete();
+            if (accountHooks.exists()) accountHooks.delete();
             if (manual.exists()) manual.delete();
+        }
+    }
+
+    /** Writes a small world-readable marker atomically (with a non-atomic fallback). */
+    private static void writeMarker(File dir, String name, String text) throws IOException {
+        File target = new File(dir, name);
+        File temp = new File(dir, "." + name + ".tmp");
+        byte[] bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        try (FileOutputStream out = new FileOutputStream(temp)) {
+            out.write(bytes);
+            out.getFD().sync();
+        }
+        chmod(temp, 0644);
+        if (!temp.renameTo(target)) {
+            if (!temp.delete()) throw new IOException("cannot remove " + temp);
+            try (FileOutputStream out = new FileOutputStream(target)) {
+                out.write(bytes);
+                out.getFD().sync();
+            }
+            chmod(target, 0644);
         }
     }
 
@@ -766,7 +807,11 @@ final class GuestFiles {
             if (packages) command.add("-packages");
             if (Device.current(c) == Device.VISION) command.add("-vision");
             if (CarPlay.enabled(c)) command.add("-carplay");
-            if (Device.current(c) == Device.PHONE && Device.WATCH.installed(c))
+            if (Device.current(c) == Device.PHONE) {
+                command.add("-device-profile");
+                command.add(DeviceModels.selectedId(c));
+            }
+            if (Device.current(c) == Device.PHONE && !Device.olderIOS(c) && Device.WATCH.installed(c))
                 command.add("-watch-companion");
             if (islandFill != null) {
                 command.add("-island-fill");
@@ -828,6 +873,7 @@ final class GuestFiles {
     }
 
     static boolean stopwatch(Context c, Device device, File root) {
+        if (device == Device.PHONE && Device.olderIOS(c)) return false;
         if (device != Device.PHONE && device != Device.WATCH) return false;
         String prefix = device == Device.PHONE ? "native-clock-phone/" : "native-clock-watch/";
         try (java.io.InputStream ignored = c.getAssets().open(prefix + "idroid-stopwatch.dylib")) {

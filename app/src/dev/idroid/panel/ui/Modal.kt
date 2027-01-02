@@ -5,6 +5,7 @@ package dev.idroid.panel.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -45,6 +46,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.dismiss
 import androidx.compose.ui.semantics.paneTitle
@@ -64,6 +66,7 @@ private class SheetPull(
     val scope: CoroutineScope,
     val threshold: Float,
     val speed: Float,
+    val reduce: Boolean,
     val cancel: () -> Unit,
 ) : NestedScrollConnection {
     var offset by mutableFloatStateOf(0f)
@@ -82,6 +85,10 @@ private class SheetPull(
         if (offset <= 0f) return
         if (offset > minOf(threshold, height * .30f) || (offset > threshold / 8f && velocity > speed)) {
             cancel()
+            return
+        }
+        if (reduce) {
+            offset = 0f
             return
         }
         rebound?.cancel()
@@ -123,15 +130,16 @@ internal fun ModalFrame(
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val pull = remember(density) {
-        SheetPull(scope, with(density) { 106.dp.toPx() }, with(density) { 930.dp.toPx() }) { dismiss?.invoke() }
+    val reduce = LocalReduceMotion.current
+    val pull = remember(density, reduce) {
+        SheetPull(scope, with(density) { 106.dp.toPx() }, with(density) { 930.dp.toPx() }, reduce) { dismiss?.invoke() }
     }
     val draggable = sheet && cancel != null && !closing
     LaunchedEffect(closing) {
         if (closing) {
-            progress.animateTo(0f, spring(1f, 760f))
+            progress.animateTo(0f, if (reduce) snap() else spring(1f, 760f))
             finish()
-        } else progress.animateTo(1f, spring(.84f, 500f))
+        } else progress.animateTo(1f, if (reduce) snap() else spring(.84f, 500f))
     }
     Box(Modifier.fillMaxSize(), contentAlignment = if (sheet) Alignment.BottomCenter else Alignment.Center) {
         Box(Modifier.fillMaxSize().graphicsLayer {
@@ -173,6 +181,7 @@ internal fun ModalFrame(
 @Composable
 internal fun OverlayHost(overlay: Overlay) {
     val shown = overlay.shown ?: return
+    val view = LocalView.current
     key(shown) {
         ModalFrame(
             title = shown.title, sheet = shown is Overlay.Menu, closing = overlay.closing,
@@ -213,7 +222,10 @@ internal fun OverlayHost(overlay: Overlay) {
                                 if (left > 0) button.waiting(left) else button.label,
                                 i == shown.buttons.lastIndex, button.danger, left == 0 && overlay.open,
                             ) {
-                                if (left == 0 && overlay.answer(shown)) button.onClick()
+                                if (left == 0 && overlay.answer(shown)) {
+                                    if (button.danger) destructiveHaptic(view)
+                                    button.onClick()
+                                }
                             }
                         }
                     }

@@ -70,9 +70,15 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - [x] 移植 [OpenDroid](https://github.com/Awdndczs/OpenDroid/tree/d39603c575583075abd9b85eb4536cf1aef20270) 的六款 iPhone 机型目录。iPhone 14 保留 files/ 和旧偏好，14 Plus 在 files/p148/，按机型分隔麦克风授权、共享文件夹、下载和数据卷。固件工具按机型、构建号、设备树及实际缓存 UUID 校验。详细证据和可用范围见 [iPhone 机型](docs/phone-profiles.md)。
 - [x] 14 Plus 的 24B156、24C101 官方镜像已分别读取设备树、系统版本、launchd 目录项、共享缓存目录并核对布局。主机测试验证机型切换、持久化和错误拒绝，Go 测试和 vet 通过。依赖原生符号链接的两项测试在独立 ARM64 Linux 补测通过，同一环境复测合成数据卷的同机型迁移、升级、回滚和跨机型拒绝。
 - [ ] 接入初始化及设置界面后，在独立测试环境完成 14 Plus 两版本的整机安装、启动与触控验证。13 Pro Max、SE 3、14 Pro 和 14 Pro Max 的系统库布局不同，保留兼容说明，未开放安装。
-- [x] 已合入 OpenDroid 参考配置 4a86ae96。首次设置和设备页可在 iPhone 14 与 iPhone 14 Plus 之间切换，两个型号分别保存下载、系统、数据、共享目录授权和麦克风设置。另四款在界面列出适配状态。设备切换后日志预览、归档和维护结果按实际型号匹配。
+- [x] 已合入 OpenDroid 参考配置 4a86ae96。首次设置和设备页可在 iPhone 14、iPhone 14 Plus、iPhone 13 Pro Max、iPhone SE 第三代、iPhone 14 Pro、iPhone 14 Pro Max 之间切换，各型号分别保存下载、系统、数据、共享目录授权和麦克风设置。六款均支持 iOS 27.2.1（24B156）与 27.3.1（24C101），设备切换后日志预览、归档和维护结果按实际型号匹配。
 - [x] 完整的 iPhone 14 官方 24C101 固件在 ARM64 隔离目录安装成功，SystemOS、AppOS、设备树、注册表与数据卷准备完成。系统启动后输出 780×1688 的初始设置界面帧。独立虚拟机完成镜像挂载和解包交叉检查，完整安装结论来自 ARM64 工作区。显卡路径、触摸和相机尚待真机。
 - [x] 机型隔离、媒体镜头、前端状态、固件发布、后台清理和用户数据回归测试已运行。将通过原项目签名打包 Android 12 及以上版本与 API 26 兼容版本。24B156 实际安装与迁移正在复测。
+
+### 2027-01-01 默认保留 27.2.1，27.3.1 改为设置内可选升级
+
+- 启动不再因已安装版本较旧而跳转维护页或弹出升级确认（`SystemMaintenance.redirect` 仅在已有维护任务运行时恢复页面；`MaintenanceActivity` 不再自动 `update()`）。
+- 首次安装即使残留 27.3 下载目录，默认仍选择 27.2.1（`Device.downloadFirmware`）；设置中仍可选择并升级 27.3.1。
+- 维护页与升级/版本选择对话框新增提示：27.3.1 部分功能尚未与 27.2.1 对齐，可能出现字体缺失、应用空白或主屏异常，非必要继续使用 27.2.1；已升级可在下方“切换系统及对应的数据”回退。首次设置页版本说明同步提示。
 
 ### 2026-12-31 27.3.1 首启卡死与指纹开关
 
@@ -150,3 +156,9 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - 本地：NDK `30.0.16248370` 下 `scripts/build.sh`、`build-fwprep.sh android/host`、`scripts/gpu-sources.sh` + `build-gpu.sh lib host`（上游 6 个 metal2vulkan 补丁与本地 Mali 补丁叠加编译成功）、`tools/fwprep` Go 测试、`build-apk.sh` 全部通过；解压 CI `ios` 产物覆盖 `build/` 后打 `0.14.1 (2499)`：123,238,131 字节，sha256 `279573ca2d8a9a961e4e78cdb8563fea430e2284803dc60f9b26fb57ada5b641`；`apksigner` V3 `72d727d4…`、`zipalign -P 16` PASS；APK 内 7 个 `assets/daemons/` 组件与 CI 产物哈希一致，`libikernel.so` 含商店钩子熔断日志字符串，`libgpuhost.so`/`libreims_vgpu.so` 与 Metal bundle 为合并上游后的新构建。交付 `/workspace/iDroid-plus-0.14.1-2499-signed.apk` 与 `.sha256`。
 - 待真机验证：开机成功率、布局切换不闪退、App Store 登录；若商店注入仍导致异常，内核最多 4 次崩溃后本 boot 停止注入；如需诊断内联钩子可创建 `/private/var/idroid/sapd/inline_hooks.txt`（不推荐日常使用）。
 - 同步合并：并入最新综合同步分支 `ai-sync/rust-backend-perf`（`44626256`，无冲突）：含 `gpu/host/display_out.hpp` 的 `image_available()` 有界等待/归还最老帧修复（原为 ANR 时永久阻塞冻结画面）、`scripts/ai-sync-check.py`、站点 CI 构建修复与 Rust web panel 后端；重编 `gpu-host` 后最终 2499 为 123,238,131 字节，sha256 `279573ca2d8a9a961e4e78cdb8563fea430e2284803dc60f9b26fb57ada5b641`；`apksigner` V3 `72d727d4…`、`zipalign -P 16` PASS，APK 内 `libgpuhost.so` 与本地新构建一致。
+
+### 2027-01-01 Touch ID 桥接开关统一与 iOS 27.3.1 补丁全面对齐
+
+- 指纹：去掉 Mesa 插件默认关闭的第二个开关，Touch ID 主开关直接决定 `--touch-id`、`libBKDM1.dylib` 部署和 `biometrickitd -module 1` 作业，链路为 Android `BiometricPrompt` → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` → keybag `BioUnlocked`。
+- 27.3.1 对齐：移除维护页/欢迎页/版本对话框的未对齐警告与降级提示；对照 27.2.1 补齐 27.3.1 的 FileProviderDaemon `shouldDisconnectWithStartupError` 补丁（`0x1DA759954`，sum 同 24B156），其余补丁逐项对应，PosterBoard 缺失 contentsURL 的 3 条在 27.3 系统已修复不再需要；缓存补丁版本升 `phone-17-plus1`。
+- 验证：新增 env-gated 真缓存审计测试 `tools/fwprep/cache_audit_test.go`；24B156 iPhone14,7 缓存 55/55 通过、24C101 iPhone14,7 缓存 52/52 通过，相机 7 组 inventory 变体双向全过；`tools/fwprep` 全量 `go test` 通过。尚无真机验证与 APK 构建。

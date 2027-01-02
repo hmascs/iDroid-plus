@@ -111,15 +111,16 @@ class Section(val items: List<Item>, val header: String? = null, val footer: Str
 @Composable
 internal fun Pointed(wanted: Boolean, row: @Composable () -> Unit) {
     if (!wanted) return row()
+    val reduce = LocalReduceMotion.current
     val request = remember { BringIntoViewRequester() }
     val tint = remember { Animatable(0f) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     val margin = with(LocalDensity.current) { 180.dp.toPx() }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reduce) {
         delay(250)
         // Clear of the header and of a bar at the bottom.
         request.bringIntoView(Rect(0f, -margin, size.width.toFloat(), size.height + margin))
-        repeat(2) {
+        if (!reduce) repeat(2) {
             tint.animateTo(1f, tween(320))
             tint.animateTo(0f, tween(480))
         }

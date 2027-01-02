@@ -37,7 +37,7 @@ final class Kernel {
     private static final String DEFAULT_MAC_SERIAL = "C02MAC00IDRD";
     private static final String DEVICE_IDENTITY_PATH = "private/var/db/idroid/device-identity";
     static final int MAX_SERIAL_LENGTH = 32;
-    private static final String SERIAL_FIRST = "CDFGHJKMNP";
+    private static final String SERIAL_LETTERS = "CDFGHJKLMNPQRTVWXYZ";
     private static final String SERIAL_CHARS = "0123456789ACDEFGHJKLMNPQRTUVWXYZ";
     static volatile BootStats stats;
     private static volatile String activeMacPanelSpec;
@@ -130,7 +130,7 @@ final class Kernel {
 
     static synchronized State safeBoot(Context c) throws IOException {
         if (shuttingDown) return State.FAILED;
-        if (Device.current(c) != Device.PHONE || !hasFirmware(c) || Setup.needed(c))
+        if (!Device.current(c).iphone() || !hasFirmware(c) || Setup.needed(c))
             throw new IOException(c.getString(R.string.safe_setup));
         if (DownloadService.running())
             throw new IOException(c.getString(R.string.settings_device_busy));
@@ -142,7 +142,7 @@ final class Kernel {
             Gpu.Probe probe = Gpu.probe(c);
             if (probe.cpuRendering())
                 throw new IOException(c.getString(!Gpu.supportsHost() ? R.string.gpu_required_android
-                        : probe == Gpu.Probe.REFUSED ? R.string.gpu_required : probe.message(Device.PHONE, false)));
+                        : probe == Gpu.Probe.REFUSED ? R.string.gpu_required : probe.message(Device.current(c), false)));
         }
         offline(c);
         return boot(c, true, null);
@@ -161,7 +161,7 @@ final class Kernel {
                         "firmware cleanup").start();
             }
         }
-        if (Device.current(c) == Device.PHONE) GuestAirDrop.start(c);
+        if (Device.current(c) == Device.PHONE && !Device.olderIOS(c)) GuestAirDrop.start(c);
         if (process != null && process.isAlive()) {
             if (Device.current(c).wifiBridge()) WifiLink.start(c);
             return State.RUNNING;
@@ -176,7 +176,7 @@ final class Kernel {
         if (runsWithoutHandle(c)) {
             Device current = Device.current(c);
             if (current == Device.MAC) activeMacPanelSpec = savedMacPanelSpec(c);
-            if ((current == Device.PHONE || current == Device.MAC) && video == null)
+            if ((current.iphone() || current == Device.MAC) && video == null)
                 video = VideoDecoderLink.reattach(home(c), current == Device.MAC);
             // A recreated :watch process finds its guest still running: the clock relay
             // starts again only in a process that boots or reattaches, so restore it here
@@ -211,7 +211,7 @@ final class Kernel {
         new InstallJobs(home).discardPreviews();
         String panelSocket = PanelLink.socketPath(c).getPath();
         java.util.List<String> program = safe ? java.util.Collections.emptyList() : lines(new File(home, "ikernel.run"));
-        if (device == Device.PHONE && program.isEmpty() && panelEnabled(extra, panelSocket))
+        if (device.iphone() && program.isEmpty() && panelEnabled(extra, panelSocket))
             boot.watchPhone(Setup.firstBoot(c));
         String ikernel = c.getApplicationInfo().nativeLibraryDir + "/libikernel.so";
         java.util.List<String> cmd = new java.util.ArrayList<>();
@@ -232,7 +232,7 @@ final class Kernel {
         cmd.add("--torch-socket");
         cmd.add(TorchLink.socketPath(c).getPath());
         // Let iOS own its Bluetooth switch even before Android grants radio access.
-        boolean bluetooth = device == Device.PHONE && !safe && BluetoothLink.supported(c);
+        boolean bluetooth = BluetoothLink.guest(c) && !safe && BluetoothLink.supported(c);
         boolean regularPhone = bluetooth && android.os.Build.VERSION.SDK_INT >= 36 && program.isEmpty();
         CarPlay.configure(c, regularPhone && carPlay == BootStats.CarPlayMode.DISPLAY);
         if (bluetooth) {
@@ -254,16 +254,16 @@ final class Kernel {
         File root = new File(home, "root");
         android.content.SharedPreferences panelPrefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
         boolean camera = device != Device.VISION
-                && (device != Device.PHONE || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true));
+                && (!device.iphone() || !safe && panelPrefs.getBoolean(CameraLink.ENABLED, true));
         // Keep --packages enabled on non-safe iOS/tvOS boots so first-time online bootstrap
         // installation (postinst /bin/sh scripts and in-session terminal spawns) works without
         // a reboot; all --packages paths are no-ops when no bootstrap root exists, and --tweaks
         // stays gated separately below on an installed bootstrap + explicit opt-in.
-        boolean packages = !safe && (device.ios() || device == Device.TV);
+        boolean packages = !safe && (device.ios() || device == Device.TV) && !Device.olderIOS(c);
         PhoneDisplay display = null, lighter = null;
         boolean autoQuality = false;
         String macPanelSpec = null;
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             android.content.SharedPreferences prefs = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int quality = prefs.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE);
             int points = prefs.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH);
@@ -285,8 +285,9 @@ final class Kernel {
             macPanelSpec = effectiveMacPanelSpec(c, extra);
             saveMacPanelSpec(c, macPanelSpec);
         }
-        String islandOverride = device == Device.PHONE ? BootStats.dynamicIslandOverride(extra) : null;
-        String islandMode = device == Device.PHONE
+        boolean olderPhone = device == Device.PHONE && Device.olderIOS(c);
+        String islandOverride = device == Device.PHONE && !olderPhone ? BootStats.dynamicIslandOverride(extra) : null;
+        String islandMode = device == Device.PHONE && !olderPhone
                 ? BootStats.resolveDynamicIslandMode(panelPrefs.getString(DYNAMIC_ISLAND, "off"), extra)
                 : "off";
         boolean islandFill = "always".equals(islandMode);
@@ -295,11 +296,11 @@ final class Kernel {
         Runnable guestPrep = () -> {
             // A safe boot leaves the Lock Screen off, so recovery is never behind a
             // passcode the user may not be able to type.
-            boolean lockScreen = device == Device.PHONE && !safe
+            boolean lockScreen = device.iphone() && !safe
                     && panelPrefs.getBoolean(LockScreen.LOCK_PREF, false);
             if (device != Device.VISION)
                 GuestFiles.install(c, root, camera, packages, islandFill, lockScreen,
-                        device == Device.PHONE && !"off".equals(islandMode));
+                        device == Device.PHONE && !olderPhone && !"off".equals(islandMode));
             syncAppliedSerial(home, bootSerial);
             if (device.ios()) Locales.apply(c, root);  // Android's languages, region, clock format
             boot.guestFilesReady(android.os.SystemClock.elapsedRealtime());
@@ -352,6 +353,7 @@ final class Kernel {
             cmd.add("--touch-rotate");
             cmd.add("0");
         }
+        Sapd.start(c, home);
         boolean cpuDisplay = gpu.isEmpty() || gpu.contains("--gpu-only");
         if (cpuDisplay && program.isEmpty() && (device == Device.VISION
                 || (!safe && !Gpu.cpuAllowed(c, home) && !BootStats.requestsGpu(withProgram(extra))))) {
@@ -365,6 +367,14 @@ final class Kernel {
         }
         cmd.addAll(gpu);
         if (device == Device.PHONE) {
+            // Sales-model override for iOS 27 roots (the registry carries the matching
+            // PartNumber/RegionInfo; see fwprep/device_profile.go). Older slots keep
+            // their stock iPhone14,7 identity.
+            String phoneVersion = Device.PHONE.installedVersion(c);
+            if (program.isEmpty() && phoneVersion != null && phoneVersion.startsWith("27.")) {
+                cmd.add("--device-model");
+                cmd.add(DeviceModels.selected(c).model);
+            }
             // The picture drawn on the CPU (or on a small-floor/adapter fallback under Auto
             // quality) is the lighter one (Gpu.start passed the same mode to gpu-host). Use the
             // resolved scale, including Battery Saver and command-line overrides. A pre-upgrade
@@ -450,7 +460,7 @@ final class Kernel {
                 cmd.add("IDROID_SYNC_ALARMS=1");
             }
             cmd.add("--only");
-            cmd.add(device == Device.PHONE ? "MobileTimer" : "NanoStopwatch,NanoTimer" + (alarms ? ",NanoAlarm" : ""));
+            cmd.add(device.iphone() ? "MobileTimer" : "NanoStopwatch,NanoTimer" + (alarms ? ",NanoAlarm" : ""));
             cmd.add("--guest-env");
             cmd.add("DYLD_INSERT_LIBRARIES=/usr/libexec/idroid-stopwatch.dylib");
         } else {
@@ -466,7 +476,7 @@ final class Kernel {
         File ended = new File(home, "ikernel.reboot");
         ended.delete();  // what an earlier system said as it ended
         final int thisBoot = generation;
-        if (device == Device.PHONE || device == Device.MAC) {
+        if (device.iphone() || device == Device.MAC) {
             video = VideoDecoderLink.forBoot(home, decoders, device == Device.MAC);
             if (video != null) cmd.addAll(beforeExtra, decoders);
         }
@@ -474,7 +484,7 @@ final class Kernel {
             LogShare.beforeBoot(home);
             Pin.wrap(cmd);  // S20: keep ikernel and its guests off the M5 cores (#1961)
             ProcessBuilder builder = new ProcessBuilder(cmd);
-            String hole = device == Device.PHONE && (display != null || !PhoneDisplay.panel(extra))
+            String hole = device.iphone() && (display != null || !PhoneDisplay.panel(extra))
                     ? Device.cameraHole(c, display) : null;
             if (hole != null) builder.environment().put("IDROID_CAMERA_HOLE", hole);
             process = builder
@@ -482,7 +492,7 @@ final class Kernel {
                     .redirectErrorStream(true)
                     .redirectOutput(new File(home, "ikernel.log"))
                     .start();
-            if (device == Device.PHONE && !safe && program.isEmpty() && !customArgs
+            if (device == Device.PHONE && !olderPhone && !safe && program.isEmpty() && !customArgs
                     && panelPrefs.getBoolean(WatchActivity.AUTO_FLOAT, false) && Device.WATCH.installed(c))
                 floatWatchBoot = thisBoot;
             if (enableIap) carPlayBluetoothBoot = thisBoot;
@@ -676,6 +686,21 @@ final class Kernel {
         });
     }
 
+    /** Boots another installed system of this iPhone model (PhoneSystems) after stopping the running one. */
+    static synchronized void switchPhoneSystem(Context c, String key) throws IOException {
+        if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
+                || SystemDeletion.running || SystemMaintenance.active != null)
+            throw new IOException(c.getString(R.string.settings_device_busy));
+        if (!PhoneSystems.installedAtKey(c, key)) throw new IOException("No such system");
+        if (Device.current(c) == Device.PHONE && key.equals(PhoneSystems.activeKey(c))) return;
+        switchTo(c, Device.PHONE);
+        PhoneSystems.select(c, key);
+        FirmwareDownload.resetStatus();
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE;
+        FirmwareInstall.status.error = null;
+        SystemMaintenance.result = null;
+    }
+
     static synchronized void switchPhone(Context c, PhoneProfile profile) throws IOException {
         if (DownloadService.running() || DownloadService.cleaning() || Installer.busy()
                 || SystemDeletion.running || SystemMaintenance.active != null)
@@ -729,7 +754,7 @@ final class Kernel {
             }
             if (d == Device.current(c)) {
                 switchLocked(c, d);
-            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
+            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE && !Device.olderIOS(c)) {
                 WatchActivity.retire(c);
                 killAll(false, true);
             }
@@ -781,7 +806,7 @@ final class Kernel {
     }
 
     static synchronized void offline(Context c) throws IOException {
-        switchTo(c, Device.PHONE);
+        switchTo(c, Device.current(c));
         if (panelAnswers(c)) throw new IOException("iOS is still running");
         for (int i = 0; i < 30; ++i) {
             File[] all = new File("/proc").listFiles();
@@ -816,20 +841,57 @@ final class Kernel {
      * between the IPA worker's tasks (Installer.between), which leave a deleted system alone.
      */
     static synchronized boolean deleteSystem(Context c, Device d) {
-        if (SystemMaintenance.active != null) return false;
-        return WatchActivity.locked(c, () -> deleteLocked(c, d));
+        return deleteAt(c, d, null, null);
     }
 
-    private static boolean deleteLocked(Context c, Device d) {
-        AndroidFolder.stop(d);
-        if (d == Device.current(c)) {
-            WifiLink.stop();
-            switchLocked(c, d);
-        } else if (d == Device.WATCH && Device.current(c) == Device.PHONE) {
-            WatchActivity.retire(c);
-            killAll(false, true);
+    /**
+     * Takes one installed slot of the current iPhone model away without touching its other
+     * slots. A non-active slot can be deleted while another system keeps running.
+     */
+    static synchronized boolean deletePhoneSystem(Context c, String key) {
+        return deleteAt(c, Device.PHONE, PhoneProfiles.current(c), key);
+    }
+
+    /** Deletes one slot of the chosen phone model, also while another model owns the running guest. */
+    static synchronized boolean deletePhoneSystem(Context c, PhoneProfile profile, String key) {
+        return deleteAt(c, Device.PHONE, profile, key);
+    }
+
+    private static synchronized boolean deleteAt(Context c, Device d, PhoneProfile profile, String phoneKey) {
+        if (SystemMaintenance.active != null) return false;
+        if (d == Device.PHONE && phoneKey != null) {
+            PhoneProfile target = profile != null ? profile : PhoneProfiles.current(c);
+            if (!PhoneSystems.installedAtKey(c, target, phoneKey)) return false;
         }
-        File home = d.home(c), trash = trash(c);
+        return WatchActivity.locked(c, () -> deleteLocked(c, d, profile, phoneKey));
+    }
+
+    private static boolean deleteLocked(Context c, Device d, PhoneProfile profile, String phoneKey) {
+        PhoneProfile phoneProfile = d == Device.PHONE
+                ? (profile != null ? profile : PhoneProfiles.current(c)) : null;
+        boolean phoneCurrent = d != Device.PHONE || phoneProfile == PhoneProfiles.current(c);
+        File home = d == Device.PHONE && phoneKey != null
+                ? PhoneSystems.slotHome(c, phoneProfile, phoneKey) : d.home(c);
+        boolean phoneActive = d == Device.PHONE && home.equals(PhoneSystems.activeHome(c, phoneProfile));
+        if (d == Device.PHONE) {
+            if (phoneCurrent && phoneActive) {
+                AndroidFolder.stop(d);
+                if (Device.current(c) == Device.PHONE) {
+                    WifiLink.stop();
+                    switchLocked(c, d);
+                }
+            }
+        } else {
+            AndroidFolder.stop(d);
+            if (d == Device.current(c)) {
+                WifiLink.stop();
+                switchLocked(c, d);
+            } else if (d == Device.WATCH && Device.current(c) == Device.PHONE && !Device.olderIOS(c)) {
+                WatchActivity.retire(c);
+                killAll(false, true);
+            }
+        }
+        File trash = trash(c);
         GuestFiles.cancelAppCryptexBackfill(new File(home, "root"));
         trash.mkdirs();
         boolean moved = true;
@@ -838,13 +900,16 @@ final class Kernel {
             if (d != Device.MAC && name.equals("mac-apps.new")) continue;
             File f = new File(home, name);
             if (!f.exists()) continue;
-            File to = new File(trash, d.model + "-" + name + "-" + System.nanoTime());
+            File to = new File(trash, d.key() + "-" + name + "-" + System.nanoTime());
             if (!f.renameTo(to)) {
                 Log.w(TAG, "cannot move " + f + " aside");
                 moved = false;
             } else if ((d == Device.PHONE || d == Device.WATCH) && name.equals("root")) {
-                c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
-                        .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
+                if (d == Device.WATCH || phoneActive) {
+                    c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                            .remove(WatchActivity.AUTO_FLOAT).remove(NativeAlarms.ENABLED).apply();
+                }
+                if (d == Device.PHONE) PhoneSystems.systemDeleted(c, phoneProfile, home);
             } else if (d == Device.MAC && name.equals("root")) {
                 IosFiles.rootsChanged(c);
             }
@@ -854,7 +919,13 @@ final class Kernel {
 
     /** Deletes what deleteSystem moved aside, a deletion an ended app left too; returns whether all is gone. */
     static boolean finishDeleting(Context c) {
-        return FirmwareInstall.deleteTree(trash(c));
+        return finishDeleting(c, null);
+    }
+
+    static boolean finishDeleting(Context c, java.util.function.LongConsumer progress) {
+        boolean done = FirmwareInstall.deleteTree(trash(c), progress);
+        if (done) PhoneSystems.prune(c);
+        return done;
     }
 
     /** Whether ikernel.args leaves the app's own panel socket enabled. */
@@ -887,7 +958,7 @@ final class Kernel {
     /** Accept a delayed package reboot only while its original guest boot still owns it. */
     static synchronized boolean restartPhoneIfCurrent(Context c, int expectedGeneration) {
         synchronized (bootLock) {
-            if (generation != expectedGeneration || Device.current(c) != Device.PHONE
+            if (generation != expectedGeneration || !Device.current(c).iphone()
                     || !hasFirmware(c)) return false;
             ++generation;  // claim the request before an end watcher can advance this boot
         }
@@ -898,7 +969,7 @@ final class Kernel {
     /** Recheck the confirmed boot under the switch lock. The Home signal can beat its observer. */
     static synchronized boolean restartWaitingPhone(Context c, BootStats expected) {
         if (expected == null || expected != stats || process == null || process != expected.child
-                || Device.current(c) != Device.PHONE || !hasFirmware(c)) return false;
+                || !Device.current(c).iphone() || !hasFirmware(c)) return false;
         String report = BootDiagnostics.summary(c, expected);
         if (expected.waiting(android.os.SystemClock.elapsedRealtime()) == null || HomeReady.isSince(c, 0))
             return false;
@@ -1421,10 +1492,11 @@ final class Kernel {
             if (stamp.exists() && !stamp.delete()) Log.w(TAG, "cannot clear " + stamp);
         }
         android.content.SharedPreferences prefs = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
+        boolean olderPhone = expected == Device.PHONE && Device.olderIOS(c);
         boolean camera = expected != Device.PHONE || prefs.getBoolean(CameraLink.ENABLED, true);
-        boolean packages = expected.ios() || expected == Device.TV;
+        boolean packages = (expected.ios() || expected == Device.TV) && !Device.olderIOS(c);
         boolean lockScreen = expected == Device.PHONE && prefs.getBoolean(LockScreen.LOCK_PREF, false);
-        String islandMode = expected == Device.PHONE ? BootStats.resolveDynamicIslandMode(
+        String islandMode = expected == Device.PHONE && !olderPhone ? BootStats.resolveDynamicIslandMode(
                 prefs.getString(DYNAMIC_ISLAND, "off"),
                 lines(new File(expected.home(c), "ikernel.args"))) : "off";
         boolean islandFill = "always".equals(islandMode);
@@ -1432,7 +1504,7 @@ final class Kernel {
             if (!GuestFiles.prepareVision(c, root)) throw new IOException("Cannot prepare visionOS");
         } else {
             GuestFiles.install(c, root, camera, packages, islandFill, lockScreen,
-                    expected == Device.PHONE && !"off".equals(islandMode));
+                    expected == Device.PHONE && !olderPhone && !"off".equals(islandMode));
         }
         if (expected.ios()) Locales.apply(c, root);
     }
@@ -1471,12 +1543,15 @@ final class Kernel {
         return true;
     }
 
-    /** Generates a random 12-character Apple-style uppercase alphanumeric serial number. */
+    /**
+     * Generates a random 10-character serial for iPhone 13 and later. It still
+     * starts with a letter, but that letter is not a legacy factory code.
+     */
     static String randomSerial() {
         java.security.SecureRandom rng = new java.security.SecureRandom();
-        StringBuilder sb = new StringBuilder(12);
-        sb.append(SERIAL_FIRST.charAt(rng.nextInt(SERIAL_FIRST.length())));
-        for (int i = 1; i < 12; i++) sb.append(SERIAL_CHARS.charAt(rng.nextInt(SERIAL_CHARS.length())));
+        StringBuilder sb = new StringBuilder(10);
+        sb.append(SERIAL_LETTERS.charAt(rng.nextInt(SERIAL_LETTERS.length())));
+        for (int i = 1; i < 10; i++) sb.append(SERIAL_CHARS.charAt(rng.nextInt(SERIAL_CHARS.length())));
         return sb.toString();
     }
 
@@ -1674,7 +1749,7 @@ final class Kernel {
     }
 
     static boolean companionRunning(Context c) {
-        return Device.current(c) == Device.PHONE && Device.WATCH.installed(c)
+        return Device.current(c) == Device.PHONE && !Device.olderIOS(c) && Device.WATCH.installed(c)
                 && panelAnswers(new File(Device.WATCH.home(c), "panel.sock"));
     }
 

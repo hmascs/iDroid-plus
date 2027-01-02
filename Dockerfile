@@ -70,6 +70,9 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libturb
  && ln -sfn /usr/include/turbojpeg.h /opt/turbojpeg/include/turbojpeg.h
 WORKDIR /src/docker/web-panel
 COPY docker/web-panel ./
+# build.rs extracts the viewer page from the Python panel (one copy in the tree),
+# so the builder stage needs it next to the crate.
+COPY docker/web-panel.py /src/docker/web-panel.py
 ENV TURBOJPEG_SOURCE=explicit \
     TURBOJPEG_LIB_DIR=/opt/turbojpeg/lib \
     TURBOJPEG_INCLUDE_DIR=/opt/turbojpeg/include \

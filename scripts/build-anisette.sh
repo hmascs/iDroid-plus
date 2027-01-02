@@ -29,7 +29,7 @@ xcrun -sdk iphoneos clang++ -arch arm64e -isysroot "$SDK" -miphoneos-version-min
   "$DEPS/arm64e/libmbedtls_arm64e.a" \
   "$DEPS/arm64e/libmbedx509_arm64e.a" \
   "$DEPS/arm64e/libmbedcrypto_arm64e.a" \
-  -framework Foundation -framework Security -o "$O/idroid-anisetted"
+  -framework Foundation -framework Security -framework CoreFoundation -framework Network -o "$O/idroid-anisetted"
 rm -rf "$O/idroid-anisetted.dSYM"
 codesign -f -s - "$O/idroid-anisetted" 2>/dev/null
 ls -l "$O/idroid-anisetted"

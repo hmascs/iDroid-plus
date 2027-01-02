@@ -38,13 +38,20 @@ final class PhoneProfiles {
 
     /** Never derive a path from external input. Short components also leave room for Unix sockets. */
     static File home(Context c, PhoneProfile profile) {
-        if (profile == PhoneProfile.IPHONE_14) return c.getFilesDir();
-        if (profile == PhoneProfile.IPHONE_14_PLUS) return new File(c.getFilesDir(), "p148");
+        if (profile == null) throw new IllegalArgumentException("Unsupported phone");
+        switch (profile) {
+            case IPHONE_14: return c.getFilesDir();
+            case IPHONE_14_PLUS: return new File(c.getFilesDir(), "p148");
+            case IPHONE_13_PRO_MAX: return new File(c.getFilesDir(), "p143");
+            case IPHONE_SE_3: return new File(c.getFilesDir(), "p146");
+            case IPHONE_14_PRO: return new File(c.getFilesDir(), "p152");
+            case IPHONE_14_PRO_MAX: return new File(c.getFilesDir(), "p153");
+        }
         throw new IllegalArgumentException("Unsupported phone");
     }
 
     static boolean installed(Context c, PhoneProfile profile) {
-        return profile != null && profile.supported() && new File(home(c, profile), "root/sbin/launchd").isFile();
+        return profile != null && profile.supported() && PhoneSystems.installedIn(home(c, profile));
     }
 
     private static boolean busy(Context c) {

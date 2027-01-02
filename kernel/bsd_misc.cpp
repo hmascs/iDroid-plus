@@ -203,20 +203,22 @@ PersonaTable* personas() {
     shm::Hold h(g_personas->lock);
     // tvOS usermanagerd registers all personas itself, including the system one.
     if (g_personas->n == 0 && !identity::tv()) {
-      // usermanagerd derives uid 501's personal persona unique string as this UUID and skips
-      // kpersona_palloc when id 1000 already exists; containermanagerd validates queries by it.
-      persona_fill(g_personas->info[0], 1000, 5 /*PERSONA_DEFAULT*/, 501,
-                   "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
-      persona_fill(g_personas->info[1], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
-      g_personas->n = 2;
+      // iOS 27's usermanagerd derives uid 501's personal persona unique string as this UUID and
+      // skips kpersona_palloc when id 1000 already exists; containermanagerd validates queries by
+      // it. An older one skips it too, but names the persona by a UUID it made up on the first
+      // boot: there it has to find none and register its own, as on a device. With this name
+      // containermanagerd knew no app's user, and none got its group containers.
+      int& n = g_personas->n;
+      if (!identity::older())
+        persona_fill(g_personas->info[n++], 1000, 5 /*PERSONA_DEFAULT*/, 501,
+                     "FEEDEEEE-DDDD-CCCC-BBBB-0000000001F5");
+      persona_fill(g_personas->info[n++], kPresetProxyPersona, 6 /*PERSONA_SYSTEM_PROXY*/, 0, "systemproxy");
       g_personas->next_id = 2;
       // A watch's launchd spawns nothing into a persona, and its daemons still ask for the
       // caller's (containermanagerd refuses a client without one): there every process is
       // in the kernel's system persona unless it was put in another.
-      if (identity::watch()) {
-        persona_fill(g_personas->info[2], kSystemPersona, 4 /*PERSONA_SYSTEM*/, 0, "system");
-        g_personas->n = 3;
-      }
+      if (identity::watch())
+        persona_fill(g_personas->info[n++], kSystemPersona, 4 /*PERSONA_SYSTEM*/, 0, "system");
     }
   }
   return g_personas;
@@ -415,6 +417,23 @@ uint32_t received_persona(uint32_t sent) {
   if (!t) return sent;
   shm::Hold h(t->lock);
   return persona_for_receiver(t->info, t->n, own, sent);
+}
+
+bool persona_adopt_any() {
+  const uint32_t own_id = proc::self_persona();
+  if (own_id == proc::kNoPersona) return proc::cred().euid == 0;
+  PersonaTable* t = personas();
+  if (!t) return false;
+  shm::Hold h(t->lock);
+  for (int i = 0; i < t->n; ++i) {
+    uint32_t id = 0;
+    int32_t type = 0;
+    memcpy(&id, t->info[i] + 4, 4);
+    if (id != own_id) continue;
+    memcpy(&type, t->info[i] + 8, 4);
+    return type == 4 /*PERSONA_SYSTEM*/ || type == 6 /*PERSONA_SYSTEM_PROXY*/;
+  }
+  return false;
 }
 
 int32_t audit_auid_of(int32_t asid) {
@@ -730,6 +749,8 @@ bool misc_call(Ctx& c, int n, const uint64_t* a, Sys* out) {
         else g_iopol[scope][type].store(policy, std::memory_order_relaxed);
       } else if (a[0] == 1) {
         int32_t v = scope == 1 ? t_iopol[type] : g_iopol[scope][type].load(std::memory_order_relaxed);
+        // XNU iOS default for IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES (3) at process scope is OFF (1).
+        if (type == 3 && scope != 1 && v == 0) v = 1;
         if (!copy_out(a[1] + 8, &v, 4)) { *out = Sys::fail(d::EFAULT_); return true; }
       } else {
         *out = Sys::fail(d::EINVAL_);

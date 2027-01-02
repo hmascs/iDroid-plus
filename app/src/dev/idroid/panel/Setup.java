@@ -32,8 +32,8 @@ import java.util.concurrent.TimeUnit;
  */
 final class Setup {
     private static final String PREFS = "setup";
-    private static final String DONE = "done", PHANTOM_ADB = "phantom-adb",
-            BATTERY_PROMPT_DISMISSED = "battery-prompt-dismissed";
+    private static final String DONE = "done", SKIPPED = "skipped-after-delete",
+            PHANTOM_ADB = "phantom-adb", BATTERY_PROMPT_DISMISSED = "battery-prompt-dismissed";
 
     /**
      * Free storage the whole installation needs, measured where the firmware goes: the
@@ -74,15 +74,37 @@ final class Setup {
      * guide does, and the scripts that open the app expect iOS.
      */
     static boolean needed(Context c) {
-        if (!Kernel.hasFirmware(c)) return true;
+        if (!Kernel.hasFirmware(c)) return !firstRunSkipped(c);
         if (new File(Kernel.home(c), "setup-by-script").exists()) return false;
         if (needsMacGuide(c)) return true;
         return !prefs(c).getBoolean(Device.current(c).setupKey(c, DONE), false) || phantom(c) == Phantom.ON;
     }
 
+    /**
+     * The user removed the last installed system from Settings and chose not to run the
+     * first-run guide again right away. The guide stays skipped until a system is installed
+     * or setup is completed; with the app's launcher it opens Settings instead.
+     */
+    static void skipFirstRun(Context c) {
+        Device d = Device.current(c);
+        prefs(c).edit()
+                .putBoolean(d.setupKey(c, DONE), true)
+                .putBoolean(d.setupKey(c, SKIPPED), true)
+                .apply();
+    }
+
+    static boolean firstRunSkipped(Context c) {
+        Device d = Device.current(c);
+        return !Kernel.hasFirmware(c) && prefs(c).getBoolean(d.setupKey(c, SKIPPED), false);
+    }
+
     static void markDone(Context c) {
-        prefs(c).edit().putBoolean(Device.current(c).setupKey(c, DONE), true).apply();
-        if (Device.current(c) == Device.MAC) {
+        Device d = Device.current(c);
+        prefs(c).edit()
+                .putBoolean(d.setupKey(c, DONE), true)
+                .remove(d.setupKey(c, SKIPPED))
+                .apply();
+        if (d == Device.MAC) {
             try {
                 macGuideSeenFile(c).createNewFile();
             } catch (IOException ignored) { }
@@ -215,6 +237,29 @@ final class Setup {
     /** Room to install from an IPSW on the phone (storageNeededLocal). */
     static boolean storageOkLocal(Context c) {
         return storageOk(c, storageNeededLocal(c));
+    }
+
+    /**
+     * Free storage for adding another system beside the installed one. The guide's
+     * storageNeededWhole includes a whole phone's data and is waived once a root exists, so an
+     * extra slot needs its own check: the downloaded images not yet on storage plus the root
+     * fwprep unpacks from them (Device.installWeights), and a margin for the first boot. A
+     * local IPSW is read in place, so it needs no image copies on storage.
+     */
+    static long slotStorageNeeded(Context c, boolean local) {
+        Device d = Device.current(c);
+        FirmwareRelease release = d.downloadFirmware(c);
+        long total = release.downloadTotal();
+        long have = local ? 0 : Math.max(0L, Math.min(FirmwareDownload.have(c), total));
+        long unpacked = 0;
+        for (long weight : d.installWeights) unpacked += weight;
+        long download = local ? 0 : Math.max(0L, total - have);
+        return Math.max(0L, unpacked + download + (4L << 30));
+    }
+
+    static boolean slotStorageOk(Context c, boolean local) {
+        return freeStorage(c) >= slotStorageNeeded(c, local)
+                || new File(Kernel.home(c), "setup-ignore-space").exists();
     }
 
     private static boolean storageOk(Context c, long needed) {

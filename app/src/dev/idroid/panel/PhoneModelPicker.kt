@@ -6,6 +6,7 @@ import android.content.Context
 import dev.idroid.panel.ui.AppLayout
 import dev.idroid.panel.ui.CustomItem
 import dev.idroid.panel.ui.DeviceCards
+import dev.idroid.panel.ui.Item
 import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.Section
 
@@ -20,7 +21,7 @@ internal fun phoneModels(
     val rows = PhoneProfile.entries.filter { it.supported() }.map { model ->
         val installed = PhoneProfiles.installed(context, model)
         val detail = if (installed) {
-            Device.installedVersion(PhoneProfiles.home(context, model))?.let { "iOS $it" }
+            PhoneSystems.installedVersion(context, model)?.let { "iOS $it" }
                 ?: context.getString(R.string.welcome_installed)
         } else context.getString(R.string.phone_ready_to_install)
         RowItem(
@@ -37,9 +38,9 @@ internal fun phoneModels(
         context.getString(R.string.phone_compatibility),
         context.getString(R.string.phone_compatibility_detail, others.joinToString(" · ") { it.name }),
     )
-    val content = if (layout == AppLayout.CARDS) listOf(
-        CustomItem(title, "hardware profile iPhone model 机型", rows.map { it.title }, standalone = true) { DeviceCards(rows) },
-        restrictions,
-    ) else rows + restrictions
+    val content: List<Item> = if (layout == AppLayout.CARDS) buildList {
+        add(CustomItem(title, "hardware profile iPhone model 机型", rows.map { it.title }, standalone = true) { DeviceCards(rows) })
+        if (others.isNotEmpty()) add(restrictions)
+    } else if (others.isEmpty()) rows else rows + restrictions
     return Section(content, header = title, footer = context.getString(R.string.phone_models_detail))
 }

@@ -116,6 +116,36 @@ final class Gpu {
                 && a.probe == Probe.YES;
     }
 
+    private static final String PREF_RENDERBOX_GPU = "renderbox_gpu";
+
+    /**
+     * Recent Qualcomm Adreno 8xx system drivers (seen on Android 16/17 phones, including
+     * SM8750/SM8850) can abort iconservicesagent or paint SwiftUI surfaces blank when
+     * RenderBox runs on the GPU. Keep the CPU path as the safe default there; the switch in
+     * Display settings still lets a user turn GPU RenderBox back on after testing.
+     */
+    static boolean defaultsRenderBoxGpuOff() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return false;
+        String soc = android.os.Build.SOC_MODEL;
+        String hw = android.os.Build.HARDWARE;
+        String u = soc == null ? "" : soc.toUpperCase(java.util.Locale.ROOT);
+        String h = hw == null ? "" : hw.toLowerCase(java.util.Locale.ROOT);
+        return u.startsWith("SM8") || u.contains("SM8750") || u.contains("SM8850")
+                || h.equals("sun") || h.startsWith("sun-");
+    }
+
+    /** Whether SwiftUI's RenderBox may draw on the GPU for the next boot. */
+    static boolean renderBoxGpuEnabled(Context c) {
+        if (c == null) return true;
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE)
+                .getBoolean(PREF_RENDERBOX_GPU, !defaultsRenderBoxGpuOff());
+    }
+
+    static void setRenderBoxGpu(Context c, boolean on) {
+        c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_RENDERBOX_GPU, on).apply();
+    }
+
     enum TurnipMode {
         SAFE(R.string.settings_turnip_safe, "TU_DEBUG=noubwc"),
         UBWC_HINT(R.string.settings_turnip_ubwc_hint, "TU_DEBUG=", "FD_DEV_FEATURES=enable_tp_ubwc_flag_hint=1"),
@@ -300,10 +330,10 @@ final class Gpu {
                         beforeOptions.run();
                         prepDone = true;
                     }
-                    if (device == Device.PHONE || device == Device.PAD) {
+                    if (device.iphone() || device == Device.PAD) {
                         try {
                             File root = new File(home, "root");
-                            if (device == Device.PHONE && (probe == Probe.SERVICES || probe == Probe.APPS))
+                            if (device.iphone() && (probe == Probe.SERVICES || probe == Probe.APPS))
                                 PosterCache.refresh(root);
                             else PosterCache.refreshEmpty(root);
                         } catch (IOException e) {
@@ -312,7 +342,7 @@ final class Gpu {
                     }
                     if (a.probe == Probe.SERVICES)
                         return new Launch(null, serviceOptions(home, socket, true,
-                                device == Device.PHONE && enableCamera), drawn);
+                                device.iphone() && enableCamera), drawn);
                     List<String> o = options(c, home, socket, device, a, enableCamera);
                     if (probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return new Launch(probe == Probe.APPS ? null : p, o, drawn);
@@ -452,7 +482,7 @@ final class Gpu {
         // A phone's adapter that bridges ordered attachment access gives the iOS
         // compositor its blends: backboardd draws with the GPU too.
         Probe effectiveProbe(Device device, boolean appsOnly, File log, long from) {
-            boolean full = probe == Probe.APPS && adapt && device == Device.PHONE
+            boolean full = probe == Probe.APPS && adapt && device.iphone()
                     && !appsOnly
                     && says(log, from, "ordered attachment access bridged");
             return full ? Probe.YES : probe;
@@ -538,7 +568,7 @@ final class Gpu {
                 && drivers.indexOf(Driver.PANVK) < drivers.indexOf(Driver.SYSTEM);
         if (device != Device.WATCH) {
             for (Driver driver : drivers) {
-                if (driver == Driver.SYSTEM && (device == Device.PHONE || device == Device.PAD || device == Device.VISION))
+                if (driver == Driver.SYSTEM && (device.iphone() || device == Device.PAD || device == Device.VISION))
                     order.add(new Attempt(Driver.SYSTEM, true, false, appsOnly ? Probe.APPS : Probe.YES));
                 else if (driver == Driver.PANVK && panvkBeforeSystem)
                     order.add(new Attempt(driver, true, false, appsOnly ? Probe.APPS : Probe.EXPERIMENTAL));
@@ -547,7 +577,7 @@ final class Gpu {
         // Try the system driver with the 1.3 adapter for Vulkan 1.1/1.2 devices before
         // settling for lower-tier fallbacks. Start with apps only; the probe log says
         // whether the adapter can bridge ordered attachment access for the compositor.
-        if (shim && device == Device.PHONE)
+        if (shim && device.iphone())
             order.add(new Attempt(Driver.SYSTEM, true, true, Probe.APPS));
         for (Driver driver : drivers) {
             if (device == Device.WATCH)
@@ -555,10 +585,10 @@ final class Gpu {
             else if (driver == Driver.PANVK) {
                 if (!panvkBeforeSystem)
                     order.add(new Attempt(driver, true, false, appsOnly ? Probe.APPS : Probe.EXPERIMENTAL));
-            } else if (device == Device.PHONE && driver != Driver.SYSTEM)
+            } else if (device.iphone() && driver != Driver.SYSTEM)
                 order.add(new Attempt(driver, true, false, Probe.SERVICES));
         }
-        if (shim && device != Device.PHONE)
+        if (shim && !device.iphone())
             order.add(new Attempt(Driver.SYSTEM, true, true, device == Device.MAC ? Probe.YES : Probe.APPS));
         return order;
     }
@@ -566,9 +596,25 @@ final class Gpu {
     private static boolean hasDriver(Context c, Driver drv) {
         if (drv == Driver.SYSTEM) return true;
         File libs = new File(c.getApplicationInfo().nativeLibraryDir);
-        if (!new File(libs, SHIM).exists()) return false;
         String lib = drv == Driver.PANVK ? PANVK : TURNIP;
-        return new File(libs, lib).exists();
+        // Package managers on some Android 16/17 builds keep a native library compressed or
+        // fail to surface it in nativeLibraryDir. The APK still carries it, so keep the
+        // driver (notably Mali's PanVK) offered instead of silently dropping the option.
+        return (new File(libs, SHIM).exists() && new File(libs, lib).exists())
+                || (inPackagedApk(c, SHIM) && inPackagedApk(c, lib));
+    }
+
+    private static boolean inPackagedApk(Context c, String lib) {
+        String apk = c.getApplicationInfo().sourceDir;
+        if (apk == null || apk.isEmpty()) return false;
+        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk)) {
+            for (String abi : new String[]{"arm64-v8a", "armeabi-v7a", "x86_64"}) {
+                if (zip.getEntry("lib/" + abi + "/" + lib) != null) return true;
+            }
+            return false;
+        } catch (java.io.IOException e) {
+            return false;
+        }
     }
 
     /** ARM Mali's kbase kernel interface, the node PanVK loads against; no SoC name needed. */
@@ -872,6 +918,10 @@ final class Gpu {
 
     /** The rendering options shared with scripts/boot-gpu.sh. */
     static void addRenderingEnvironment(List<String> o, Device device, Attempt a) {
+        addRenderingEnvironment(o, device, a, null);
+    }
+
+    static void addRenderingEnvironment(List<String> o, Device device, Attempt a, Context c) {
         if (device != Device.MAC) {
             Collections.addAll(o, "--system-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                     "--system-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1");
@@ -890,7 +940,8 @@ final class Gpu {
             Collections.addAll(o, "--system-env", "CA_DISPLAY_EDR_HEADROOM=1.0",
                     "--system-env", "CA_DISABLE_HDR_DISPLAY_COMPENSATION=1");
         }
-        String rbDisable = supportsRenderBoxGpu(a) ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1";
+        String rbDisable = supportsRenderBoxGpu(a) && renderBoxGpuEnabled(c)
+                ? "RB_DISABLE_GPU=0" : "RB_DISABLE_GPU=1";
         Collections.addAll(o, "--system-env", rbDisable,
                 "--system-env", "CA_DISABLE_COMPUTE_BLUR=1",
                 "--system-env", "CA_DISABLE_BACKDROP_COMPUTE=1",
@@ -925,7 +976,7 @@ final class Gpu {
 
     static boolean capsAutoRefreshTo60(Device device, Attempt a, long totalMemoryBytes,
                                        int shortSidePx, boolean midLowCpu) {
-        if (device != Device.PHONE) {
+        if (!device.iphone()) {
             return DeviceTier.preferLightDisplay(totalMemoryBytes, 0, a != null && a.small, false);
         }
         return DeviceTier.preferLightDisplay(totalMemoryBytes, shortSidePx,
@@ -941,7 +992,7 @@ final class Gpu {
 
     private static List<String> options(Context c, File home, String socket, Device device, Attempt a, boolean enableCamera) {
         List<String> o = serviceOptions(home, socket, false, enableCamera);
-        addRenderingEnvironment(o, device, a);
+        addRenderingEnvironment(o, device, a, c);
         // iOS draws as often as this screen refreshes, up to the rate the system allows.
         // The fastest advertised mode can be above that (a 165 Hz mode on a panel capped
         // at 120 Hz): asking for it makes SurfaceFlinger repeat and drop frames unevenly.
@@ -958,7 +1009,7 @@ final class Gpu {
         // or mid/low-tier CPUs) and on low-RAM/small-floor non-phone guests so high-refresh
         // panels do not saturate GPU bandwidth or swap.
         // The single visionOS framebuffer runs at the compositor's fixed 60 Hz.
-        boolean cap60 = device == Device.PHONE
+        boolean cap60 = device.iphone()
                 ? capsAutoRefreshTo60(device, a, Setup.totalMemory(c),
                         defaultDisplayShortSide(c), DeviceTier.isMidLowCpu())
                 : capsAutoRefreshTo60(device, a, Setup.totalMemory(c), 0, false);

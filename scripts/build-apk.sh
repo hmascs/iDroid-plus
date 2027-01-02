@@ -121,6 +121,23 @@ if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"
   cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
 fi
+# App Store SAP/Mescal signer (scripts/build-sapd.sh): packaged beside libgpuhost.so as libsapd.so.
+if [ -f build/android/sapd ]; then
+  "$STRIP" -o "$O/lib/arm64-v8a/libsapd.so" build/android/sapd
+  mkdir -p "$O/assets"
+  cat tools/sapd/NOTICES.txt >> "$O/assets/NOTICES.txt"
+  SAPD_ASSETS="build/sapd-home/Library/Caches/ipatool/sap/apple-assets-v2"
+  if [ -f "$SAPD_ASSETS/CommerceKit" ] && [ -f "$SAPD_ASSETS/CommerceCore" ] && \
+     [ -f "$SAPD_ASSETS/CoreFP" ] && [ -f "$SAPD_ASSETS/CoreFP.icxs" ]; then
+    mkdir -p "$O/assets/sapd"
+    cp "$SAPD_ASSETS/CommerceKit" "$SAPD_ASSETS/CommerceCore" \
+       "$SAPD_ASSETS/CoreFP" "$SAPD_ASSETS/CoreFP.icxs" "$O/assets/sapd/"
+  else
+    echo "build-apk.sh: no prefetched sapd Apple assets; sapd will download them at runtime"
+  fi
+else
+  echo "build-apk.sh: no build/android/sapd: App Store Mescal/SAP signing unavailable"
+fi
 if [ -f app/libs/LICENSES.txt ]; then
   mkdir -p "$O/assets"
   cat app/libs/LICENSES.txt >> "$O/assets/NOTICES.txt"
@@ -196,6 +213,16 @@ for platform in ios tvos; do
     echo "build-apk.sh: no build/guest-hooks/$platform"
   fi
 done
+# The Mesa Touch ID plugin (scripts/build-touchid.sh), installed to /usr/lib/libBKDM1.dylib by
+# GuestFiles when the user enabled Touch ID (ikernel boots with --touch-id).
+if [ -f build/guest-touchid/libBKDM1.dylib ]; then
+  mkdir -p "$O/assets/touchid"
+  cp build/guest-touchid/libBKDM1.dylib "$O/assets/touchid/"
+  mkdir -p "$O/assets"
+  { echo "== libBKDM1.dylib (hackios-redmi-k90-annibale)"; cat guest/touchid/LICENSE.hackios-redmi-k90-annibale; echo; } >> "$O/assets/NOTICES.txt"
+else
+  echo "build-apk.sh: no build/guest-touchid/libBKDM1.dylib: iOS Touch ID unavailable"
+fi
 clock=build/guest-stopwatch
 if [ -s "$clock/native-clock-phone/idroid-stopwatch.dylib" ] &&
    [ -s "$clock/native-clock-watch/idroid-stopwatch.dylib" ]; then
@@ -251,10 +278,28 @@ awk '
 ' "$O/elf-headers.txt" >&2
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore
+# A maintainer's key: IDROID_KEYSTORE=/path/to.keystore (password IDROID_KEYSTORE_PASS,
+# alias IDROID_KEY_ALIAS; the SDK defaults are "android" and androiddebugkey) is copied to
+# build/debug.keystore, where Gradle looks for it. The key itself never goes in the repo and
+# its password is only read from the environment.
+if [ -n "$IDROID_KEYSTORE" ]; then
+  [ -f "$IDROID_KEYSTORE" ] || { echo "build-apk.sh: no keystore at IDROID_KEYSTORE" >&2; exit 1; }
+  mkdir -p build
+  cp "$IDROID_KEYSTORE" "$KS"
+  chmod 600 "$KS"
+fi
 [ -f "$KS" ] || keytool -genkeypair -keystore "$KS" -storepass android -keypass android -alias debug -keyalg RSA \
   -keysize 2048 -validity 10000 -dname "CN=iDroid debug" >/dev/null 2>&1
+# Print the signing certificate's SHA-256 (public, not a secret): every build can be checked
+# against the key it was signed with.
+KS_PASS="${IDROID_KEYSTORE_PASS:-android}"
+if ! keytool -list -keystore "$KS" -storepass "$KS_PASS" 2>/dev/null | grep -i 'SHA-256' | head -1; then
+  echo "build-apk.sh: cannot read the signing certificate (wrong IDROID_KEYSTORE_PASS?)" >&2
+  exit 1
+fi
 # Both names of the SDK's path: Gradle refuses two that differ.
-ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" ./gradlew :app:assembleRelease :app:hostClasses
+ANDROID_HOME="$SDK" ANDROID_SDK_ROOT="$SDK" IDROID_KEYSTORE_PASS="$KS_PASS" \
+  ./gradlew :app:assembleRelease :app:hostClasses
 APK=build/gradle/app/outputs/apk/release/app-release.apk
 # Gradle leaves out assets by their names (ignoreAssetsPattern in app/build.gradle.kts), without
 # a word: all that was prepared is in the package.

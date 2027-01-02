@@ -86,6 +86,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
     private AudioLink sound;
     private CameraLink camera;
     private HapticLink haptics;         // iOS's haptics, for this device's motor
+    private BiometricHost biometricHost; // Touch ID prompts for the guest's biometrickitd
     private VolumeLink volume;          // iOS's volume, for the phone's media volume
     private android.media.AudioManager audio;
     private int maxVolume;
@@ -503,10 +504,21 @@ public class MainActivity extends androidx.activity.ComponentActivity {
             return;
         }
         visible = self;
+        // The dedicated deletion screen owns the foreground: do not let a stopped guest or a
+        // stale boot result replace it with the first-run guide.
+        if (SystemDeletion.screen || SystemDeletion.running) {
+            finish();
+            return;
+        }
         if (!Device.current(this).wifiBridge()) WifiLink.stop();
         if (Setup.needed(this)) {  // a device not set up yet: the guide first
             WifiLink.stop();
             startActivity(new android.content.Intent(this, SetupActivity.class));
+            finish();
+            return;
+        }
+        if (Setup.firstRunSkipped(this)) {  // after deleting the last system: settings, not setup
+            startActivity(new android.content.Intent(this, SettingsActivity.class));
             finish();
             return;
         }
@@ -534,7 +546,11 @@ public class MainActivity extends androidx.activity.ComponentActivity {
             @Override
             public void onEnd(boolean restart) {
                 if (!restart) {
-                    runOnUiThread(MainActivity.this::finishAndRemoveTask);
+                    runOnUiThread(() -> {
+                        // Do not remove a task that also holds the deletion progress screen.
+                        if (SystemDeletion.screen || SystemDeletion.running) finish();
+                        else finishAndRemoveTask();
+                    });
                     return;
                 }
                 if (mac) ExternalDisplay.setLaunchDisplayId(ExternalDisplay.activityDisplayId(MainActivity.this));
@@ -585,7 +601,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         vision = device == Device.VISION;
         watch = device == Device.WATCH;
         mac = device == Device.MAC;
-        phone = device == Device.PHONE;
+        phone = device.iphone();
         lastDensityDpi = getResources().getConfiguration().densityDpi;
         if (mac) {
             syncGuestDisplay();
@@ -622,7 +638,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
                 int boot = Kernel.generation();
                 runOnUiThread(() -> {
                     bluetooth.reconcile();
-                    if (device == Device.PHONE) {
+                    if (device.iphone()) {
                         watchReadyBoot = boot;
                         floatWatchIfReady();
                     }
@@ -669,7 +685,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (!watch && !vision) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             quickActions = new GuestQuickActions(this, panel);
             bootHelp = new BootHelp(this);
         }
@@ -1150,12 +1166,12 @@ public class MainActivity extends androidx.activity.ComponentActivity {
      * iPad, Watch, and Mac guests preserve their existing right-edge Back behavior.
      */
     static boolean rightEdgeForwardsToIos(android.content.Context c) {
-        return Device.current(c) == Device.PHONE
+        return Device.current(c).iphone()
                 && !c.getSharedPreferences("panel", MODE_PRIVATE).getBoolean(RIGHT_EDGE_HOME, true);
     }
 
     private boolean wantsScreenPin() {
-        return Device.current(this) == Device.PHONE
+        return Device.current(this).iphone()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIN_SCREEN, false);
     }
 
@@ -1213,7 +1229,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
      * at most, plus 4: a touch on the picture's own edge is iOS's, one in the strip Android's.
      */
     private boolean leavesRoomAtTop() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return Build.VERSION.SDK_INT >= 30 && Device.current(this).iphone()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(STATUS_ROOM, false);
     }
 
@@ -1222,7 +1238,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
      * while keeping Android's navigation bar hidden (API 30+, phone, off by default).
      */
     private boolean leavesRoomAtBottom() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return Build.VERSION.SDK_INT >= 30 && Device.current(this).iphone()
                 && !keepsNavigationBar()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(BOTTOM_ROOM, false);
     }
@@ -1233,7 +1249,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
      * reveal Android's bar instead (three-button navigation, or gestures on some devices).
      */
     private boolean keepsNavigationBar() {
-        return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
+        return Build.VERSION.SDK_INT >= 30 && Device.current(this).iphone()
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(NAV_BAR, false);
     }
 
@@ -1467,7 +1483,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
     }
 
     private boolean wantsPip() {
-        return Device.current(this) == Device.PHONE && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
+        return Device.current(this).iphone() && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIP, false);
     }
 
     // Use the displayed panel, excluding any letterboxing. The guest keeps its boot geometry.
@@ -1908,6 +1924,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
         haptics = HapticLink.open(this, startSound::outputLatencyMs);
+        biometricHost = BiometricHost.open(this);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
                 this::onGuestVolume, mac ? this::syncMacVolume : this::decideReturn);
         linkDecided = false;  // the answer comes with this connection, before one of its records
@@ -1922,7 +1939,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         else registerReceiver(ringerMode, ringer);
         registerOplusStylusReceiver();
         if (external != null) external.start();
-        if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
+        if (Device.current(this).iphone()) motionLink = MotionLink.start(this);
         Device cur = Device.current(this);
         if (cur.ios() || cur == Device.MAC) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
         CellularLink.start(this);  // the same for the phone's SIM cards, where the user turned that on
@@ -1967,8 +1984,16 @@ public class MainActivity extends androidx.activity.ComponentActivity {
 
     private void openSetup(PanelLink startLink, int generation) {
         if (!bootCallbackCurrent(startLink, generation)) return;
+        if (SystemDeletion.screen || SystemDeletion.running) return;
         if (WatchActivity.companion) {
             Notices.show(this, R.string.companion_failed);
+            finish();
+            return;
+        }
+        if (Setup.firstRunSkipped(this)) {
+            startActivity(new android.content.Intent(this, SettingsActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+                            | android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK));
             finish();
             return;
         }
@@ -1981,6 +2006,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
     private void showBootFailure(PanelLink startLink, int generation,
             Kernel.State state, boolean gpu) {
         if (!bootCallbackCurrent(startLink, generation)) return;
+        if (SystemDeletion.screen || SystemDeletion.running) return;
         dismissBootMovie();
         if (WatchActivity.companion) {
             Notices.show(this, R.string.companion_failed);
@@ -2326,6 +2352,7 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         if (orientationLock != null) orientationLock.stop();
         if (camera != null) camera.pause();
         if (haptics != null) { haptics.close(); haptics = null; }
+        if (biometricHost != null) { biometricHost.close(); biometricHost = null; }
         volumeHandler.removeCallbacks(volumePoll);
         stopMaintenance();
         volumeAtHide = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);

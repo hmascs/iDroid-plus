@@ -231,15 +231,16 @@ fun RichText(
 fun IdroidTheme(dark: Boolean, content: @Composable () -> Unit) = CompositionLocalProvider(
     LocalPalette provides if (dark) Palette.Dark else Palette.Light,
     LocalFonts provides Fonts.get(LocalContext.current),
-    LocalIndication provides Press(if (dark) Palette.Dark.fill else Palette.Light.fill),
+    LocalIndication provides Press(if (dark) Palette.Dark.fill else Palette.Light.fill, LocalReduceMotion.current),
     content = { PlatformTheme(dark, content) },
 )
 
 /** What a finger does to a row or a button: grey at once, and gone softly. No ripple. */
-private data class Press(val color: Color) : IndicationNodeFactory {
-    override fun create(interactionSource: InteractionSource): DelegatableNode = Node(interactionSource, color)
+private data class Press(val color: Color, val reduce: Boolean) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode = Node(interactionSource, color, reduce)
 
-    private class Node(val source: InteractionSource, val color: Color) : Modifier.Node(), DrawModifierNode {
+    private class Node(val source: InteractionSource, val color: Color, val reduce: Boolean) :
+        Modifier.Node(), DrawModifierNode {
         private val shown = Animatable(0f)
 
         override fun onAttach() {
@@ -248,7 +249,7 @@ private data class Press(val color: Color) : IndicationNodeFactory {
                     when (it) {
                         is PressInteraction.Press -> launch { shown.animateTo(1f, snap()) }
                         is PressInteraction.Release, is PressInteraction.Cancel ->
-                            launch { shown.animateTo(0f, spring(.82f, 530f)) }
+                            launch { shown.animateTo(0f, if (reduce) snap() else spring(.82f, 530f)) }
                     }
                 }
             }

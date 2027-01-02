@@ -63,17 +63,23 @@ android {
     }
 
     // One signing key for every build, so a new build installs over the last one.
+    // The password and alias come from the environment when a maintainer's key is used
+    // (scripts/build-apk.sh IDROID_KEYSTORE / IDROID_KEYSTORE_PASS / IDROID_KEY_ALIAS), and
+    // default to the Android SDK's debug key otherwise.
     signingConfigs.named("debug") {
         val signingStore = rootDir.resolve("build/debug.keystore")
+        val keyPass = System.getenv("IDROID_KEYSTORE_PASS") ?: "android"
         storeFile = signingStore
-        storePassword = "android"
+        storePassword = keyPass
         // Older Plus builds use the Android SDK alias. The upstream build script uses debug.
         keyAlias = if (signingStore.isFile) {
-            val keys = KeyStore.getInstance(signingStore, "android".toCharArray())
-            listOf("androiddebugkey", "debug").singleOrNull { keys.isKeyEntry(it) }
+            val keys = KeyStore.getInstance(signingStore, keyPass.toCharArray())
+            val named = System.getenv("IDROID_KEY_ALIAS")?.takeIf { it.isNotEmpty() }
+            (named?.takeIf { keys.isKeyEntry(it) }
+                ?: listOf("androiddebugkey", "debug").singleOrNull { keys.isKeyEntry(it) })
                 ?: error("Expected one signing key named androiddebugkey or debug in build/debug.keystore")
         } else "debug"
-        keyPassword = "android"
+        keyPassword = keyPass
         enableV1Signing = true
         enableV2Signing = true
         enableV3Signing = true

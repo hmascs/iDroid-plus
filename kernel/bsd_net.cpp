@@ -3400,6 +3400,38 @@ Sys send_result(int fd, const Address& dst, bool has_dst, bool dgram, long r, si
 
 // Darwin's msghdr has 32-bit vector and control lengths. The iovec array
 // itself has the native arm64 layout.
+// Refuse QUIC (UDP/443) to the outside network: iDroid's Android host path drops UDP/443,
+// so QUIC sessions stall until the client times out instead of racing a TCP fallback
+// (the App Store / Apple Account symptom is "Cannot Connect"/"couldn't contact the server").
+// Loopback (local daemons) and non-UDP sockets are unaffected.
+bool quic_udp443_blocked(int fd, const Address* dstOpt) {
+  sockaddr_storage fallback{};
+  socklen_t fallback_len = sizeof fallback;
+  const sockaddr* sa = nullptr;
+  if (dstOpt != nullptr && dstOpt->len != 0) {
+    sa = reinterpret_cast<const sockaddr*>(&dstOpt->storage);
+  } else {
+    if (getpeername(fd, reinterpret_cast<sockaddr*>(&fallback), &fallback_len) != 0) return false;
+    sa = reinterpret_cast<const sockaddr*>(&fallback);
+  }
+  uint16_t port = 0;
+  if (sa->sa_family == AF_INET) {
+    const auto* s4 = reinterpret_cast<const sockaddr_in*>(sa);
+    if ((ntohl(s4->sin_addr.s_addr) >> 24) == 127) return false;
+    port = s4->sin_port;
+  } else if (sa->sa_family == AF_INET6) {
+    const auto* s6 = reinterpret_cast<const sockaddr_in6*>(sa);
+    if (IN6_IS_ADDR_LOOPBACK(&s6->sin6_addr)) return false;
+    port = s6->sin6_port;
+  } else {
+    return false;
+  }
+  if (port != htons(443)) return false;
+  int type = 0;
+  socklen_t length = sizeof type;
+  return getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0 && type == SOCK_DGRAM;
+}
+
 Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
   struct Header {
     uint64_t name;
@@ -3495,6 +3527,7 @@ Sys socket_message(int fd, uint64_t addr, int flags, bool receive) {
     }
     bool dgram = local_dgram(fd);
     bool lo_udp = lo_routed(peer) || (dgram && lo_bound_port(fd) >= 0);
+    if (h.name && !lo_udp && quic_udp443_blocked(fd, &peer)) return Sys::fail(d::err(ENETUNREACH));
     // Datagram sendmsg() checks the host IPv6 route synchronously; skip the per-packet
     // global_ipv6_unreachable() probe socket so UDP/QUIC sends avoid 4 extra syscalls.
     if (h.control && h.control_len && !lo_udp) {
@@ -4685,9 +4718,13 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case kSoRecvAnyIf:
       case kSoTrafficMgtBackground:
       case kSoDelegated:
+      case 0x1113:
       case kSoExtBkIdle:
+      case 0x1115:
       case kSoNetServiceType:
+      case 0x1117:
       case kSoNetSvcMarkingLevel:
+      case 0x1137:
       case kSoMarkKnownTracker:
       case kSoWanOnly:
       case kSoNoWakeFromSleep:
@@ -4779,6 +4816,7 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       }
       case 23:  // Darwin IP_STRIPHDR
       case 25:  // Darwin IP_BOUND_IF (one interface)
+      case 65:  // Darwin IP_TRAFFIC_MGT_BACKGROUND
       case 69:  // Darwin IP_NO_IFT_CELLULAR
         if (!get) return Sys::ok();
         policy = true;
@@ -4830,9 +4868,10 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         return option_result(a, value);
       }
       // TCP_NOPUSH, TCP_NOOPT, TCP_RXT_CONNDROPTIME, TCP_KEEPALIVE_OFFLOAD,
-      // TCP_RXT_FINDROP, TCP_SENDMOREACKS, TCP_ENABLE_ECN, TCP_FASTOPEN, TCP_NOTSENT_LOWAT extras
+      // TCP_RXT_FINDROP, TCP_SENDMOREACKS, TCP_ENABLE_ECN, TCP_FASTOPEN, TCP_NOTSENT_LOWAT extras,
+      // TCP_ECN_MODE
       case 4: case 8: case 0x80: case 0x81: case 0x100:
-      case 0x103: case 0x104: case 0x105: case 0x108: case 0x202: case 0x203:
+      case 0x103: case 0x104: case 0x105: case 0x108: case 0x202: case 0x203: case 0x210:
         if (!get) return Sys::ok();
         policy = true;
         break;
@@ -6651,15 +6690,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       Address dst, src;
       int e = dst.read(ep.dst, ep.dst_len);
       if (!e && dst.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(dst);
-      // WebKit retries QUIC path migration indefinitely without NECP flow
-      // registrations. Other clients must be able to try their own UDP path.
-      if (!e && dst.storage.ss_family == AF_INET && port_443(dst) &&
-          std::string_view(g_exe_path).ends_with("/com.apple.WebKit.Networking")) {
-        int type;
-        socklen_t length = sizeof type;
-        if (!getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) && type == SOCK_DGRAM)
-          e = d::err(ENETUNREACH);
-      }
+      // iOS apps and daemons (WebKit, cloudd, nsurlsessiond, AppStore, amsengagementd) stall
+      // or hit ENOPROTOOPT on UDP 443 QUIC without NECP flow registrations or functional
+      // HTTP/3 paths. Refuse non-loopback UDP 443 connects so TCP candidates win immediately.
+      if (!e && quic_udp443_blocked(fd, &dst)) e = d::err(ENETUNREACH);
       if (!e && ep.src) {
         e = src.read(ep.src, ep.src_len, true);
         if (!e && src.storage.ss_family == AF_INET && is_multipath_fd(fd)) map_ipv4(src);
@@ -6695,6 +6729,7 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
       else {
         bool done = false;
         if ((e = lo_route(fd, addr, n == B_bind, &done))) *out = Sys::fail(e);
+        else if (n != B_bind && quic_udp443_blocked(fd, &addr)) *out = Sys::fail(d::err(ENETUNREACH));
         else if (done) *out = Sys::ok();
         else if (n == B_bind) *out = bind_guest(fd, addr);
         else *out = lo_connected(fd, addr, connect_socket(fd, addr));
@@ -6849,6 +6884,10 @@ bool net_call(int n, const uint64_t* a, Sys* out) {
         }
       }
       bool dgram = !e && local_dgram(fd);
+      if (dgram && a[4] && quic_udp443_blocked(fd, &addr)) {
+        *out = Sys::fail(d::err(ENETUNREACH));
+        return true;
+      }
       std::vector<uint8_t> control;
       const SocketSendMode send_mode =
           e ? SocketSendMode{} : prepare_socket_send(fd, message_flags(a[3]), dgram);

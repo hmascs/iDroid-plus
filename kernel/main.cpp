@@ -338,6 +338,13 @@ int main(int argc, char** argv) {
     logf("ikernel: --casefold-volume requires a casefold directory under /Users/darwin/");
     return 2;
   }
+  // Load or persist the per-installation AppleKeyStore master key outside the canonical guest
+  // rootfs once before the first fork so every guest process shares the same key material, and
+  // keep the existing aks.key format compatible with the reference/upstream build.
+  if (!aks::init_master_key(path::root(), scratch)) {
+    logf("ikernel: cannot initialize AppleKeyStore master key beside %s (errno %d)", path::root(),
+         errno);
+  }
   // Load or generate the installation's persistent device identity once before the first fork
   // so IOKit, gethostuuid(), and network interfaces all agree.
   device_id::init();

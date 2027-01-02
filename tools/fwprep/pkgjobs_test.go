@@ -123,3 +123,27 @@ func TestOwnJobsUnifiedDaemonReplacesLegacyDaemons(t *testing.T) {
 		t.Error("second ownJobs call should be a no-op")
 	}
 }
+
+func TestOwnJobsAnisetteOptInWithUnifiedDaemon(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"usr/libexec/idroid-daemon", "usr/libexec/idroid-anisetted",
+		"private/var/idroid/sapd/anisette_url.txt"} {
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lds := map[string]any{mdnsJobKey: map[string]any{"Label": "com.apple.mDNSResponder", "MachServices": map[string]any{"com.apple.dnssd.service": true}}}
+	if !ownJobs(root, lds) || lds[anisetteJobKey] == nil {
+		t.Fatal("opted-in anisette job was not registered alongside idroid-daemon")
+	}
+	if err := os.Remove(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if !ownJobs(root, lds) || lds[anisetteJobKey] != nil {
+		t.Fatal("anisette job remained without the opt-in marker")
+	}
+}

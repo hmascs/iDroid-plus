@@ -4,6 +4,7 @@ package dev.idroid.panel
 
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.padding
@@ -21,12 +22,13 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import dev.idroid.panel.ui.LocalPalette
+import dev.idroid.panel.ui.LocalReduceMotion
 
 /** A device's outline, in dp: its front, how round that is, the edge around the screen, and where its middle is. */
 private class Outline(val width: Float, val height: Float, val corner: Float, val edge: Float, val y: Float)
 
 private fun outline(d: Device) = when (d) {
-    Device.PHONE -> Outline(94f, 192f, 19f, 4f, 0f)
+    Device.PHONE, Device.PHONE_18 -> Outline(94f, 192f, 19f, 4f, 0f)
     Device.PAD -> Outline(132f, 192f, 13f, 8f, 0f)
     Device.MAC -> Outline(224f, 146f, 9f, 6f, -12f)
     Device.WATCH -> Outline(106f, 124f, 33f, 7f, 0f)
@@ -48,10 +50,11 @@ internal fun DevicePicture(device: Device) {
     val dark = LocalPalette.current.dark
     val logo = painterResource(R.drawable.ic_launcher_foreground)
     val change = updateTransition(device, label = "device")
+    val reduce = LocalReduceMotion.current
 
     @Composable
     fun value(name: String, of: (Device) -> Float) =
-        change.animateFloat({ spring(.82f, 260f) }, label = name) { of(it) }
+        change.animateFloat({ if (reduce) snap() else spring(.82f, 260f) }, label = name) { of(it) }
 
     @Composable
     fun part(vararg of: Device) = value("part") { if (it in of) 1f else 0f }
@@ -61,7 +64,7 @@ internal fun DevicePicture(device: Device) {
     val corner by value("corner") { outline(it).corner }
     val edge by value("edge") { outline(it).edge }
     val y by value("y") { outline(it).y }
-    val notch by part(Device.PHONE)
+    val notch by part(Device.PHONE, Device.PHONE_18)
     val keyboard by part(Device.MAC)
     val band by part(Device.WATCH)
     val foot by part(Device.TV, Device.HOMEVIEW)

@@ -13,10 +13,10 @@ import dev.idroid.panel.ui.SwitchItem
 /** Getting around in the system: its buttons, Android's edges beside it, and what fingers and keys do. */
 internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
     override val title = R.string.settings_cat_controls
-    override val available get() = device == Device.PHONE || device == Device.PAD || device == Device.MAC
+    override val available get() = device.iphone() || device == Device.PAD || device == Device.MAC
 
     override fun sections(): List<Section> = when (device) {
-        Device.PHONE -> phone()
+        Device.PHONE, Device.PHONE_18 -> phone()
         Device.PAD -> listOf(alone(
             switch(R.string.settings_pad_zoom, PanelView.PAD_ZOOM, unset = true, keywords = "pinch 缩放 手势"),
             if (panel.getBoolean(PanelView.PAD_ZOOM, true)) R.string.settings_pad_zoom_on else R.string.settings_pad_zoom_off,
@@ -40,36 +40,47 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
                 },
                 switch(R.string.nav_button, QuickButton.ENABLED, unset = true, keywords = "assistivetouch 悬浮球"),
             ),
+            header = text(R.string.settings_cat_navigation),
             footer = text(R.string.nav_button_detail),
         ))
         // The bar and the strips that keep Android's gestures off the picture's edges.
         val bar = panel.getBoolean(MainActivity.NAV_BAR, false)
-        if (Build.VERSION.SDK_INT >= 30) {
-            add(alone(
-                switch(R.string.settings_nav_bar, MainActivity.NAV_BAR, keywords = "gesture home 手势 全面屏"),
-                R.string.settings_nav_bar_on,
-            ))
-            add(Section(
-                listOfNotNull(
-                    switch(R.string.settings_status_room, MainActivity.STATUS_ROOM, keywords = "notification shade 通知栏 下拉"),
-                    if (bar) null else switch(R.string.settings_bottom_room, MainActivity.BOTTOM_ROOM, keywords = "上滑"),
-                ),
-                footer = text(R.string.settings_rooms_detail),
-            ))
+        val edges = buildList {
+            if (Build.VERSION.SDK_INT >= 30) {
+                add(switch(R.string.settings_nav_bar, MainActivity.NAV_BAR, keywords = "gesture home 手势 全面屏"))
+                add(switch(R.string.settings_status_room, MainActivity.STATUS_ROOM, keywords = "notification shade 通知栏 下拉"))
+                if (!bar) add(switch(R.string.settings_bottom_room, MainActivity.BOTTOM_ROOM, keywords = "上滑"))
+            }
+            add(switch(R.string.settings_right_edge_home, MainActivity.RIGHT_EDGE_HOME, unset = true, keywords = "返回 侧滑"))
+            add(switch(R.string.settings_pin_screen, MainActivity.PIN_SCREEN, keywords = "app pinning 固定应用"))
         }
-        add(Section(listOf(
-            switch(R.string.settings_right_edge_home, MainActivity.RIGHT_EDGE_HOME, unset = true, keywords = "返回 侧滑"),
-            switch(R.string.settings_pin_screen, MainActivity.PIN_SCREEN, keywords = "app pinning 固定应用"),
-        )))
+        val edgeNotes = buildList {
+            if (Build.VERSION.SDK_INT >= 30) {
+                add(text(R.string.settings_nav_bar_on))
+                add(text(R.string.settings_rooms_detail))
+            }
+        }
+        add(Section(
+            edges,
+            header = text(R.string.settings_cat_edges),
+            footer = edgeNotes.joinToString("\n\n").ifEmpty { null },
+        ))
+
         val pip = MainActivity.hasPip(a)
-        if (pip) add(Section(
-            listOf(switch(R.string.settings_pip, MainActivity.PIP, keywords = "float window 小窗 悬浮窗 pip")),
-            footer = text(R.string.settings_pip_on, device.words(device.kind)),
+        val background = buildList {
+            if (pip) add(switch(R.string.settings_pip, MainActivity.PIP, keywords = "float window 小窗 悬浮窗 pip"))
+            add(switch(R.string.stop_on_remove, BackgroundService.STOP_ON_REMOVE, keywords = "recents 最近任务 划掉"))
+        }
+        val backgroundNotes = buildList {
+            if (pip) add(text(R.string.settings_pip_on, device.words(device.kind)))
+            add(text(R.string.stop_on_remove_detail))
+        }
+        add(Section(
+            background,
+            header = text(R.string.settings_cat_background),
+            footer = backgroundNotes.joinToString("\n\n"),
         ))
-        add(alone(
-            switch(R.string.stop_on_remove, BackgroundService.STOP_ON_REMOVE, keywords = "recents 最近任务 划掉"),
-            R.string.stop_on_remove_detail,
-        ))
+
         add(Section(
             listOf(switch(
                 R.string.nav_home_cores, Kernel.HOME_CORES,
@@ -78,14 +89,16 @@ internal class ControlsPage(a: SettingsActivity) : SettingsPage(a) {
             header = text(R.string.settings_advanced),
             footer = text(R.string.nav_home_cores_detail),
         ))
-        if (Device.WATCH.installed(a)) {
-            if (pip) add(alone(
-                switch(R.string.companion_auto_float, WatchActivity.AUTO_FLOAT), R.string.companion_auto_float_detail,
-            ))
-            add(alone(
-                switch(R.string.companion_alarms, NativeAlarms.ENABLED, keywords = "clock watch 手表 闹钟"),
-                R.string.companion_alarms_detail,
-            ))
+        if (device == Device.PHONE && !Device.olderIOS(a) && Device.WATCH.installed(a)) {
+            val watch = buildList {
+                if (pip) add(switch(R.string.companion_auto_float, WatchActivity.AUTO_FLOAT))
+                add(switch(R.string.companion_alarms, NativeAlarms.ENABLED, keywords = "clock watch 手表 闹钟"))
+            }
+            val notes = buildList {
+                if (pip) add(text(R.string.companion_auto_float_detail))
+                add(text(R.string.companion_alarms_detail))
+            }
+            add(Section(watch, header = text(R.string.settings_cat_watch), footer = notes.joinToString("\n\n")))
         }
     }
 

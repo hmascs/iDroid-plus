@@ -112,7 +112,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL] [-build BUILD]
+	fmt.Fprintln(os.Stderr, `usage: fwprep install -firmware DIR -root DIR -ikernel PATH [-device MODEL] [-build BUILD | -version V] [-upgrade] [-ldar] [-nopauth] [-nolse2] [-nolse]
        fwprep userdata export|import|verify|size|version|publish|rollback|undo MODEL
        fwprep ls IMAGE [PATH]
        fwprep extract IMAGE DEST [PATH]
@@ -124,7 +124,7 @@ func usage() {
        fwprep mac-apps HOME NAME.dmg
        fwprep mac-password -root DIR
        fwprep decrypt IMAGE.aea OUT
-       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] DIR
+       fwprep cache [-from SRC | -patch-only] [-ldar] [-nopauth] [-nolse2] [-nolse] DIR
        fwprep camera ROOT PROVIDER CAPABILITIES.json [-microphone]
        fwprep registry DEVICETREE OUT.bin
        fwprep registry -root DIR [DEVICETREE]

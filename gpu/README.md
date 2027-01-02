@@ -35,7 +35,7 @@ same thing as adb's shell user, for development.
 | `gpu/patches/` | this tree's changes to the upstream sources, each against one commit, a series of patches for each, one change a patch: `reims-vgpu/` (the library's Android port, its Android window, the bundle's iOS changes), `metal2vulkan/` (driver workarounds, the floor's optional features, the XR10 blends, Mali-G610 two-plane sampling), `mesa/` (Android gralloc modifier import for Turnip), and `panvk/` (MediaTek kbase sync-payload handling for Mali-G610). `reims-vgpu/prepare.sh` runs `android-as-linux.py`, the mechanical first step of the port, on the pinned commit before the series: the patches hold only what was written by hand ([The patches](#the-patches)) |
 | `gpu/sources.lock` | the upstream sources and the commit of each this tree is made against |
 | `gpu/host/` | `gpu-host`, `vulkan_shim.c` for `--driver` (Mesa's Turnip or PanVK through libadrenotools, [docs/gpu/adreno-740-turnip.md](../docs/gpu/adreno-740-turnip.md), [docs/gpu/mali-panvk.md](../docs/gpu/mali-panvk.md)) and `vulkan_adapt.c` for `--adapt` (Vulkan 1.1 and 1.2) |
-| `gpu/bundle/compat/` | what the iOS SDK lacks for the bundle's build: a few headers, and the link stub of the private IOGPU framework; `watch/`: two constants of Metal that watchOS's does not export, for the watch's bundle (the same objects linked once more and marked as watchOS's, `build/gpu/bundle-watch`, which `build-apk.sh` packs as `assets/gpu-watch`) |
+| `gpu/bundle/compat/` | what the iOS SDK lacks for the bundle's build: a few headers, and the link stub of the private IOGPU framework; `watch/`: a constant of Metal that watchOS's does not export, for the watch's bundle (the same objects linked once more and marked as watchOS's, `build/gpu/bundle-watch`, which `build-apk.sh` packs as `assets/gpu-watch`) |
 | `gpu/record/` | `record-device.c` writes what a driver reads of a device before it opens a context; `adreno840.igdv` is that record of an Adreno 840 (ikernel `--gpu-record FILE` answers the bundle from it with no host: a device object and nothing drawn) |
 | `gpu/tests/` | tests run on the device |
 | `gpu/perf/` | frame rate measurement |
@@ -630,6 +630,14 @@ time, and the earliest swap it may be of is reported with none, in its frame's t
 
 ## Finding out what happens
 
+- If Vulkan loses the device while iOS is in the background, the next surface
+  present can be the first sign on screen. On Android, reims-vgpu answers that
+  present with `RGFX_STATUS_LOST` and the display host exits. On a normal GPU
+  boot the app saves the tail of its log in `files/gpu-host.lost.log` and
+  restarts the guest once. A second loss on the same device within three
+  minutes stops the guest and shows the failure. Look for the original Vulkan
+  error in the saved log. A refused surface or a late frame alone leaves the
+  host running.
 - `adb shell kill -USR1 $(adb shell cat /data/local/tmp/idroid-gpu/host.pid)`: the host's
   rings, queues, each buffer's operations, the display's events and the surfaces, into
   `host.log`. `-USR2`: every thread's frames; one at a time (sampled every 130 ms, it
@@ -707,9 +715,10 @@ the copy-form reference from about 73,662 differing pixels to zero.
   that also affects `VK_KHR_dynamic_rendering_local_read`.
 
 An uninterrupted pass with a stored or resolved output can omit the final
-write-back of cleared or `DontCare`-loaded `Memoryless` colour, depth, and
-stencil attachments whose Metal store is `DontCare` or `MultisampleResolve`
-(keeping the resolve attachment's store). On both the render pass object path
+write-back of colour, depth, and stencil attachments whose Metal store is
+`DontCare` or `MultisampleResolve` (keeping the resolve attachment's store):
+`Memoryless` ones that are cleared or `DontCare`-loaded, and any of another
+storage mode, loaded ones too. On both the render pass object path
 and dynamic rendering (`VK_EXT_attachment_feedback_loop_layout`), the first
 drawing subpass records into a secondary command buffer (inheriting the render
 pass or `VkCommandBufferInheritanceRenderingInfo`). This lets the primary choose
@@ -720,8 +729,8 @@ original stores before the next load. On PowerVR driver build 6967606 (26.1), a
 secondary command buffer that inherits a dynamic rendering ends in a crash inside
 a later `vkQueueSubmit` (#3347), so its dynamic renderings record on the primary
 with their original stores (`DriverBug::SecondaryInDynamicRendering`). The initial zero clear, subpass ordering
-and load-to-read dependency stay in place. Late colour, depth, or stencil store action changes, queries, additional planes, source attachment stand-ins or YCbCr targets,
-`StoreAndMultisampleResolve` and layered rendering keep their stores (`MultisampleResolve` passes with stand-in or copy-out resolves still discard the `Memoryless` multisample source while keeping the resolved image's store). Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
+and load-to-read dependency stay in place. Late colour, depth, or stencil store action changes, additional planes, source attachment stand-ins or YCbCr targets,
+`StoreAndMultisampleResolve` and layered rendering keep their stores (`MultisampleResolve` passes with stand-in or copy-out resolves still discard the multisample source while keeping the resolved image's store). The query of a visibility result begins and ends in the secondary with the draws it counts. Pass traces mark omitted stores as `~<colour_hex>` with an optional `:d` / `:s` / `:ds` suffix for discarded depth/stencil.
 
 When the decoder can bound every draw by the union of its scissors, both
 dynamic rendering and render pass objects can clip a scratch colour clear to

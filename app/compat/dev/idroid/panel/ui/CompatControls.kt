@@ -9,6 +9,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +61,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -100,8 +103,10 @@ fun CapsuleButton(
 /** Something is going on that has no measure: eight strokes whose light goes around. */
 @Composable
 fun Spinner(size: Dp, color: Color, modifier: Modifier = Modifier) {
-    val turn by rememberInfiniteTransition(label = "spinner")
-        .animateFloat(0f, 8f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn")
+    val turn = if (LocalReduceMotion.current) 0f else (
+        rememberInfiniteTransition(label = "spinner")
+            .animateFloat(0f, 8f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn").value
+    )
     Spacer(
         modifier.size(size).semantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate }.drawBehind {
             val r = this.size.minDimension / 2
@@ -118,17 +123,29 @@ fun Spinner(size: Dp, color: Color, modifier: Modifier = Modifier) {
 
 /** The bar of glass at a page's bottom: what waits, and the one button that settles it. */
 @Composable
-fun ActionBar(title: String, detail: String, action: String, onAction: () -> Unit) = Row(
-    Modifier.fillMaxWidth().glass(RoundedCornerShape(32.dp))
-        .padding(start = 20.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Column(Modifier.weight(1f)) {
-        Text(title, style = Type.section)
-        Text(detail, style = Type.footnote)
+fun ActionBar(title: String, detail: String, action: String, onAction: () -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val stacked = maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.3f
+    val surface = Modifier.fillMaxWidth().glass(RoundedCornerShape(32.dp))
+    if (stacked) Column(
+        surface.padding(start = 20.dp, top = 10.dp, end = 16.dp, bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(title, style = Type.section)
+            Text(detail, style = Type.footnote)
+        }
+        CapsuleButton(action, Modifier.fillMaxWidth(), onClick = onAction)
+    } else Row(
+        surface.padding(start = 20.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.section)
+            Text(detail, style = Type.footnote)
+        }
+        CapsuleButton(action, onClick = onAction)
     }
-    CapsuleButton(action, onClick = onAction)
 }
 
 /** Where to type what is looked for: a capsule of glass, for a page's bottom, that the keyboard carries up. */
@@ -169,8 +186,13 @@ fun SearchField(query: String, hint: String, clear: String, onQuery: (String) ->
 @Composable
 fun Toggle(on: Boolean, enabled: Boolean = true) {
     val off = LocalPalette.current.fill
-    val at by animateFloatAsState(if (on) 1f else 0f, spring(.8f, 600f), label = "knob")
-    val track by animateColorAsState(if (on) Palette.On else off, label = "track")
+    val reduce = LocalReduceMotion.current
+    val at by animateFloatAsState(
+        if (on) 1f else 0f, if (reduce) snap() else spring(.8f, 600f), label = "knob",
+    )
+    val track by animateColorAsState(
+        if (on) Palette.On else off, if (reduce) snap() else spring(.85f, 500f), label = "track",
+    )
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Box(
         Modifier.size(58.dp, 28.dp).drawBehind {

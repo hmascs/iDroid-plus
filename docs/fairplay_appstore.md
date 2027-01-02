@@ -27,29 +27,41 @@ commit `2399474` 移植的源码（MPL-2.0，部分文件沿用 MIT/Apache-2.0 �
 
 ## 权限与开关
 
-功能包不附带任何 Apple ID、密码、FairPlay 凭据或密钥。它靠一个标记文件
-启用：
+功能包不附带任何 Apple ID、密码、FairPlay 凭据或密钥。该路径默认开启：没有真实 SEP
+的设备上，固件原生的 `akd` / `appleaccountd` 会探测硬件 BAA/ADI 并因此无法完成登录，
+而这些用户态钩子负责豁免硬件 BAA、把 AuthKit/AppleAccount 的 GSA 请求对齐到本机软件
+Anisette 身份。应用每次启动确认 `/usr/libexec/` 下同时存在
+`idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、
+`idroid-fpdec`、`idroid-ldid` 五个文件后，会在客体写入两个标记文件：
 
 ```text
 /private/var/idroid/sapd/anisette_url.txt
+/private/var/idroid/sapd/apple_account_hooks.txt
 ```
 
-应用每次启动时仅当 `/usr/libexec/` 下同时存在
-`idroid-anisetted`、`idroid-storehooks.dylib`、`idroid-fphooks.dylib`、
-`idroid-fpdec`、`idroid-ldid` 五个文件时写入
-`http://127.0.0.1:6969\n`；否则删除旧标记。内核只在这个标记存在时注入
-动态库，Anisette 的 launchd 作业也只在守护进程和标记都存在时注册。因此删掉
-其中任意一个文件，或使用未带这五个文件的构建（应用会检查 APK 清单并删除旧标记），
-即可关闭该路径；旧版本留下的文件本身可以保留。
+前者是总开关和本地 Anisette 地址（`http://127.0.0.1:6969\n`），同时启用 App Store /
+FairPlay 钩子并注册 `dev.idroid.anisetted`；后者让内核把账户、iCloud、AuthKit 与
+APNs 兼容进程也加入注入名单。缺少五个文件中的任意一个，或使用未带这五个文件的构建
+（应用会检查 APK 清单并清理标记与 helper），该路径会保持关闭。如果确实想改回固件
+原生流程（例如真实 SEP 设备调试），可在 Android 端应用外部文件目录放置：
 
-默认注入名单是 `kernel/proc.cpp` 里的 `store_procs` / `fp_procs`，覆盖 App Store、
-账户与 FairPlay 进程，以及参考项目使用的 iCloud、照片、PCS 和 APNs 进程，包含
+```text
+/sdcard/Android/data/com.antutu.ABenchMark/files/disable_store_hooks.txt
+```
+
+此时应用每次启动会调用 `StoreFiles.retireLegacy` 删除两个标记和五个 helper，内核不再
+注入任何钩子，`dev.idroid.anisetted` 作业也不会注册。
+
+默认注入名单是 `kernel/proc.cpp` 里的 `store_procs` / `fp_procs` / `account_hook_procs`：
 `AppStore`、`appstored`、`amsaccountsd`、`amsengagementd`、`storekitd`、
-`itunesstored`、`jetpackassetd`、`accountsd`、`appleaccountd`、`akd`、
-`Preferences`、`cdpd`、`passd`、`itunescloudd`、`cloudd`、`bird`、`cloudphotod`、
-`dataaccessd`、`calaccessd`、`com.apple.sbd`、`ProtectedCloudKeySyncing`、
-`apsd`、`ind`、`familycircled`、`installd` 和安装协调进程。注入仍受
-`anisette_url.txt` 标记保护，目标进程内部按进程名启用对应功能。
+`AMSUIAuthenticationViewService`、`AMSEngagementViewService`、`StoreKitUIService`、
+`StoreKitUISceneService`、`itunesstored`、`jetpackassetd`、`mobileactivationd`、`passd`、
+`itunescloudd`、`amsondevicestoraged`、`adprivacyd`、`promotedcontentd`、`absd`、
+`installd` 和安装协调进程；`apple_account_hooks.txt` 存在时还会加入 `accountsd`、
+`appleaccountd`、`akd`、`Preferences`、`AuthKitUIService`、`cdpd`、`cloudd`、`bird`、
+`cloudphotod`、`dataaccessd`、`calaccessd`、`com.apple.sbd`、`ProtectedCloudKeySyncing`、
+`apsd`、`ind`、`familycircled`。注入受 `anisette_url.txt` 保护，目标进程内部按进程名启用
+对应功能。
 
 ## 凭据仍然需要自己取得
 

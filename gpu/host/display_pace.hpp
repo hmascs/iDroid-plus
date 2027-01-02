@@ -24,7 +24,7 @@ class DisplayPace {
   using ReleaseFn = void (*)(void* ctx, uint64_t name, uint64_t value);
   using AdmitFn = bool (*)(void* ctx, uint64_t name);
 
-  DisplayPace() = default;
+  DisplayPace() { in_flight_names_.reserve(8); }
   ~DisplayPace() { stop(); }
   DisplayPace(const DisplayPace&) = delete;
   DisplayPace& operator=(const DisplayPace&) = delete;
@@ -146,7 +146,7 @@ class DisplayPace {
       }
     }
     if (matched.empty()) return;
-    emit_locked(hold, matched);
+    emit_locked(hold, matched.data(), matched.size());
   }
 
   // Clears the closing guard after the caller has erased `name` from its registry.
@@ -202,17 +202,17 @@ class DisplayPace {
     return false;
   }
 
-  void emit_locked(std::unique_lock<std::mutex>& hold, const std::vector<Item>& items) {
+  void emit_locked(std::unique_lock<std::mutex>& hold, const Item* items, size_t count) {
     const ReleaseFn fn = release_fn_;
     void* const ctx = release_ctx_;
-    if (!fn || items.empty()) return;
+    if (!fn || count == 0) return;
     ++in_flight_;
-    for (const Item& item : items) in_flight_names_.push_back(item.name);
+    for (size_t i = 0; i < count; ++i) in_flight_names_.push_back(items[i].name);
     hold.unlock();
-    for (const Item& item : items) fn(ctx, item.name, item.value);
+    for (size_t i = 0; i < count; ++i) fn(ctx, items[i].name, items[i].value);
     hold.lock();
-    for (const Item& item : items) {
-      auto it = std::find(in_flight_names_.begin(), in_flight_names_.end(), item.name);
+    for (size_t i = 0; i < count; ++i) {
+      auto it = std::find(in_flight_names_.begin(), in_flight_names_.end(), items[i].name);
       if (it != in_flight_names_.end()) in_flight_names_.erase(it);
     }
     --in_flight_;
@@ -224,7 +224,7 @@ class DisplayPace {
     if (pending_.empty()) return;
     std::vector<Item> all(pending_.begin(), pending_.end());
     pending_.clear();
-    emit_locked(hold, all);
+    emit_locked(hold, all.data(), all.size());
   }
 
   void ensure_worker_locked() {
@@ -247,7 +247,7 @@ class DisplayPace {
         last_release_ = {};
         std::vector<Item> all(pending_.begin(), pending_.end());
         pending_.clear();
-        emit_locked(hold, all);
+        emit_locked(hold, all.data(), all.size());
         continue;
       }
 
@@ -262,8 +262,8 @@ class DisplayPace {
         } else {
           last_release_ += period;
         }
-        std::vector<Item> one = {front};
-        emit_locked(hold, one);
+        const Item one = front;
+        emit_locked(hold, &one, 1);
       } else {
         changed_.wait_until(hold, due);
       }

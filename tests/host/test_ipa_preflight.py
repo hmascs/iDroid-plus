@@ -622,7 +622,7 @@ class Describe(unittest.TestCase):
 
 
 class DeviceSelection(unittest.TestCase):
-    def run_for_device(self, script_path, device, init_dirs=("root", "pad/root", "tv/root")):
+    def run_for_device(self, script_path, device, init_dirs=("root", "phone18/root", "pad/root", "tv/root")):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             files = root / "files"
@@ -659,7 +659,7 @@ esac
             entries = {
                 rel: sorted(p.name for p in (files / rel / "private/var/mobile/Media/iDroidInbox").iterdir())
                 if (files / rel / "private/var/mobile/Media/iDroidInbox").is_dir() else []
-                for rel in ("root", "pad/root", "tv/root")
+                for rel in ("root", "phone18/root", "pad/root", "tv/root")
             }
             return result, entries
 
@@ -667,6 +667,7 @@ esac
         for model, target in [
             (None, "root"),
             (b"iPhone14,7\n", "root"),
+            (b"iPhone14,7@18.6.2", "phone18/root"),
             (b"  \tiPad14,1\r\n", "pad/root"),
             (b"AppleTV14,1\r\n", "tv/root"),
             (b" \r\n\t ", "root"),
@@ -689,9 +690,10 @@ esac
                 res, entries = self.run_for_device(INSTALL, model)
                 self.assertEqual(res.returncode, 1, res.stderr)
                 self.assertIn("does not support IPA installs", res.stderr)
-                self.assertEqual(entries, {"root": [], "pad/root": [], "tv/root": []})
+                self.assertEqual(entries, {"root": [], "phone18/root": [], "pad/root": [], "tv/root": []})
         for model, expected in [
             (b"Unknown99,1\n", "unknown selected device: Unknown99,1"),
+            (b"iPhone14,7@17.0\n", "unknown selected device: iPhone14,7@17.0"),
             (b"iPad 14,1\n", "unknown selected device: iPad 14,1"),
             (b"iPhone\t14,7\n", "unknown selected device: iPhone 14,7"),
             (b"AppleTV\n14,1\n", "unknown selected device: AppleTV 14,1"),
@@ -700,7 +702,7 @@ esac
                 res, entries = self.run_for_device(INSTALL, model)
                 self.assertEqual(res.returncode, 1, res.stderr)
                 self.assertIn(expected, res.stderr)
-                self.assertEqual(entries, {"root": [], "pad/root": [], "tv/root": []})
+                self.assertEqual(entries, {"root": [], "phone18/root": [], "pad/root": [], "tv/root": []})
 
 
 if __name__ == "__main__":

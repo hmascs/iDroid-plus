@@ -93,6 +93,51 @@ internal fun SettingsActivity.switchPhone(profile: PhoneProfile) {
         }.show()
 }
 
+/** Offers to restart the running iPhone so the selected sales identity and Siri AI setup apply now. */
+internal fun SettingsActivity.promptDeviceProfileRestart() {
+    val app = applicationContext
+    val restart = Device.current(app) == Device.PHONE && Kernel.running(app) && Device.PHONE.installed(app)
+    if (!restart || busy() || systemBusy || DownloadService.running()) {
+        say(R.string.settings_device_profile_saved)
+        return
+    }
+    Dialogs.builder(this).setTitle(R.string.settings_device_profile_restart_title)
+        .setMessage(R.string.settings_device_profile_restart_detail)
+        .setNegativeButton(R.string.settings_device_profile_later, null)
+        .setPositiveButton(R.string.settings_device_profile_restart_action) { _, _ ->
+            if (busy() || systemBusy || DownloadService.running()) return@setPositiveButton
+            work("apply device profile", Dialogs.builder(this).setTitle(R.string.settings_device_profile_restart_title),
+                { Kernel.restartSystem(app, Device.PHONE) },
+            ) { result ->
+                result.onSuccess { reopen(Intent(app, MainActivity::class.java)) }
+                    .onFailure { say(R.string.settings_device_profile_restart_failed) }
+            }
+        }.show()
+}
+
+/** Switches between installed systems of the same iPhone model (PhoneSystems), on the main page. */
+internal fun SettingsActivity.switchSystem(system: PhoneSystems.Entry) {
+    if (system.active || busy() || systemBusy) return
+    if (DownloadService.running() || DownloadService.cleaning()) return say(R.string.settings_device_busy)
+    val label = system.label(this)
+    val title = getString(R.string.settings_device_switch, label)
+    Dialogs.builder(this).setTitle(title)
+        .setMessage(getString(R.string.settings_system_switch_detail, label))
+        .setNegativeButton(android.R.string.cancel, null)
+        .setPositiveButton(android.R.string.ok) { _, _ ->
+            val app = applicationContext
+            work("switch system", Dialogs.builder(this).setTitle(title),
+                { Kernel.switchPhoneSystem(app, system.key) },
+            ) { result ->
+                result.onSuccess { reopen(Intent(app, MainActivity::class.java)) }
+                    .onFailure {
+                        Dialogs.builder(this).setTitle(R.string.settings_system_switch_failed)
+                            .setMessage(it.localizedMessage).setPositiveButton(android.R.string.ok, null).show()
+                    }
+            }
+        }.show()
+}
+
 internal enum class Maintenance(val title: Int, val question: Int, val button: Int, val failure: Int) {
     RESTART(R.string.settings_restart_system, R.string.settings_restart_system_confirm,
         R.string.settings_restart_system_action, R.string.settings_restart_system_failed),
@@ -279,47 +324,159 @@ private fun reapRepairProcess(process: java.lang.Process, reapSeconds: Long = 5L
     return reaped
 }
 
+private class DeletionTarget(
+    val device: Device,
+    val phoneKey: String?,
+    val profile: PhoneProfile?,
+    val name: String,
+    val system: String,
+    val label: String,
+    val detail: String,
+    val active: Boolean,
+)
+
+/** Whether Settings has any installed system to offer for deletion. */
+internal fun SettingsActivity.hasDeletableSystems(): Boolean =
+    Device.listed().any { d ->
+        if (d == Device.PHONE) {
+            PhoneProfile.values().any { it.supported() && PhoneSystems.installed(this, it).isNotEmpty() }
+        } else {
+            d.installed(this)
+        }
+    }
+
+/** Every installed system at once: all phone models and their slots, plus the other devices. */
+private fun SettingsActivity.deletionTargets(): List<DeletionTarget> {
+    val targets = mutableListOf<DeletionTarget>()
+    for (d in Device.listed()) {
+        if (d == Device.PHONE) {
+            val currentProfile = PhoneProfiles.current(this)
+            for (profile in PhoneProfile.values()) {
+                if (!profile.supported()) continue
+                for (system in PhoneSystems.installed(this, profile)) {
+                    val version = system.label(this)
+                    val active = profile == currentProfile && system.active
+                    val detail = listOfNotNull(
+                        system.build,
+                        if (active) getString(R.string.settings_system_active) else null,
+                        if (profile != currentProfile) profile.name else null,
+                    ).joinToString(" · ")
+                    targets += DeletionTarget(
+                        d, system.key, profile, profile.name, version,
+                        "${profile.name} · $version", detail, active,
+                    )
+                }
+            }
+        } else if (d.installed(this)) {
+            val name = d.name(this)
+            val version = d.installedVersion(this) ?: d.version
+            targets += DeletionTarget(
+                d, null, null, name, d.system,
+                name, "${d.system} $version",
+                d == Device.current(this),
+            )
+        }
+    }
+    return targets
+}
+
+/** Starts adding another supported iOS system beside the running one. */
+internal fun SettingsActivity.installIos18(release: FirmwareRelease) {
+    if (DownloadService.running() || DownloadService.cleaning() || systemBusy) return
+    val profile = PhoneProfiles.current(this)
+    if (profile.release(release.build) != release) return
+    val size = Setup.bytes(release.downloadTotal())
+    Dialogs.builder(this).setTitle(getString(R.string.settings_system_install_title, release.version))
+        .setItems(
+            arrayOf(getString(R.string.settings_system_install_18_download),
+                    getString(R.string.settings_system_install_18_local)),
+            arrayOf(
+                getString(R.string.settings_system_install_download_detail, size, release.version),
+                getString(R.string.settings_system_install_local_detail, release.version, release.build),
+            ),
+        ) { _, which ->
+            if (which == 0) startIos18Download(release)
+            else PhoneSystems.pickLocalIpsw(this, release.build, release.version)
+        }
+        .setNegativeButton(android.R.string.cancel, null).show()
+}
+
+internal fun SettingsActivity.resumeIos18(release: FirmwareRelease) {
+    startIos18Download(release)
+}
+
+private fun SettingsActivity.startIos18Download(release: FirmwareRelease) {
+    fun begin(anyNetwork: Boolean) {
+        if (DownloadService.running() || DownloadService.cleaning() || systemBusy) return
+        val app = applicationContext
+        if (!PhoneSystems.beginInstall(app, release.build)) {
+            Notices.show(this, R.string.settings_system_install_unavailable)
+            return
+        }
+        if (!Setup.slotStorageOk(app, false)) {
+            PhoneSystems.cancelInstall(app, release.build)
+            Notices.show(this, getString(R.string.settings_system_install_no_space,
+                Setup.bytes(Setup.slotStorageNeeded(app, false))))
+            return
+        }
+        FirmwareDownload.resetStatus()
+        FirmwareInstall.status.phase = FirmwareInstall.Phase.IDLE
+        FirmwareInstall.status.error = null
+        if (!DownloadService.start(app, anyNetwork)) {
+            PhoneSystems.cancelInstall(app, release.build)
+            Notices.show(this, R.string.firmware_service_failed)
+            return
+        }
+        FirmwareDownload.status.phase = FirmwareDownload.Phase.CONNECTING
+        Notices.show(this, getString(R.string.settings_system_install_18_started, release.version))
+        changed()
+    }
+    if (!FirmwareDownload.metered(this)) {
+        begin(false)
+        return
+    }
+    Dialogs.builder(this).setTitle(getString(R.string.settings_system_install_title, release.version))
+        .setMessage(getString(R.string.settings_system_install_metered, release.version, Setup.bytes(release.downloadTotal())))
+        .setNegativeButton(android.R.string.cancel, null)
+        .setPositiveButton(R.string.maintenance_any) { _, _ -> begin(true) }
+        .show()
+}
+
 /** Deletes one of the systems, with its apps and data, to free its storage. */
 internal fun SettingsActivity.deleteSystem() {
     if (SystemDeletion.running || busy()) return  // the deletion says when it is done
-    val installed = Device.listed().filter { it.installed(this) }
+    val installed = deletionTargets()
+    if (installed.isEmpty()) return
     Dialogs.builder(this).setTitle(R.string.settings_delete_system_choose)
-        .setItems(installed.map { it.name }.toTypedArray(), installed.map { "${it.system} ${it.version}" }.toTypedArray()) { _, i ->
+        .setItems(installed.map { it.label }.toTypedArray(), installed.map { it.detail }.toTypedArray()) { _, i ->
             confirmDeletion(installed[i])
         }
         .setNegativeButton(android.R.string.cancel, null).show()
 }
 
-private fun SettingsActivity.confirmDeletion(d: Device) {
-    val now = d == Device.current(this)
-    val after = if (now) "\n\n" + getString(R.string.settings_delete_system_running, d.name) else ""
+private fun SettingsActivity.confirmDeletion(target: DeletionTarget) {
+    val current = target.device == Device.current(this)
+    // Only the system that is booted now is powered off; deleting another phone slot leaves the
+    // running system alone.
+    val now = current && (target.device != Device.PHONE || target.active)
+    val after = if (now) "\n\n" + getString(R.string.settings_delete_system_running, target.name) else ""
     Dialogs.danger(Dialogs.builder(this)
-        .setTitle(getString(R.string.settings_delete_system_confirm, d.system, d.name))
-        .setMessage(getString(R.string.settings_delete_system_confirm_detail, d.name) + after)
+        .setTitle(getString(R.string.settings_delete_system_confirm, target.system, target.name))
+        .setMessage(getString(R.string.settings_delete_system_confirm_detail, target.name) + after)
         .setNegativeButton(android.R.string.cancel, null)
         .setPositiveButton(R.string.settings_delete_system_delete) { _, _ ->
             if (SystemDeletion.running || busy()) return@setPositiveButton  // begun while this was asked
-            SystemDeletion.running = true
-            val app = applicationContext
-            thread(name = "delete system") {
-                val moved = try {
-                    // Between the IPA worker's tasks: none is unpacking into this root as it goes,
-                    // and the ones after leave it alone.
-                    Installer.between { Kernel.deleteSystem(app, d) }
-                } catch (e: Exception) {
-                    Log.e("iDroid", "cannot delete the system of ${d.name}", e)
-                    false
-                }
-                runOnUiThread {
-                    // This device went through the guide's steps before the firmware already. A root
-                    // that could not be moved is still there to boot, as after a switch.
-                    if (now) reopen(
-                        if (d.installed(app)) Intent(app, MainActivity::class.java)
-                        else Intent(app, SetupActivity::class.java).putExtra(SetupActivity.FIRMWARE_STEP, true),
-                    ) else changed()
-                    SystemDeletion.finish(app, if (moved) null else app.getString(R.string.settings_delete_system_failed))
-                }
-            }
+            SystemDeletion.resetProgress()
+            // The deletion and its progress live in their own screen, so stopping the guest or a
+            // background boot result cannot replace it with the first-run guide.
+            startActivity(Intent(this, SystemDeletionActivity::class.java)
+                .putExtra(SystemDeletionActivity.EXTRA_DEVICE, target.device.name)
+                .putExtra(SystemDeletionActivity.EXTRA_PROFILE, target.profile?.name)
+                .putExtra(SystemDeletionActivity.EXTRA_KEY, target.phoneKey)
+                .putExtra(SystemDeletionActivity.EXTRA_LABEL, target.label)
+                .putExtra(SystemDeletionActivity.EXTRA_NAME, target.name)
+                .putExtra(SystemDeletionActivity.EXTRA_SYSTEM, target.system)
+                .putExtra(SystemDeletionActivity.EXTRA_ACTIVE, now))
         }.show())
 }
 

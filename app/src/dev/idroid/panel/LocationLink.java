@@ -93,7 +93,7 @@ final class LocationLink {
     }
 
     private static boolean carPlayNavigationActive(Context c) {
-        return Device.current(c) == Device.PHONE && CarPlay.route() != null;
+        return Device.current(c) == Device.PHONE && !Device.olderIOS(c) && CarPlay.route() != null;
     }
 
     /**

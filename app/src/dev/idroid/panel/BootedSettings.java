@@ -22,21 +22,21 @@ final class BootedSettings {
         Map<String, String> now = new TreeMap<>();
         SharedPreferences panel = c.getSharedPreferences("panel", Context.MODE_PRIVATE);
         Device device = Device.current(c);
-        if (device == Device.PHONE) {
+        if (device.iphone()) {
             SharedPreferences display = c.getSharedPreferences(PhoneDisplay.PREFS, Context.MODE_PRIVATE);
             int width = display.getInt(PhoneDisplay.WIDTH, PhoneDisplay.DEFAULT_WIDTH);
-            now.put("width", "" + width);
+            if (!Device.olderIOS(c)) now.put("width", "" + width);
             now.put("scale", "" + display.getInt(PhoneDisplay.SCALE, PhoneDisplay.DEFAULT_SCALE));
             // The iPhone 14's own size stays as it is (PhoneDisplay).
-            if (width != PhoneDisplay.IPHONE_14) now.put("immersive", "" + display.getBoolean(PhoneDisplay.IMMERSIVE, false));
-            now.put("island", panel.getString(Kernel.DYNAMIC_ISLAND, "off"));
+            if (!Device.olderIOS(c) && width != PhoneDisplay.IPHONE_14) now.put("immersive", "" + display.getBoolean(PhoneDisplay.IMMERSIVE, false));
+            if (!Device.olderIOS(c)) now.put("island", panel.getString(Kernel.DYNAMIC_ISLAND, "off"));
             now.put("lock", "" + panel.getBoolean(LockScreen.LOCK_PREF, false));
             // iOS has the microphone at once, but its camera only as the boot describes it (GuestFiles).
             now.put("camera", !panel.getBoolean(CameraLink.ENABLED, true) ? "off" : MicLink.enabled(c) ? "sound" : "silent");
             if (panel.getBoolean(CameraLink.ENABLED, true))
                 now.put("lenses", new java.util.TreeSet<>(panel.getStringSet(
                         CameraLink.LENSES, java.util.Collections.emptySet())).toString());
-            now.put("alarms", "" + panel.getBoolean(NativeAlarms.ENABLED, false));
+            if (!Device.olderIOS(c)) now.put("alarms", "" + panel.getBoolean(NativeAlarms.ENABLED, false));
             now.put("home_cores", "" + panel.getBoolean(Kernel.HOME_CORES, false));
         } else if (device == Device.MAC) {
             now.put("orientation", Device.MacOrientation.current(c).name());

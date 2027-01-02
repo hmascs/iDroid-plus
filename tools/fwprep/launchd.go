@@ -20,7 +20,7 @@ import (
 
 // Bump whenever the pruning rules change so existing roots automatically re-prune from
 // launchd.plist.orig on the next `fwprep data`.
-const launchdPruneVersion = "p1-2-v51\n"
+const launchdPruneVersion = "p1-2-v53\n"
 
 const callServicesLabel = "com.apple.telephonyutilities.callservicesd"
 
@@ -185,7 +185,6 @@ var launchdDisabledLabels = []string{
 	// iCloud / Push / Apple ID / Store / TV / GameCenter / Wallet / Finance.
 	// iCloud 备份、媒体云、iCloud 邮件与 DeviceCheck 放在 accountServiceLabels 中按需启动。
 	"com.apple.ndoagent",
-	"com.apple.appleidsetupd",
 	"com.apple.watchlistd",
 	"com.apple.sportsd",
 	"com.apple.atc",
@@ -224,9 +223,6 @@ var launchdDisabledLabels = []string{
 	"com.apple.remoted",
 	"com.apple.centaurid",
 	"com.apple.symptomsd-diag", // Keep the APS diagnostics pipeline off, as upstream does.
-	// Keep the privacy-proxy daemon available: PAT issuance (NSPPrivateAccessTokenFetcher)
-	// talks to it over IPC. The iOS 27 App Store API-token service challenges for PAT.
-	"com.apple.pfd",
 
 	// Widgets / Spotlight / Accessibility / Background indexers.
 	"com.apple.AccessibilityUIServer",
@@ -262,6 +258,7 @@ var accountServiceLabels = []string{
 	"com.apple.ckdiscretionaryd",
 	"com.apple.apsd",
 	"com.apple.appleaccountd",
+	"com.apple.appleidsetupd",
 	"com.apple.akd",
 	"com.apple.cdpd",
 	"com.apple.followupd",
@@ -485,6 +482,10 @@ var launchdReenabledLabels = append([]string{
 	// through their Mach services. They need no eager startup (#3820).
 	"com.apple.deviceconfigurationd",
 	"com.apple.DeviceConfigurationAgent",
+	// The privacy-proxy daemon (PAT issuance, NSPPrivateAccessTokenFetcher): the iOS 27
+	// App Store API-token service and Apple Account requests challenge for a private
+	// access token over its IPC. It was accidentally left in the disabled list above.
+	"com.apple.pfd",
 }, accountServiceLabels...)
 
 // Poster (wallpaper) AppExtensions removed from launchd.plist's AppExtensions table. None:
@@ -529,6 +530,13 @@ var launchdStartupLabels = map[string]bool{
 // firmware KeepAlive/LaunchEvents it would run once and never re-arm correctly.
 var launchdWholeJobLabels = map[string]bool{
 	"com.apple.corespeechd": true,
+}
+
+// The App Store / Apple Account chain depends on apsd's push connection being up from
+// boot. Keep the firmware's eager RunAtLoad/KeepAlive definition on iPhone/iPad instead
+// of turning it into a purely on-demand job; watchOS still disables account services.
+var launchdStoreKeepLabels = map[string]bool{
+	"com.apple.apsd": true,
 }
 
 // Core system daemons whose launchd.plist definitions stay completely untouched (eager
@@ -660,10 +668,26 @@ func launchdPruneStamp(root string) string {
 	if isWatch(root) {
 		return strings.TrimSpace(launchdPruneVersion) + "-watch1\n"
 	}
-	if !hasAppCryptex(root) {
-		return strings.TrimSuffix(launchdPruneVersion, "\n") + "-noapp\n"
+	touch := "touch0"
+	if touchIDEnabledStaged(root) {
+		touch = "touch1"
 	}
-	return launchdPruneVersion
+	if !hasAppCryptex(root) {
+		return strings.TrimSpace(launchdPruneVersion) + "-noapp-" + touch + "\n"
+	}
+	return strings.TrimSpace(launchdPruneVersion) + "-" + touch + "\n"
+}
+
+// touchIDEnabledStaged reports whether this root should run the Mesa Touch ID plugin: the
+// Android side stages the plugin and a marker only while Touch ID is on, and removes both
+// when it is turned off. Requiring the marker keeps an upgraded root that still has the
+// library from getting the replacement biometrickitd job without consent.
+func touchIDEnabledStaged(root string) bool {
+	if _, err := os.Stat(filepath.Join(root, "private/var/db/idroid/touch-id.enabled")); err != nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(root, "usr/lib/libBKDM1.dylib"))
+	return err == nil
 }
 
 func jobProgram(job map[string]any) string {
@@ -924,7 +948,7 @@ func pruneSystemJobs(doc map[string]any, watch, appCryptex, tv, vision bool) {
 					continue
 				}
 			}
-			if launchdCoreKeepLabels[label] || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && (label == "com.apple.PineBoard" || label == "com.apple.BreadBoard")) {
+			if launchdCoreKeepLabels[label] || (!watch && launchdStoreKeepLabels[label]) || launchdEagerLabels[label] || (watch && watchKeepLabels[label]) || (tv && (label == "com.apple.PineBoard" || label == "com.apple.BreadBoard")) {
 				continue
 			}
 			if disabled[label] || (!watch && !appCryptex && strings.HasPrefix(jobProgram(job), appCryptexPrefix)) {
@@ -1115,6 +1139,36 @@ const anisetteJobKey = "/System/Library/LaunchDaemons/dev.idroid.anisetted.plist
 const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
+// The Mesa Touch ID plugin (libBKDM1.dylib, guest/touchid) is loaded into biometrickitd by
+// choosing its module 1. The job replaces the firmware's pearl job so only one process claims
+// the com.apple.biometrickitd Mach service. It is installed only while the plugin is in the
+// root; without the plugin the firmware's job is left untouched.
+const mesaBiometricJobKey = "/System/Library/LaunchDaemons/com.apple.biometrickitd.mesa.plist"
+
+func mesaBiometricJob() map[string]any {
+	return map[string]any{
+		"Label":               "com.apple.biometrickitd.mesa",
+		"ProgramArguments":    []any{"/usr/libexec/biometrickitd", "-module", "1"},
+		"MachServices":        map[string]any{"com.apple.biometrickitd": true},
+		"POSIXSpawnType":      "Interactive",
+		"EnablePressuredExit": false,
+		"EnableTransactions":  true,
+		"StandardErrorPath":   "/dev/console",
+		// Same device-tree gate as K90's job: only run where /arm-io/mesa was published.
+		"_LimitLoadToDeviceTree": "mesa",
+		"LaunchEvents": map[string]any{
+			"com.apple.notifyd.matching": map[string]any{
+				"com.apple.managedconfiguration.passcodechanged": map[string]any{
+					"Notification": "com.apple.managedconfiguration.passcodechanged",
+				},
+				"com.apple.mobile.keybagd.lock_status": map[string]any{
+					"Notification": "com.apple.mobile.keybagd.lock_status",
+				},
+			},
+		},
+	}
+}
+
 func daemonJob(takeDnssd bool) map[string]any {
 	job := map[string]any{
 		"Label":            "dev.idroid.daemon",
@@ -1188,7 +1242,7 @@ func cellularJob() map[string]any {
 }
 
 // Bump whenever daemonJob, installerJob, locationJob, cellularJob, or the DNS job definition changes.
-const ownJobsStampVersion = "own-v6"
+const ownJobsStampVersion = "own-v8"
 
 func ownJobsStamp(root string, st os.FileInfo) string {
 	_, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon"))
@@ -1198,13 +1252,46 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
 	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
+	_, bioErr := os.Stat(filepath.Join(root, "usr/lib/libBKDM1.dylib"))
 	var ino uint64
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ani=%t marker=%t size=%d mtime=%d ino=%d\n",
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ani=%t marker=%t bio=%t touchid=%t size=%d mtime=%d ino=%d\n",
 		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil,
-		aniErr == nil, markerErr == nil, st.Size(), st.ModTime().UnixNano(), ino)
+		aniErr == nil, markerErr == nil, bioErr == nil, touchIDEnabledStaged(root), st.Size(), st.ModTime().UnixNano(), ino)
+}
+
+// restoreBiometricJobsFromOrig re-adds the firmware's native biometrickitd jobs when a
+// previous Touch ID boot replaced them and launchdPruneCache has not rebuilt the cache yet.
+func restoreBiometricJobsFromOrig(root string, lds map[string]any) bool {
+	raw, err := os.ReadFile(filepath.Join(root, "System/Library/xpc/launchd.plist.orig"))
+	if err != nil {
+		return false
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	orig, _ := doc["LaunchDaemons"].(map[string]any)
+	changed := false
+	for key, v := range orig {
+		if _, exists := lds[key]; exists {
+			continue
+		}
+		job, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		label, _ := job["Label"].(string)
+		if strings.HasPrefix(label, "com.apple.biometrickitd") ||
+			strings.HasSuffix(key, "/com.apple.biometrickitd.plist") ||
+			strings.HasSuffix(key, "/com.apple.biometrickitd.pearl.plist") {
+			lds[key] = v
+			changed = true
+		}
+	}
+	return changed
 }
 
 // ensureOwnJobs puts iDroid's daemons into /System/Library/xpc/launchd.plist where they are
@@ -1265,9 +1352,56 @@ func ensureOwnJobs(root string) error {
 // com.apple.dnssd.service from mDNSResponder. Says whether anything changed.
 func ownJobs(root string, lds map[string]any) bool {
 	changed := false
+	// Touch ID: only while the feature is enabled (staged library and marker), claim
+	// com.apple.biometrickitd with -module 1 and drop the firmware's pearl job (and any other
+	// biometrickitd claimant) so MachServices has one owner. When Touch ID is off, remove any
+	// Mesa job left by an earlier boot and restore the firmware's pearl job.
+	if touchIDEnabledStaged(root) {
+		for key, v := range lds {
+			if key == mesaBiometricJobKey {
+				continue
+			}
+			label := ""
+			if job, ok := v.(map[string]any); ok {
+				label, _ = job["Label"].(string)
+			}
+			if strings.HasPrefix(label, "com.apple.biometrickitd") ||
+				strings.HasSuffix(key, "/com.apple.biometrickitd.plist") ||
+				strings.HasSuffix(key, "/com.apple.biometrickitd.pearl.plist") {
+				delete(lds, key)
+				changed = true
+			}
+		}
+		if want := mesaBiometricJob(); !reflect.DeepEqual(lds[mesaBiometricJobKey], want) {
+			lds[mesaBiometricJobKey] = want
+			changed = true
+		}
+	} else {
+		if _, ok := lds[mesaBiometricJobKey]; ok {
+			delete(lds, mesaBiometricJobKey)
+			changed = true
+		}
+		if restoreBiometricJobsFromOrig(root, lds) {
+			changed = true
+		}
+	}
 	mdns, _ := lds[mdnsJobKey].(map[string]any)
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
+
+	// Local Anisette for bundled App Store authentication: only while the app's opt-in
+	// marker and helper are both present. Handle it before the unified daemon path,
+	// which returns early; this also removes a stale job left by an older build.
+	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
+	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
+	if aniErr == nil && markerErr == nil {
+		job := anisetteJob()
+		changed = changed || !reflect.DeepEqual(lds[anisetteJobKey], job)
+		lds[anisetteJobKey] = job
+	} else if lds[anisetteJobKey] != nil {
+		delete(lds, anisetteJobKey)
+		changed = true
+	}
 
 	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
 		takeDnssd := services != nil
@@ -1340,17 +1474,6 @@ func ownJobs(root string, lds map[string]any) bool {
 		delete(lds, locationJobKey)
 		changed = true
 	}
-	// Local Anisette for bundled App Store authentication.
-	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
-	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
-	if aniErr == nil && markerErr == nil {
-		job := anisetteJob()
-		changed = changed || !reflect.DeepEqual(lds[anisetteJobKey], job)
-		lds[anisetteJobKey] = job
-	} else if lds[anisetteJobKey] != nil {
-		delete(lds, anisetteJobKey)
-		changed = true
-	}
 	// The daemon that shows the phone's SIM cards (guest/cellular), while its setting is on.
 	_, err = os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
 	if err == nil {
@@ -1410,6 +1533,7 @@ func jobCmd(args []string) (result error) {
 	storeStatus := fl.Bool("store-status", false, "report account and Store job configuration without changing the root")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
+	deviceProfileID := fl.String("device-profile", "", "iOS 27 iPhone model/Siri AI preset id (e.g. air-cn); empty: keep the saved preset")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 || (*packages && *storeStatus) {
 		usage()
@@ -1422,6 +1546,11 @@ func jobCmd(args []string) (result error) {
 	}
 	if *lockscreen != "" && *lockscreen != "yes" && *lockscreen != "no" {
 		usage()
+	}
+	if *deviceProfileID != "" {
+		if _, ok := findDeviceProfile(*deviceProfileID); !ok {
+			return fmt.Errorf("unknown device profile %q", *deviceProfileID)
+		}
 	}
 	if *vision || isVision(*root) {
 		if err := checkVisionRoot(*root); err != nil {
@@ -1553,6 +1682,29 @@ func jobCmd(args []string) (result error) {
 	if err := seedWatchRestore(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot initialize watch restore status: %v\n", err)
 	}
+	var aiProfile *deviceProfile
+	if phoneRoot(*root) && isIOS27Root(*root) {
+		if *deviceProfileID != "" {
+			p, ok := findDeviceProfile(*deviceProfileID)
+			if !ok {
+				return fmt.Errorf("unknown device profile %q", *deviceProfileID)
+			}
+			if old, err := readDeviceProfile(*root); err != nil || old.ID != p.ID {
+				if err := writeDeviceProfile(*root, p); err != nil {
+					return fmt.Errorf("write device profile: %w", err)
+				}
+				// Force refreshRegistry to rebuild from the retained DeviceTree with this
+				// profile's sales fields and drop the MobileGestalt cache.
+				_ = os.Remove(filepath.Join(*root, registryDir, registryStamp))
+				if _, err := refreshRegistry(*root, ""); err != nil {
+					fmt.Fprintf(os.Stderr, "fwprep: cannot refresh registry for device profile: %v\n", err)
+				}
+			}
+			aiProfile = &p
+		} else if p, err := readDeviceProfile(*root); err == nil {
+			aiProfile = &p
+		}
+	}
 	if !isWatch(*root) && !isTV(*root) {
 		// One write for SpringBoard managed preferences, so neither sync undoes the
 		// other. An empty -lockscreen with -island-fill keeps the recovery behaviour
@@ -1597,6 +1749,15 @@ func jobCmd(args []string) (result error) {
 		restored["com.apple.contextstored"] = true
 		restored["com.apple.coreduetd"] = true
 		restored["com.apple.UsageTrackingAgent"] = true
+	}
+	if aiProfile != nil {
+		restored = maps.Clone(restored)
+		if restored == nil {
+			restored = map[string]bool{}
+		}
+		for _, label := range siriAIServiceLabels {
+			restored[label] = true
+		}
 	}
 	if len(restored) == 0 {
 		if err := syncRestoredJobs(*root, nil); err != nil {
@@ -1694,6 +1855,11 @@ func jobCmd(args []string) (result error) {
 	// CarPlay in GuestFiles.java) or hold back poster quarantine.
 	if err := quarantineZeroedContainerDBs(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot check container databases: %v\n", err)
+	}
+	if aiProfile != nil {
+		if err := enableSiriAI(*root, *aiProfile); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot prepare Siri AI: %v\n", err)
+		}
 	}
 	// Last: a failure here must not hold the other jobs back.
 	return quarantineBrokenPosters(*root)
