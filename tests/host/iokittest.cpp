@@ -3892,7 +3892,9 @@ static void test_acm_vault_across_processes() {
     const std::string in = inbandFrom(reply);
     uint8_t ctx[16] = {};
     if (r == 0 && in.size() >= 16) memcpy(ctx, in.data(), 16);
-    std::string set = cmd(0x28);
+    // 27.2/27.3 的密码设置流程会走 ACMContextAddCredentialWithScope (0x05)，
+    // 布局同样是 [ctx16][type4][len4][data]；验证内核会把它存入软件凭据库。
+    std::string set = cmd(0x05);
     set.append(reinterpret_cast<const char*>(ctx), 16);
     put32(set, 5);  // kCredTypePasscode
     put32(set, 6);
