@@ -1489,6 +1489,7 @@ func jobCmd(args []string) (result error) {
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
 	deviceProfileID := fl.String("device-profile", "", "iOS 27 iPhone model/Siri AI preset id (e.g. air-cn); empty: keep the saved preset")
+	siriAI := fl.String("siri-ai", "", "yes or no: apply the Siri AI eligibility presets; empty: apply when a device profile exists")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
@@ -1497,6 +1498,9 @@ func jobCmd(args []string) (result error) {
 		usage()
 	}
 	if *lockscreen != "" && *lockscreen != "yes" && *lockscreen != "no" {
+		usage()
+	}
+	if *siriAI != "" && *siriAI != "yes" && *siriAI != "no" {
 		usage()
 	}
 	if *deviceProfileID != "" {
@@ -1657,6 +1661,9 @@ func jobCmd(args []string) (result error) {
 			aiProfile = &p
 		}
 	}
+	if *siriAI == "no" {
+		aiProfile = nil
+	}
 	if !isWatch(*root) && !isTV(*root) {
 		// One write for SpringBoard managed preferences, so neither sync undoes the
 		// other. An empty -lockscreen with -island-fill keeps the recovery behaviour
@@ -1807,6 +1814,11 @@ func jobCmd(args []string) (result error) {
 	// CarPlay in GuestFiles.java) or hold back poster quarantine.
 	if err := quarantineZeroedContainerDBs(*root); err != nil {
 		fmt.Fprintf(os.Stderr, "fwprep: cannot check container databases: %v\n", err)
+	}
+	if *siriAI == "no" && phoneRoot(*root) && isIOS27Root(*root) {
+		if err := disableSiriAI(*root); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot disable Siri AI: %v\n", err)
+		}
 	}
 	if aiProfile != nil {
 		if err := enableSiriAI(*root, *aiProfile); err != nil {
