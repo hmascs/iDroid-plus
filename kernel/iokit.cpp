@@ -8867,9 +8867,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // has been unlocked since boot 4. A phone without a passcode: its keybag is open
         // from boot on (what waits for "first unlock" goes ahead); with a passcode the bits
         // follow the Keybag state machine (locked/initial before first unlock, 4 once open).
+        // Bit 22（0x400000）是 27.2/27.3 MobileKeyBag 的 _KBisxARTBasedKeyBag 判定位：
+        // 真机 iPhone 的 keybag 由 SEP/xART 托管，该位必须为 1。缺失时 keybagd 会走
+        // 非 xART 的 _KBChangeSystemNonSeSecret 旧路径，要求 selector 15 返回不同于
+        // 原句柄的临时句柄，并在同一调用里再走 selector 5；我们的单 keybag 模型返回
+        // 原句柄（0），会被它当作无效结果直接失败，设置里“打开密码”因此没有反应。
+        constexpr uint64_t kAksLockStateXArt = 1ull << 22;
         {
           shm::Hold hold(g_sep->keybag_lock);
-          oscal[0] = sep_keybag().lock_state(sep_now_seconds());
+          oscal[0] = sep_keybag().lock_state(sep_now_seconds()) | kAksLockStateXArt;
         }
       } else if (cls == "AppleKeyStore" && selector == 0) {
         // aks_keybag_init / 打开握手：成功、无输出（与公开的 AppleKeyStore 兼容层一致）。
@@ -9173,11 +9179,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         inband_out = 0;
         if (out.ret) return true;
       } else if (cls == "AppleKeyStore" && selector == 105) {
-        // kAKSChangeSecretEpilogue：selector 15 已原子提交新密码校验器，收尾步骤直接成功。
+        // kAKSChangeSecretEpilogue：27.2/27.3 的 _aks_change_secret_epilogue_with_opts
+        // 发 4 个标量 [handle, newPtr, newLen, isACM] 且不请求任何输出；selector 15
+        // 已原子提交新密码校验器，收尾步骤直接成功。
         if (async || inband_out != 0) {
           out.ret = kIOReturnBadArgument;
           return true;
         }
+        logf("ikernel: AKS change_secret_epilogue scalars=%zu", scalars.size());
         scalar_out = 0;
         out.ret = 0;
         return true;
