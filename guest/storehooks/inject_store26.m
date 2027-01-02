@@ -4885,11 +4885,13 @@ rw_sapd_sign(NSData *data)
 	if (body.length > 0) {
 		return body;
 	}
-	/* If sapd is still warming up (503) or binding during early boot, retry briefly off main thread. */
+	/* If sapd is still warming up (503) or binding during early boot, retry off main thread.
+	 * The first SAP setup handshake (certificate + fpinit exchange) can take >6 s on a
+	 * slow cellular network, so allow up to ~20 s before falling back to passthrough. */
 	if (pthread_main_np() == 0 && (status == 503 || status <= 0)) {
-		int max_tries = (status == 503) ? 8 : 2;
+		int max_tries = (status == 503) ? 20 : 2;
 		for (int i = 0; i < max_tries; i++) {
-			usleep((status == 503) ? 750000u : 300000u);
+			usleep((status == 503) ? 1000000u : 300000u);
 			status = 0;
 			body = rw_sapd_sign_once(data, &status);
 			if (body.length > 0) {
@@ -9445,6 +9447,25 @@ hook_sess_create(id self, SEL _cmd, id req, unsigned long long sp, id activity, 
 static uint32_t g_ak_auth_log_cnt = 0u;
 static uint32_t g_ams_auth_log_cnt = 0u;
 static void (*orig_ak_auth_ctx)(id, SEL, id, id);
+static void rw_gsa_diag_write_line(const char *line, size_t wlen);
+static void
+rw_ak_diag_error(const char *tag, uint32_t seq, uint32_t attempt, NSError *errObj,
+    const char *detail)
+{
+	if (errObj == nil || !(g_is_akd || g_is_preferences || g_is_appleaccountd || g_is_accountsd)) {
+		return;
+	}
+	const char *dom = errObj.domain.UTF8String != NULL ? errObj.domain.UTF8String : "none";
+	char line[384];
+	int n = snprintf(line, sizeof(line), "[%s] AKAuth[%u] %s attempt=%u err=%s:%ld %.200s\n",
+	    g_proc, seq, tag != NULL ? tag : "err", attempt, dom, (long)errObj.code,
+	    detail != NULL ? detail : "");
+	if (n <= 0) {
+		return;
+	}
+	size_t wlen = (size_t)n >= sizeof(line) ? (sizeof(line) - 1u) : (size_t)n;
+	rw_gsa_diag_write_line(line, wlen);
+}
 
 static BOOL
 rw_ak_err_is_net_drop(NSError *err, int depth)
@@ -9501,6 +9522,9 @@ rw_ak_auth_run(id self, SEL _cmd, id ctx, void (^origDone)(id, id), uint32_t seq
 		if (errObj != nil && (seq < 48u || attempt < 2u)) {
 			rw_format_error_detail(errObj, detail, sizeof(detail));
 		}
+		if (errObj != nil) {
+			rw_ak_diag_error("done", seq, attempt, errObj, detail);
+		}
 		if (errObj != nil && attempt < 2u &&
 		    errObj.domain != nil &&
 		    [errObj.domain isEqualToString:@"AKAuthenticationError"] &&
@@ -9510,6 +9534,7 @@ rw_ak_auth_run(id self, SEL _cmd, id ctx, void (^origDone)(id, id), uint32_t seq
 				rw_log("redwood_store[%s]: AKAuth[%u] retry=%u after err=%s:%ld %s\n",
 				    g_proc, seq, attempt + 1u, edom, ecode, detail);
 			}
+			rw_ak_diag_error("retry", seq, attempt + 1u, errObj, detail);
 			dispatch_after(
 			    dispatch_time(DISPATCH_TIME_NOW, (int64_t)(200LL * (int64_t)NSEC_PER_MSEC)),
 			    dispatch_get_global_queue(0, 0), ^{

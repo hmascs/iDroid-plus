@@ -57,25 +57,25 @@ final class Sapd {
      */
     private static void installAppleAssets(Context c, File sapdHome) {
         final String[] names = { "CommerceKit", "CommerceCore", "CoreFP", "CoreFP.icxs" };
+        final long[] sizes = { 3271840L, 207744L, 29014912L, 5288352L };
         File cache = new File(sapdHome, "Library/Caches/ipatool/sap/apple-assets-v2");
-        if (cache.isDirectory()) {
-            boolean complete = true;
-            for (String name : names) {
-                if (!new File(cache, name).isFile()) { complete = false; break; }
-            }
-            if (complete) return;
-        }
         if (!cache.mkdirs() && !cache.isDirectory()) return;
-        for (String name : names) {
+        for (int i = 0; i < names.length; i++) {
+            String name = names[i];
             File target = new File(cache, name);
-            if (target.isFile()) continue;
+            if (target.isFile() && target.length() == sizes[i]) continue;
             File tmp = new File(cache, "." + name + ".tmp");
             try (InputStream in = c.getAssets().open("sapd/" + name);
                  FileOutputStream out = new FileOutputStream(tmp)) {
                 byte[] buf = new byte[64 * 1024];
                 int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                long total = 0L;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    total += n;
+                }
                 out.getFD().sync();
+                if (total != sizes[i]) throw new IOException("unexpected size " + total + " for " + name);
                 if (!tmp.renameTo(target)) throw new IOException("cannot rename " + tmp);
             } catch (IOException e) {
                 tmp.delete();

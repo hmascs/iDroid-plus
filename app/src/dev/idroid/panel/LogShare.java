@@ -42,8 +42,9 @@ final class LogShare {
     private static final long LOGCAT_REAP_MS = 2000L;
     private static final int CRASH_REPORTS = 30;
     static final String LOST_GPU = "gpu-host.lost.log";
-    // The kernel log is streamed separately to also produce the store report.
-    private static final String[] OTHER_LOGS = {"sapd.log", "gpu-host.log", LOST_GPU,
+    // ikernel.log is written first below (its tail is also used by guest-store-status.txt),
+    // so it must not appear again in this loop or ZipOutputStream rejects the duplicate entry.
+    private static final String[] LOGS = {"sapd.log", "gpu-host.log", LOST_GPU,
             "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log"};
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
     // Metadata only. Earlier builds can leave sign-in payloads in the guest.
@@ -101,7 +102,7 @@ final class LogShare {
             String checks = full && guest.ios() ? NetworkCheck.lastReport(c, guest) : "";
             if (full) text(out, "network-probe.txt", networkProbe(c) + checks);
             String latest = tail(out, "ikernel.log", new File(home, "ikernel.log"), LOG_TAIL);
-            for (String name : OTHER_LOGS) tail(out, name, new File(home, name), LOG_TAIL);
+            for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             String previous = tail(out, PREVIOUS, new File(home, PREVIOUS), PREVIOUS_BYTES);
             logcat(out);
@@ -289,8 +290,29 @@ final class LogShare {
         out.closeEntry();
     }
 
+    /** Resolves a regular file inside the guest root, following the root's own symlinks. */
+    private static File guestRegular(File canonRoot, String path) {
+        try {
+            File f = new File(canonRoot, path);
+            if (!java.nio.file.Files.isRegularFile(f.toPath())) return null;
+            File target = f.getCanonicalFile();
+            String prefix = canonRoot.getPath();
+            if (!prefix.endsWith(File.separator)) prefix += File.separator;
+            if (!target.getPath().startsWith(prefix)) return null;
+            return target;
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
+    }
+
     /** App Store setup and log availability, without exporting sign-in payloads. */
     private static void guestLogs(Context context, ZipOutputStream out, File root) throws IOException {
+        File canonRoot;
+        try {
+            canonRoot = root.getCanonicalFile();
+        } catch (IOException e) {
+            canonRoot = root.getAbsoluteFile();
+        }
         String[] paths = {
             "usr/libexec/idroid-anisetted",
             "usr/libexec/idroid-storehooks.dylib",
@@ -309,17 +331,21 @@ final class LogShare {
                 ? "unknown" : Boolean.toString(new File(external, "disable_store_hooks.txt").isFile())).append('\n');
         for (String[] group : new String[][] {paths, GUEST_LOGS}) for (String path : group) {
             s.append("- ").append(path).append(": ");
-            try {
-                File f = new File(RealPath.canonical(root), path);
-                if (!f.getAbsolutePath().equals(RealPath.canonical(f))) s.append("linked path skipped\n");
-                else if (!java.nio.file.Files.isRegularFile(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
-                    s.append("missing\n");
-                else s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
-            } catch (IOException | SecurityException e) {
-                s.append("unavailable\n");
+            File f = guestRegular(canonRoot, path);
+            if (f == null) {
+                s.append("missing\n");
+            } else {
+                s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
             }
         }
         text(out, "guest-store-path.txt", s.toString());
+        // Status-only daemon diagnostics: provisioning outcomes and GSA request alignment
+        // never include passwords, tokens or response payloads. They are what tells which
+        // step of the sign-in chain rejects the request when the UI only says unreachable.
+        File anisetteLog = guestRegular(canonRoot, "private/var/tmp/idroid-anisetted.log");
+        if (anisetteLog != null) tail(out, "guest-anisetted.log", anisetteLog, 262144L);
+        File gsaDiag = guestRegular(canonRoot, "private/var/tmp/akd_gsa_diag.log");
+        if (gsaDiag != null) tail(out, "guest-akd-gsa-diag.log", gsaDiag, 262144L);
     }
 
     /** The Android side of this app's network; the guest has its own sockets. */

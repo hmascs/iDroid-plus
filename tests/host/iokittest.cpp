@@ -3434,6 +3434,19 @@ static void test_keystore() {
   expect("AppleKeyStore selector 31 DER set",
          cfg.size() > 4 && static_cast<uint8_t>(cfg[0]) == 0x31 &&
              cfg.find("\x30\x08\x0c\x03mua\x02\x01\x0a") != std::string::npos, 1);
+  // 27.2/27.3 _aks_get_configuration 只认 15 个短键：补齐 ri/rf/rti/mbe 与两个 UUID，
+  // 去掉未请求的 cap；ms/mbe 必须是 DER BOOLEAN（0x01），否则 boolean 解码会失败。
+  expect("AppleKeyStore selector 31 has recovery/memento keys",
+         cfg.find("\x30\x07\x0c\x02ri\x02\x01\x00") != std::string::npos &&
+             cfg.find("\x30\x07\x0c\x02rf\x02\x01\x00") != std::string::npos &&
+             cfg.find("\x30\x08\x0c\x03rti\x02\x01\x00") != std::string::npos &&
+             cfg.find("\x30\x07\x0c\x02ms\x01\x01\x00") != std::string::npos &&
+             cfg.find("\x30\x08\x0c\x03mbe\x01\x01\x00") != std::string::npos, 1);
+  expect("AppleKeyStore selector 31 has UUID octet strings",
+         cfg.find("\x30\x19\x0c\x05uuuid\x04\x10") != std::string::npos &&
+             cfg.find("\x30\x19\x0c\x05guuid\x04\x10") != std::string::npos, 1);
+  expect("AppleKeyStore selector 31 omits unrequested cap key",
+         cfg.find("\x0c\x03" "cap") == std::string::npos, 1);
 
   check_aks_ool(conn, 31, cfg);
   check_aks_ool(conn, 17, sls);
@@ -3534,7 +3547,9 @@ static void test_keystore() {
     uint64_t bits = 0;
     if (st.payload.size() >= 16) memcpy(&bits, st.payload.data() + 8, 8);
     expect("AppleKeyStore selector 7 no-passcode lock state", st.ret, 0);
-    expect("AppleKeyStore selector 7 lock state bits", bits, 6u);
+    // 6 = no-passcode(2) | unlocked-since-boot(4)；bit22 是 xART/SEP 托管 keybag 标志，
+    // 27.2/27.3 MobileKeyBag 的 _KBisxARTBasedKeyBag 靠它选择 SEP keybag 路径。
+    expect("AppleKeyStore selector 7 lock state bits", bits, 6u | (1ull << 22));
     std::vector<uint8_t> packed(8, 0);
     const uint32_t one = 1;
     memcpy(packed.data(), &one, 4);  // count=1, slot0 length 0
@@ -3583,7 +3598,7 @@ static void test_sep_state_across_processes() {
     auto st = call_method(conn, 7, {}, nullptr, 0, 0, 1);
     uint64_t bits = ~0ull;
     if (st.ret == 0 && st.payload.size() >= 16) memcpy(&bits, st.payload.data() + 8, 8);
-    return bits;
+    return bits & (7u | 0x10u);  // 低位密码状态与 BioUnlocked 位；bit22 是 xART keybag 标志
   };
   auto change_secret = [&](uint64_t old_addr, uint64_t old_len, uint64_t new_addr,
                            uint64_t new_len) -> int32_t {
@@ -4020,21 +4035,50 @@ static void test_acm_vault_across_processes() {
     const std::string in = inbandFrom(reply);
     uint8_t ctx[16] = {};
     if (r == 0 && in.size() >= 16) memcpy(ctx, in.data(), 16);
-    // 27.2/27.3 的密码设置流程会走 ACMContextAddCredentialWithScope (0x05)，
-    // 布局同样是 [ctx16][type4][len4][data]；验证内核会把它存入软件凭据库。
+    // 27.2/27.3 的密码设置流程会走 ACMContextAddCredentialWithScope (0x05)。
+    // LocalAuthenticationCore _SerializeAddCredential 的真实布局：
+    //   [ctx16][credential header 32B][data dataLen][scope4]
+    // type=2（ACMCredentialDataPassphraseEntered）data=136B：
+    //   purpose u32 + length u32 + 128B passphrase。旧测试的 [ctx][type][len][data]
+    // 是猜测布局，会掩盖把 version=1 当长度的解析错误。
     std::string set = cmd(0x05);
     set.append(reinterpret_cast<const char*>(ctx), 16);
-    put32(set, 5);  // kCredTypePasscode
-    put32(set, 6);
-    set.append("654321", 6);
-    const bool have_ctx = r == 0 && memcmp(ctx, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) != 0;
+    std::string cred(32, '\0');
+    put32(cred, idroid::sep::kCredTypePassphraseEntered);
+    put32(cred, 1);           // credential version/flags（旧解析会误当长度）
+    put32(cred, 0);
+    put32(cred, 0xffffffffu);
+    put32(cred, 0); put32(cred, 0); put32(cred, 0);
+    put32(cred, 136);         // dataLen at header +0x1c
+    put32(cred, 0);           // purpose
+    put32(cred, 6);           // passphrase length
+    cred.append("654321", 6);
+    cred.append(122, '\0');   // 128-byte passphrase buffer
+    set += cred;
+    put32(set, 2);            // scope
+    bool have_ctx = r == 0 && memcmp(ctx, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) != 0;
     const int32_t r2 = have_ctx ? acm_call(acm, set, 0, reply, logged) : -1;
+    bool has_type2 = false;
     if (have_ctx && r2 == 0) {
+      // 0x04 ContainsCredentialTypeEx(handle, type=2)：类型 2 是 PassphraseEntered，
+      // 必须从凭据库查到，不能像旧代码那样误当成验证态返回 0。
+      std::string has = cmd(0x04);
+      has.append(reinterpret_cast<const char*>(ctx), 16);
+      put32(has, idroid::sep::kCredTypePassphraseEntered);
+      put32(has, 0);
+      if (acm_call(acm, has, 4, reply, logged) == 0) {
+        const std::string hv = inbandFrom(reply);
+        uint32_t present = 0;
+        if (hv.size() >= 4) memcpy(&present, hv.data(), 4);
+        has_type2 = present != 0;
+      }
+    }
+    if (have_ctx && r2 == 0 && has_type2) {
       ssize_t n = write(fds[1], ctx, 16);
       (void)n;
     }
     close(fds[1]);
-    _exit(have_ctx && r2 == 0 ? 0 : 1);
+    _exit(have_ctx && r2 == 0 && has_type2 ? 0 : 1);
   }
   close(fds[1]);
   uint8_t ctx[16] = {};
@@ -4292,7 +4336,7 @@ static void test_protected_key_lock_gate() {
     auto st = call_method(conn, 7, {}, nullptr, 0, 0, 1);
     uint64_t bits = ~0ull;
     if (st.ret == 0 && st.payload.size() >= 16) memcpy(&bits, st.payload.data() + 8, 8);
-    return bits;
+    return bits & (7u | 0x10u);  // 低位密码状态与 BioUnlocked 位；bit22 是 xART keybag 标志
   };
   auto change_secret = [&](uint64_t old_addr, uint64_t old_len, uint64_t new_addr,
                            uint64_t new_len) -> int32_t {
