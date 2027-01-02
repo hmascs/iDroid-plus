@@ -6993,7 +6993,13 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (!copy_out(a[0], known, len)) return Sys::fail(d::EFAULT_);
       return Sys::ok(len);
     }
+    case B_net_qos_guideline: {
+      if (!a[0] || a[1] != 16) return Sys::fail(d::EINVAL_);
+      if (!vm::range_in_guest(a[0], 16)) return Sys::fail(d::EFAULT_);
+      return Sys::ok(0);
+    }
     case B_crossarch_trap: return Sys::fail(d::ENOTSUP_);
+    case B_quotactl: return Sys::fail(d::ENOTSUP_);
     case B_proc_info: return proc_info(c, a);
     case B_proc_info_extended_id: return proc_info_extended_id(c, a);
     default: {

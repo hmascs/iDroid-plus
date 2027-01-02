@@ -4718,9 +4718,13 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       case kSoRecvAnyIf:
       case kSoTrafficMgtBackground:
       case kSoDelegated:
+      case 0x1113:
       case kSoExtBkIdle:
+      case 0x1115:
       case kSoNetServiceType:
+      case 0x1117:
       case kSoNetSvcMarkingLevel:
+      case 0x1137:
       case kSoMarkKnownTracker:
       case kSoWanOnly:
       case kSoNoWakeFromSleep:
@@ -4812,6 +4816,7 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
       }
       case 23:  // Darwin IP_STRIPHDR
       case 25:  // Darwin IP_BOUND_IF (one interface)
+      case 65:  // Darwin IP_TRAFFIC_MGT_BACKGROUND
       case 69:  // Darwin IP_NO_IFT_CELLULAR
         if (!get) return Sys::ok();
         policy = true;
@@ -4863,9 +4868,10 @@ Sys socket_option(int fd, const uint64_t* a, bool get) {
         return option_result(a, value);
       }
       // TCP_NOPUSH, TCP_NOOPT, TCP_RXT_CONNDROPTIME, TCP_KEEPALIVE_OFFLOAD,
-      // TCP_RXT_FINDROP, TCP_SENDMOREACKS, TCP_ENABLE_ECN, TCP_FASTOPEN, TCP_NOTSENT_LOWAT extras
+      // TCP_RXT_FINDROP, TCP_SENDMOREACKS, TCP_ENABLE_ECN, TCP_FASTOPEN, TCP_NOTSENT_LOWAT extras,
+      // TCP_ECN_MODE
       case 4: case 8: case 0x80: case 0x81: case 0x100:
-      case 0x103: case 0x104: case 0x105: case 0x108: case 0x202: case 0x203:
+      case 0x103: case 0x104: case 0x105: case 0x108: case 0x202: case 0x203: case 0x210:
         if (!get) return Sys::ok();
         policy = true;
         break;
