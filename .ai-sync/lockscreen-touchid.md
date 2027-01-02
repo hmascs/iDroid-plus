@@ -1,3 +1,5 @@
+> 2027-01-02：用户要求指纹/密码照上游，本分支功能已由 t78a6x 全部回退（kernel AKS/SEP、guest/touchid、fwprep mesa 作业、构建/文档引用）。本文仅作历史记录。
+
 # lockscreen-touchid — 软件 SEP 指纹模型 + ACM 生物识别策略 + 密钥签名构建（上游 0.15.1）
 
 - 分支：`ai-sync/lockscreen-touchid`，基线 `origin/main` = `13004d19`（已含上游 `tiann/iDroid` `v0.15.1` = `666fa2a1`，`git merge-base --is-ancestor 666fa2a1 origin/main` 为真，上游 main 至今仍指向 `666fa2a1`，无需再次合并；`git describe` 得到 `upstream-v0.15.1-191-g13004d19`，APK 版本名带 `0.15.1` 前缀）。

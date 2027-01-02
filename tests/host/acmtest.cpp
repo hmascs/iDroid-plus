@@ -361,25 +361,10 @@ int main() {
   check(owner(verify("DeviceOwnerAuthenticationWithBiometrics")), "and with biometrics");
   check(!owner(verify("DeviceRegistration")), "another policy is not");
   check(!owner(policy, 24) && !owner(policy, 49), "a name cut short is refused");
-  check(idroid::acm::biometry_policy(policy.data(), policy.size()),
-        "biometry satisfies the device owner policy (passcode fallback)");
-  const auto bio_policy = verify("DeviceOwnerAuthenticationWithBiometrics");
-  check(idroid::acm::biometry_policy(bio_policy.data(), bio_policy.size()),
-        "and the biometrics-only policy");
-  const auto watch_policy = verify("DeviceOwnerAuthenticationWithWatch");
-  check(!idroid::acm::biometry_policy(watch_policy.data(), watch_policy.size()),
-        "but not the watch policy");
-  check(!idroid::acm::biometry_policy(policy.data(), 24) && !idroid::acm::biometry_policy(policy.data(), 49) &&
-            !idroid::acm::biometry_policy(nullptr, 0),
-        "a name cut short is refused for biometry too");
   const auto* reply = idroid::acm::kUnsatisfiedPasscode;
   check(sizeof idroid::acm::kUnsatisfiedPasscode == 24, "verdict, header and data: 24 bytes");
   check(reply[0] == 0, "the policy is not satisfied");
   check(reply[1] == 1 && reply[4] == 4, "a passcode requirement with 4 bytes of data");
-  check(sizeof idroid::acm::kSatisfiedPolicy == 20 && idroid::acm::kSatisfiedPolicy[0] == 1 &&
-            idroid::acm::kSatisfiedPolicy[1] == 0 &&
-            idroid::acm::kSatisfiedPolicy[4] == 0,
-        "a satisfied policy carries the word 1 and no requirement");
 
   const auto status = request({1, 2, 0});
   check(status.size() == 44, "the ratchet's status request is the 44 bytes seen");

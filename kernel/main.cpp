@@ -76,7 +76,7 @@ namespace {
 void usage() {
   fprintf(stderr,
           "usage: ikernel --root DIR [--direct-lookup] [--log trap,missing,load,vm,path] [-e KEY=VALUE]... "
-          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--touch-id] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--packages] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
+          "[--device-model MODEL] [--phone-display WxH@SCALE] [--dynamic-island activities|always] [--panel-port N] [--panel-socket PATH] [--audio-socket PATH] [--panel WxH[@PPI]] [--touch-rotate DEG] [--refresh HZ] [--glass-lead US] [--home-cores] [--adaptive-phase] [--no-frame-pace] [--serial SERIAL] [--packages] [--tweaks] [--gpu SOCKET | --gpu-record FILE] [--gpu-not PROGRAM]... [--gpu-only PROGRAM]... "
           "[--bluetooth-socket PATH] [--carplay-bluetooth] [--carplay] [--casefold-volume PATH] "
           "[--scratch DIR] [--pacga-trap] [--rcv-spin US] [--battery-socket PATH] [--torch-socket PATH] [--wifi-socket PATH] "
           "[--gamepad SLOT VID PID FLAGS UUID NAME]... [--keyboard SLOT VID PID FLAGS UUID NAME]... [--mouse SLOT VID PID FLAGS UUID NAME]... "
@@ -197,7 +197,6 @@ int main(int argc, char** argv) {
       if (strcmp(how, "always") && strcmp(how, "activities")) usage();
       iokit::g_dynamic_island = true;
     }
-    else if (!strcmp(argv[i], "--touch-id")) iokit::g_touch_id = true;
     else if (!strcmp(argv[i], "--panel-port") && i + 1 < argc) hostlink::g_port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "--panel-socket") && i + 1 < argc) {
       const char* path = argv[++i];
@@ -369,7 +368,7 @@ int main(int argc, char** argv) {
     const auto& phone = identity::get();
     const unsigned width = iokit::g_panel_width ? iokit::g_panel_width : phone.panel_width;
     const unsigned height = iokit::g_panel_height ? iokit::g_panel_height : phone.panel_height;
-    identity::sync_mobilegestalt_mode(root, width, height, iokit::g_dynamic_island, iokit::g_touch_id);
+    identity::sync_mobilegestalt_mode(root, width, height, iokit::g_dynamic_island);
   }
   {
     // A boot starts with no POSIX shared memory objects.

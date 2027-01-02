@@ -142,10 +142,6 @@ constexpr uint32_t kRatchetStateSize = 0x200;
 // Photos takes to mean there is nothing to ask for. Nothing is ever answered as satisfied.
 constexpr uint32_t kUnsatisfiedPasscode[] = {0, 1, 1, 1, 4, 0};
 
-// The answer to "verify policy" once the context holds a passcode verified by the SEP within
-// the reuse window: satisfied (1), and no requirement attached (20 bytes, as the library
-// reads a 4-byte verdict followed by an optional requirement).
-constexpr uint32_t kSatisfiedPolicy[] = {1, 0, 0, 0, 0};
 // Satisfied reply for verify-ACL-constraint (0x0b / 0x20) when the evaluated constraint is
 // DER BOOLEAN true (an empty-flag SecAccessControl with no passcode or biometric
 // requirement): verdict 1 (satisfied), followed by a 0-byte leaf requirement
@@ -248,35 +244,15 @@ inline AclVerdict verify_acl_constraint(const void* request, size_t size, bool h
 }
 
 // The request: the command header (8 bytes), the context (16), the policy's name and its
-// NUL, then flags and parameters. Returns the name when the request holds a NUL-terminated
-// one, else nullptr.
-inline const char* device_owner_policy_name(const void* request, size_t size) {
-  constexpr size_t kName = 8 + 16;
-  if (!request || size <= kName) return nullptr;
-  const auto* name = static_cast<const char*>(request) + kName;
-  return memchr(name, 0, size - kName) ? name : nullptr;
-}
-
-// True where the request holds a name and it is one of the device owner's policies
-// (DeviceOwnerAuthentication, ...WithBiometrics, ...WithWatch); other policies are not
-// answered here.
+// NUL, then flags and parameters. True where the request holds a name and it is one of the
+// device owner's policies (DeviceOwnerAuthentication, ...WithBiometrics, ...WithWatch);
+// other policies are not answered here.
 inline bool device_owner_policy(const void* request, size_t size) {
+  constexpr size_t kName = 8 + 16;
   constexpr char kPrefix[] = "DeviceOwnerAuthentication";
-  const char* name = device_owner_policy_name(request, size);
-  return name && !strncmp(name, kPrefix, sizeof kPrefix - 1);
-}
-
-// Whether a SEP-verified fingerprint match (the software SEP's sbio verification, kept in the
-// credential vault for the reuse window like a verified passcode) can satisfy this device
-// owner policy: DeviceOwnerAuthentication accepts biometrics with a passcode fallback, and
-// DeviceOwnerAuthenticationWithBiometrics is the biometrics-only policy. ...WithWatch is not
-// satisfied by biometry. A passcode-verified context already answers every device owner
-// policy as satisfied, as before.
-inline bool biometry_policy(const void* request, size_t size) {
-  const char* name = device_owner_policy_name(request, size);
-  if (!name) return false;
-  return !strcmp(name, "DeviceOwnerAuthentication") ||
-         !strcmp(name, "DeviceOwnerAuthenticationWithBiometrics");
+  if (size <= kName) return false;
+  const auto* name = static_cast<const char*>(request) + kName;
+  return memchr(name, 0, size - kName) && !strncmp(name, kPrefix, sizeof kPrefix - 1);
 }
 
 // GetEnvironmentVariable (command 0x19): header (8 bytes) followed by the variable's u32

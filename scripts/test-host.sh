@@ -15,7 +15,6 @@ sh tests/host/triagelogtest.sh
 # original execution order, and locktest stays last at run time because callers
 # check its final "done" line.
 PREBUILT_TESTS="
-  biometrictest
   bluetoothaudiotest
   bluetoothtest
   bsdlocktest
@@ -97,7 +96,6 @@ HOST_TESTS="
   bundletest
   bluetoothtest
   bluetoothaudiotest
-  biometrictest
   audiolinktest
   panelresendtest
   torchtest
@@ -176,7 +174,6 @@ HOST_TESTS="
   akstest
   akscryptotest
   acmtest
-  septest
   amfitest
   commpagetest
   countertest
@@ -417,8 +414,6 @@ if [ -x "$CXX" ]; then
   link_test akstest        tests/host/akstest.cpp
   link_test akscryptotest  tests/host/akscryptotest.cpp
   link_test acmtest        tests/host/acmtest.cpp
-  link_test septest        tests/host/septest.cpp
-  link_test biometrictest  tests/host/biometrictest.cpp
   link_test amfitest       tests/host/amfitest.cpp "$OBJ/shm.o" "$OBJ/counter.o" "$OBJ/log.o"
   link_test commpagetest   tests/host/commpagetest.cpp "$OBJ/commpage.o" "$OBJ/counter.o"
   link_test countertest    tests/host/countertest.cpp "$OBJ/counter.o"
@@ -760,14 +755,6 @@ fi
 if [ "$TARGET" = local ] && [ ! -x build/host/acmtest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
     tests/host/acmtest.cpp -o build/host/acmtest
-fi
-if [ "$TARGET" = local ] && [ ! -x build/host/septest ]; then
-  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
-    tests/host/septest.cpp -o build/host/septest
-fi
-if [ "$TARGET" = local ] && [ ! -x build/host/biometrictest ]; then
-  "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \
-    tests/host/biometrictest.cpp -o build/host/biometrictest
 fi
 if [ "$TARGET" = local ] && [ ! -x build/host/amfitest ]; then
   "${CXX_HOST:-c++}" -std=gnu++20 -O2 -fno-exceptions -fno-rtti \

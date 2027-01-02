@@ -7,7 +7,11 @@
 //   scripts/test-host.sh
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 
 #include "../../kernel/aks.h"
@@ -22,18 +26,6 @@ static void check(bool ok, const char* what) {
 namespace {
 
 using namespace idroid::aks;
-
-// 测试固定的设备根：ref-key 密文用 SEP 设备根认证封装，加解密必须使用同一份根。
-const idroid::sep::RootKeys& test_root() {
-  static const idroid::sep::RootKeys keys = [] {
-    uint8_t seed[32];
-    for (int i = 0; i < 32; ++i) seed[i] = static_cast<uint8_t>(0x41 + i);
-    idroid::sep::RootKeys k;
-    idroid::sep::derive_root(seed, k);
-    return k;
-  }();
-  return keys;
-}
 
 static uint8_t g_rng_seed = 0x10;
 bool fixed_rng(uint8_t* dst, size_t len) {
@@ -81,6 +73,13 @@ std::vector<uint8_t> make_ed_with_acl(std::vector<uint8_t> acl_der) {
 }  // namespace
 
 int main() {
+  // Install a deterministic test master key for the ref-key / wrap-key suites below.
+  static constexpr uint8_t kTestMasterKey[kMasterKeySize] = {
+      0x41, 0x4b, 0x53, 0x5f, 0x54, 0x45, 0x53, 0x54, 0x5f, 0x4d, 0x41, 0x53, 0x54, 0x45, 0x52, 0x5f,
+      0x4b, 0x45, 0x59, 0x5f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0xab, 0xcd,
+  };
+  set_master_key_for_test(kTestMasterKey);
+
   // 1. Empty-flag ACL ({"dacl": true}) create -> blob inspection -> encrypt -> decrypt -> delete
   const auto empty_acl = make_dict({{"dacl", der_bool(true)}});
   const auto ed_empty = make_ed_with_acl(empty_acl);
@@ -92,7 +91,7 @@ int main() {
       {"ed", ed_empty},
   });
   std::vector<uint8_t> blob;
-  check(ref_key_method(test_root(), 0, create_req.data(), create_req.size(), blob, fixed_rng) == kReturnSuccess,
+  check(ref_key_method(0, create_req.data(), create_req.size(), blob, fixed_rng) == kReturnSuccess,
         "create ref-key with empty-flag ACL succeeds");
 
   // Verify blob structure matches libaks expectations (rk with bc/kt/kv/id + verbatim ed)
@@ -116,15 +115,17 @@ int main() {
       {"d", der_data(plaintext)},
   });
   std::vector<uint8_t> cipher_der;
-  check(ref_key_method(test_root(), 0, enc_req.data(), enc_req.size(), cipher_der) == kReturnSuccess,
+  check(ref_key_method(0, enc_req.data(), enc_req.size(), cipher_der) == kReturnSuccess,
         "encrypt with empty-flag ref-key succeeds");
 
   // Verify ciphertext is a valid single DER element (required by aks_ref_key_decrypt)
   DerView cipher_inner;
   const bool cipher_ok = read_exact_tlv({cipher_der.data(), cipher_der.size()}, kTagOctet, cipher_inner) &&
-                         cipher_inner.len == idroid::sep::kSealedOverhead + kRefKeyIdSize +
-                                                  plaintext.size();
-  check(cipher_ok, "ciphertext is SEP sealed OCTET STRING bound to ref-key id");
+                         cipher_inner.len == kCipherOverhead + plaintext.size();
+  check(cipher_ok, "ciphertext is canonical DER OCTET STRING with AEAD overhead");
+  check(cipher_ok &&
+            memmem(cipher_inner.data, cipher_inner.len, plaintext.data(), plaintext.size()) == nullptr,
+        "AEAD ciphertext does not contain plaintext");
 
   // Decrypt returns DER OCTET STRING containing exact plaintext (decoded by securityd der_decode_plist)
   const auto dec_req = make_dict({
@@ -134,7 +135,7 @@ int main() {
   });
   std::vector<uint8_t> plain_der;
   DerView recovered;
-  check(ref_key_method(test_root(), 0, dec_req.data(), dec_req.size(), plain_der) == kReturnSuccess &&
+  check(ref_key_method(0, dec_req.data(), dec_req.size(), plain_der) == kReturnSuccess &&
             read_exact_tlv({plain_der.data(), plain_der.size()}, kTagOctet, recovered) &&
             recovered.len == plaintext.size() &&
             memcmp(recovered.data, plaintext.data(), plaintext.size()) == 0,
@@ -147,89 +148,47 @@ int main() {
       {"kt", der_num(0)},
   });
   std::vector<uint8_t> blob2;
-  check(ref_key_method(test_root(), 0, create_no_ed.data(), create_no_ed.size(), blob2, fixed_rng) ==
+  check(ref_key_method(0, create_no_ed.data(), create_no_ed.size(), blob2, fixed_rng) ==
             kReturnSuccess,
         "create ref-key without external_data succeeds");
   const std::vector<uint8_t> symkey = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   const auto wrap_req = make_dict({{"o", der_str("ow")}, {"rk", blob2}, {"d", der_data(symkey)}});
   std::vector<uint8_t> wrapped_der, unwrapped_der;
-  check(ref_key_method(test_root(), 0, wrap_req.data(), wrap_req.size(), wrapped_der) == kReturnSuccess,
+  check(ref_key_method(0, wrap_req.data(), wrap_req.size(), wrapped_der) == kReturnSuccess,
         "wrap with ref-key succeeds");
   const auto unwrap_req = make_dict({{"o", der_str("ouw")}, {"rk", blob2}, {"d", wrapped_der}});
-  check(ref_key_method(test_root(), 0, unwrap_req.data(), unwrap_req.size(), unwrapped_der) == kReturnSuccess &&
+  check(ref_key_method(0, unwrap_req.data(), unwrap_req.size(), unwrapped_der) == kReturnSuccess &&
             read_exact_tlv({unwrapped_der.data(), unwrapped_der.size()}, kTagOctet, recovered) &&
             recovered.len == symkey.size() && memcmp(recovered.data, symkey.data(), symkey.size()) == 0,
         "unwrap recovers exact key inside DER OCTET STRING");
 
   // 3. Cross-key mismatch (same class + different class) and class mismatch rejection
   std::vector<uint8_t> same_class_blob;
-  check(ref_key_method(test_root(), 0, create_req.data(), create_req.size(), same_class_blob, fixed_rng) ==
+  check(ref_key_method(0, create_req.data(), create_req.size(), same_class_blob, fixed_rng) ==
             kReturnSuccess,
         "create second ref-key in same protection class succeeds");
   const auto same_class_wrong_key_dec =
       make_dict({{"o", der_str("od")}, {"rk", same_class_blob}, {"d", cipher_der}});
   std::vector<uint8_t> out;
-  check(ref_key_method(test_root(), 0, same_class_wrong_key_dec.data(), same_class_wrong_key_dec.size(), out) ==
+  check(ref_key_method(0, same_class_wrong_key_dec.data(), same_class_wrong_key_dec.size(), out) ==
             kReturnDecodeError,
         "decrypt with different ref-key of same class is rejected with kReturnDecodeError");
 
   const auto wrong_key_dec = make_dict({{"o", der_str("od")}, {"rk", blob2}, {"d", cipher_der}});
-  check(ref_key_method(test_root(), 0, wrong_key_dec.data(), wrong_key_dec.size(), out) == kReturnDecodeError,
+  check(ref_key_method(0, wrong_key_dec.data(), wrong_key_dec.size(), out) == kReturnDecodeError,
         "decrypt with different ref-key of different class is rejected with kReturnDecodeError");
 
   // Tamper key_class inside ciphertext envelope
   if (cipher_ok) {
     auto tampered_cipher = cipher_der;
-    // Envelope starts right after OCTET STRING tag+len; byte +8..+11 of the SEAL envelope is key_class
+    // Envelope starts right after OCTET STRING tag+len; byte +4..+7 of envelope is key_class
     const size_t env_off = static_cast<size_t>(cipher_inner.data - cipher_der.data());
-    tampered_cipher[env_off + 8] ^= 0x01;
+    tampered_cipher[env_off + 4] ^= 0x01;
     const auto class_mismatch_dec =
         make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", tampered_cipher}});
-    check(ref_key_method(test_root(), 0, class_mismatch_dec.data(), class_mismatch_dec.size(), out) ==
+    check(ref_key_method(0, class_mismatch_dec.data(), class_mismatch_dec.size(), out) ==
               kReturnDecodeError,
           "class mismatch in ciphertext envelope is rejected with kReturnDecodeError");
-
-    // 篡改密文体一字节：SEP 认证封包的 MAC 校验失败。
-    auto body_tampered = cipher_der;
-    body_tampered[env_off + idroid::sep::kSealedHeader + 1] ^= 0x01;
-    const auto body_tampered_dec =
-        make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", body_tampered}});
-    check(ref_key_method(test_root(), 0, body_tampered_dec.data(), body_tampered_dec.size(), out) ==
-              kReturnDecodeError,
-          "tampered ciphertext body is rejected with kReturnDecodeError");
-
-    // 换设备根：封包由另一台设备根签发，解封失败。
-    {
-      uint8_t other_seed[32];
-      for (int i = 0; i < 32; ++i) other_seed[i] = static_cast<uint8_t>(0x90 + i);
-      idroid::sep::RootKeys other;
-      idroid::sep::derive_root(other_seed, other);
-      check(ref_key_method(other, 0, dec_req.data(), dec_req.size(), out) == kReturnDecodeError,
-            "ciphertext from another device root is rejected");
-    }
-
-    // 旧版 IDRC 纯标记密文（升级前写入的数据）：仍可读。
-    {
-      uint8_t key_id[kRefKeyIdSize] = {};
-      DerView rk_inner2, id_der2, id_bytes2;
-      if (dict_find({blob.data(), blob.size()}, "rk", rk_inner2) &&
-          dict_find(rk_inner2, "id", id_der2) &&
-          read_exact_tlv(id_der2, kTagOctet, id_bytes2) && id_bytes2.len == kRefKeyIdFieldSize)
-        memcpy(key_id, id_bytes2.data + 4, kRefKeyIdSize);
-      std::vector<uint8_t> legacy(kLegacyCipherHeaderSize + plaintext.size());
-      memcpy(legacy.data(), &kLegacyCipherMagic, 4);
-      const uint32_t cls32 = 10;
-      memcpy(legacy.data() + 4, &cls32, 4);
-      memcpy(legacy.data() + 8, key_id, kRefKeyIdSize);
-      memcpy(legacy.data() + kLegacyCipherHeaderSize, plaintext.data(), plaintext.size());
-      const auto legacy_dec = make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", der_data(legacy)}});
-      check(ref_key_method(test_root(), 0, legacy_dec.data(), legacy_dec.size(), out) ==
-                    kReturnSuccess &&
-                read_exact_tlv({out.data(), out.size()}, kTagOctet, recovered) &&
-                recovered.len == plaintext.size() &&
-                memcmp(recovered.data, plaintext.data(), plaintext.size()) == 0,
-            "legacy IDRC envelope still decrypts");
-    }
   }
 
   // Tamper ref-key magic
@@ -243,7 +202,7 @@ int main() {
     }
   }
   const auto bad_blob_dec = make_dict({{"o", der_str("od")}, {"rk", tampered_blob}, {"d", cipher_der}});
-  check(ref_key_method(test_root(), 0, bad_blob_dec.data(), bad_blob_dec.size(), out) == kReturnDecodeError,
+  check(ref_key_method(0, bad_blob_dec.data(), bad_blob_dec.size(), out) == kReturnDecodeError,
         "tampered ref-key blob magic is rejected");
 
   // 4. create-and-encrypt (ocwe) and create-and-wrap (ocww): SEQUENCE([OCTET(cipher), OCTET(blob)])
@@ -256,7 +215,7 @@ int main() {
         {"d", der_data(symkey)},
     });
     std::vector<uint8_t> seq_out;
-    check(ref_key_method(test_root(), 0, req.data(), req.size(), seq_out, fixed_rng) == kReturnSuccess,
+    check(ref_key_method(0, req.data(), req.size(), seq_out, fixed_rng) == kReturnSuccess,
           "combined create-and-crypt succeeds");
     DerView seq_body, c_val, b_val;
     uint8_t t1 = 0, t2 = 0;
@@ -270,7 +229,7 @@ int main() {
       std::vector<uint8_t> got_blob(b_val.data, b_val.data + b_val.len);
       std::vector<uint8_t> got_cipher(c_val.data, c_val.data + c_val.len);
       const auto dec = make_dict({{"o", der_str("od")}, {"rk", got_blob}, {"d", got_cipher}});
-      check(ref_key_method(test_root(), 0, dec.data(), dec.size(), out) == kReturnSuccess &&
+      check(ref_key_method(0, dec.data(), dec.size(), out) == kReturnSuccess &&
                 read_exact_tlv({out.data(), out.size()}, kTagOctet, recovered) &&
                 recovered.len == symkey.size() &&
                 memcmp(recovered.data, symkey.data(), symkey.size()) == 0,
@@ -280,7 +239,7 @@ int main() {
 
   // 5. Delete (odel)
   const auto del_req = make_dict({{"o", der_str("odel")}, {"rk", blob}});
-  check(ref_key_method(test_root(), 0, del_req.data(), del_req.size(), out) == kReturnSuccess && out.empty(),
+  check(ref_key_method(0, del_req.data(), del_req.size(), out) == kReturnSuccess && out.empty(),
         "delete with empty-flag ACL succeeds");
 
   // 5a. An operation this model does not implement: refused as before, and the name comes back
@@ -290,8 +249,8 @@ int main() {
     const auto unknown_req = make_dict({{"o", der_str("ob")}});
     std::vector<uint8_t> unknown_out;
     std::string unknown_op;
-    check(ref_key_method(test_root(), 0, unknown_req.data(), unknown_req.size(), unknown_out, fixed_rng, false, true,
-                         nullptr, 0, &unknown_op) == kReturnUnsupported && unknown_out.empty(),
+    check(ref_key_method(0, unknown_req.data(), unknown_req.size(), unknown_out, fixed_rng, nullptr,
+                         &unknown_op) == kReturnUnsupported && unknown_out.empty(),
           "an unimplemented operation is still refused with kReturnUnsupported");
     check(unknown_op == "ob", "the refused operation's name is reported back");
   }
@@ -301,12 +260,11 @@ int main() {
   {
     std::vector<uint8_t> known_out;
     std::string known_op;
-    check(ref_key_method(test_root(), 0, del_req.data(), del_req.size(), known_out, fixed_rng, false, true,
-                         nullptr, 0, &known_op) ==
+    check(ref_key_method(0, del_req.data(), del_req.size(), known_out, fixed_rng, nullptr, &known_op) ==
                   kReturnSuccess &&
               known_op.empty(),
           "a modelled operation reports no unimplemented name");
-    check(ref_key_method(test_root(), 0, del_req.data(), del_req.size(), known_out) == kReturnSuccess,
+    check(ref_key_method(0, del_req.data(), del_req.size(), known_out) == kReturnSuccess,
           "a caller that passes no name is unaffected");
   }
 
@@ -316,8 +274,7 @@ int main() {
     const auto odd_req = make_dict({{"o", der_str("o\nb")}});
     std::vector<uint8_t> odd_out;
     std::string odd_op;
-    check(ref_key_method(test_root(), 0, odd_req.data(), odd_req.size(), odd_out, fixed_rng, false, true,
-                         nullptr, 0, &odd_op) ==
+    check(ref_key_method(0, odd_req.data(), odd_req.size(), odd_out, fixed_rng, nullptr, &odd_op) ==
                   kReturnUnsupported &&
               odd_op == "o\nb",
           "the name is reported as it arrived");
@@ -338,7 +295,7 @@ int main() {
         {"ed", wrapped_ed},
     });
     std::vector<uint8_t> apple_blob, c, p;
-    check(ref_key_method(test_root(), 0, req.data(), req.size(), apple_blob, fixed_rng) == kReturnSuccess,
+    check(ref_key_method(0, req.data(), req.size(), apple_blob, fixed_rng) == kReturnSuccess,
           "create ref-key with OCTET-wrapped ed and 0x01 bool succeeds");
     DerView got_ed2;
     check(dict_find({apple_blob.data(), apple_blob.size()}, "ed", got_ed2) &&
@@ -346,10 +303,10 @@ int main() {
               memcmp(got_ed2.data, wrapped_ed.data(), wrapped_ed.size()) == 0,
           "ref-key blob preserves OCTET-wrapped external_data verbatim");
     const auto enc2 = make_dict({{"o", der_str("oe")}, {"rk", apple_blob}, {"d", der_data(symkey)}});
-    check(ref_key_method(test_root(), 0, enc2.data(), enc2.size(), c) == kReturnSuccess,
+    check(ref_key_method(0, enc2.data(), enc2.size(), c) == kReturnSuccess,
           "encrypt with OCTET-wrapped ed and 0x01 bool succeeds");
     const auto dec2 = make_dict({{"o", der_str("od")}, {"rk", apple_blob}, {"d", c}});
-    check(ref_key_method(test_root(), 0, dec2.data(), dec2.size(), p) == kReturnSuccess &&
+    check(ref_key_method(0, dec2.data(), dec2.size(), p) == kReturnSuccess &&
               read_exact_tlv({p.data(), p.size()}, kTagOctet, recovered) &&
               recovered.len == symkey.size() && memcmp(recovered.data, symkey.data(), symkey.size()) == 0,
           "decrypt with OCTET-wrapped ed and 0x01 bool recovers plaintext");
@@ -359,7 +316,7 @@ int main() {
         {"kt", der_num(0)},
         {"ed", der_data(make_ed_with_acl(make_dict({{"dacl", make_dict({{"cup", apple_true}})}})))},
     });
-    check(ref_key_method(test_root(), 0, bio_wrapped_req.data(), bio_wrapped_req.size(), out, fixed_rng) ==
+    check(ref_key_method(0, bio_wrapped_req.data(), bio_wrapped_req.size(), out, fixed_rng) ==
               kReturnPolicyError,
           "OCTET-wrapped passcode ACL is still refused");
   }
@@ -372,7 +329,7 @@ int main() {
       {"kt", der_num(0)},
       {"ed", ed_empty},
   });
-  check(ref_key_method(test_root(), 0, akpu_req.data(), akpu_req.size(), out, fixed_rng) == kReturnNotFound,
+  check(ref_key_method(0, akpu_req.data(), akpu_req.size(), out, fixed_rng) == kReturnNotFound,
         "key_class_akpu (WhenPasscodeSetThisDeviceOnly) is refused");
 
   const auto akpu_gen_req = make_dict({
@@ -381,7 +338,7 @@ int main() {
       {"kt", der_num(0)},
       {"ed", ed_empty},
   });
-  check(ref_key_method(test_root(), 0, akpu_gen_req.data(), akpu_gen_req.size(), out, fixed_rng) ==
+  check(ref_key_method(0, akpu_gen_req.data(), akpu_gen_req.size(), out, fixed_rng) ==
             kReturnNotFound,
         "key_class_akpu with generation bit is refused");
 
@@ -393,11 +350,6 @@ int main() {
   const auto cpo_acl = make_dict({
       {"oe", der_bool(true)},
       {"od", make_dict({{"cpo", der_str("DeviceOwnerAuthentication")}})},
-      {"odel", der_bool(true)},
-  });
-  const auto cpo_passcode_acl = make_dict({
-      {"oe", der_bool(true)},
-      {"od", make_dict({{"cpo", der_str("DevicePasscode")}})},
       {"odel", der_bool(true)},
   });
   const auto bio_acl = make_dict({
@@ -417,7 +369,7 @@ int main() {
   });
   const auto unknown_op_acl = make_dict({
       {"dacl", der_bool(true)},
-      {"ozz", der_bool(true)},
+      {"osgn", der_bool(true)},
   });
   const auto prp_acl = make_dict({
       {"dacl", der_bool(true)},
@@ -429,7 +381,6 @@ int main() {
   for (const auto& [label, acl] : std::vector<std::pair<const char*, std::vector<uint8_t>>>{
            {"passcode (cup)", cup_acl},
            {"user-presence policy (cpo)", cpo_acl},
-           {"device-passcode policy (cpo)", cpo_passcode_acl},
            {"biometry (cbio)", bio_acl},
            {"companion (cob)", cob_acl},
            {"protected delete (odel)", odel_cup_acl},
@@ -444,7 +395,7 @@ int main() {
         {"kt", der_num(0)},
         {"ed", make_ed_with_acl(acl)},
     });
-    const int32_t r = ref_key_method(test_root(), 0, req.data(), req.size(), out, fixed_rng);
+    const int32_t r = ref_key_method(0, req.data(), req.size(), out, fixed_rng);
     std::string msg = std::string("refuse create for ") + label;
     check(r == kReturnPolicyError, msg.c_str());
   }
@@ -461,13 +412,13 @@ int main() {
         {"ed", make_ed_with_acl(acl)},
     });
     std::string msg = std::string("allow create for ") + label;
-    check(ref_key_method(test_root(), 0, req.data(), req.size(), out, fixed_rng) == kReturnSuccess, msg.c_str());
+    check(ref_key_method(0, req.data(), req.size(), out, fixed_rng) == kReturnSuccess, msg.c_str());
   }
 
   // Non-symmetric key types (anything other than kKeyTypeSym = 0) return kReturnUnsupported.
-  for (int64_t bad_kt : {int64_t{-1}, int64_t{1}, int64_t{6}, int64_t{9}}) {
+  for (int64_t bad_kt : {int64_t{-1}, int64_t{1}, int64_t{4}}) {
     const auto kt_create = make_dict({{"o", der_str("oc")}, {"bc", der_num(13)}, {"kt", der_num(bad_kt)}});
-    check(ref_key_method(test_root(), 0, kt_create.data(), kt_create.size(), out, fixed_rng) == kReturnUnsupported,
+    check(ref_key_method(0, kt_create.data(), kt_create.size(), out, fixed_rng) == kReturnUnsupported,
           "non-symmetric key_type create returns kReturnUnsupported");
     const auto kt_ocwe = make_dict({
         {"o", der_str("ocwe")},
@@ -475,7 +426,7 @@ int main() {
         {"kt", der_num(bad_kt)},
         {"d", der_data(symkey)},
     });
-    check(ref_key_method(test_root(), 0, kt_ocwe.data(), kt_ocwe.size(), out, fixed_rng) == kReturnUnsupported,
+    check(ref_key_method(0, kt_ocwe.data(), kt_ocwe.size(), out, fixed_rng) == kReturnUnsupported,
           "non-symmetric key_type ocwe returns kReturnUnsupported");
   }
 
@@ -494,38 +445,31 @@ int main() {
     };
     uint8_t fake_id_raw[kRefKeyIdSize];
     memset(fake_id_raw, 0x33, sizeof fake_id_raw);
-    auto bio_blob = craft_blob(10, make_ed_with_acl(bio_acl), 0x33);
+    auto bio_ed = make_ed_with_acl(bio_acl);
+    auto bio_blob = craft_blob(10, bio_ed, 0x33);
     std::vector<uint8_t> c;
-    seal_payload(test_root(), 10, fake_id_raw, {symkey.data(), symkey.size()}, c);
+    seal_payload(0, 10, fake_id_raw, {bio_ed.data(), bio_ed.size()}, {symkey.data(), symkey.size()},
+                 c, fixed_rng);
     const auto bio_dec = make_dict({{"o", der_str("od")}, {"rk", bio_blob}, {"d", c}});
-    check(ref_key_method(test_root(), 0, bio_dec.data(), bio_dec.size(), out) == kReturnPolicyError,
+    check(ref_key_method(0, bio_dec.data(), bio_dec.size(), out) == kReturnPolicyError,
           "decrypt on biometric-ACL blob is refused with kReturnPolicyError");
 
     auto odel_prot_blob = craft_blob(10, make_ed_with_acl(odel_cup_acl), 0x34);
     const auto prot_del = make_dict({{"o", der_str("odel")}, {"rk", odel_prot_blob}});
-    check(ref_key_method(test_root(), 0, prot_del.data(), prot_del.size(), out) == kReturnPolicyError,
+    check(ref_key_method(0, prot_del.data(), prot_del.size(), out) == kReturnPolicyError,
           "delete on protected-odel blob is refused with kReturnPolicyError");
 
-    const auto oe_plus_unknown_acl = make_dict({{"oe", der_bool(true)}, {"ozz", der_bool(true)}});
+    const auto oe_plus_unknown_acl = make_dict({{"oe", der_bool(true)}, {"osgn", der_bool(true)}});
     auto unknown_blob = craft_blob(10, make_ed_with_acl(oe_plus_unknown_acl), 0x37);
     const auto unknown_enc =
         make_dict({{"o", der_str("oe")}, {"rk", unknown_blob}, {"d", der_data(symkey)}});
-    check(ref_key_method(test_root(), 0, unknown_enc.data(), unknown_enc.size(), out) == kReturnPolicyError,
+    check(ref_key_method(0, unknown_enc.data(), unknown_enc.size(), out) == kReturnPolicyError,
           "encrypt on blob with unsupported ACL entry is refused with kReturnPolicyError");
 
     auto cup_blob = craft_blob(10, make_ed_with_acl(cup_acl), 0x38);
     const auto cup_enc = make_dict({{"o", der_str("oe")}, {"rk", cup_blob}, {"d", der_data(symkey)}});
-    check(ref_key_method(test_root(), 0, cup_enc.data(), cup_enc.size(), out) == kReturnSuccess,
-          "encrypt follows oe and is not blocked by od's passcode constraint");
-    {
-      uint8_t cup_id_raw[kRefKeyIdSize];
-      memset(cup_id_raw, 0x38, sizeof cup_id_raw);
-      std::vector<uint8_t> cup_cipher;
-      seal_payload(test_root(), 10, cup_id_raw, {symkey.data(), symkey.size()}, cup_cipher);
-      const auto cup_dec = make_dict({{"o", der_str("od")}, {"rk", cup_blob}, {"d", cup_cipher}});
-      check(ref_key_method(test_root(), 0, cup_dec.data(), cup_dec.size(), out) == kReturnPolicyError,
-            "decrypt on cup-protected ACL is refused while no passcode is set");
-    }
+    check(ref_key_method(0, cup_enc.data(), cup_enc.size(), out) == kReturnPolicyError,
+          "encrypt on blob with passcode-protected decrypt ACL is refused with kReturnPolicyError");
 
     const auto od_only_ed = make_ed_with_acl(make_dict({{"od", der_bool(true)}}));
     for (const char* op : {"ocwe", "ocww"}) {
@@ -536,13 +480,13 @@ int main() {
           {"ed", od_only_ed},
           {"d", der_data(symkey)},
       });
-      check(ref_key_method(test_root(), 0, req.data(), req.size(), out, fixed_rng) == kReturnPolicyError,
+      check(ref_key_method(0, req.data(), req.size(), out, fixed_rng) == kReturnPolicyError,
             "combined create-and-crypt refuses ACL lacking oe permission");
     }
 
     auto prp_only_blob = craft_blob(10, make_ed_with_acl(prp_only_false_acl), 0x3a);
     const auto prp_only_del = make_dict({{"o", der_str("odel")}, {"rk", prp_only_blob}});
-    check(ref_key_method(test_root(), 0, prp_only_del.data(), prp_only_del.size(), out) == kReturnPolicyError,
+    check(ref_key_method(0, prp_only_del.data(), prp_only_del.size(), out) == kReturnPolicyError,
           "delete on prp-only false ACL blob is refused with kReturnPolicyError");
 
     {
@@ -551,23 +495,24 @@ int main() {
       memset(oe_id_raw, 0x3b, sizeof oe_id_raw);
       auto prp_oe_blob = craft_blob(10, prp_oe_ed, 0x3b);
       std::vector<uint8_t> oe_c;
-      seal_payload(test_root(), 10, oe_id_raw, {symkey.data(), symkey.size()}, oe_c);
+      seal_payload(0, 10, oe_id_raw, {prp_oe_ed.data(), prp_oe_ed.size()},
+                   {symkey.data(), symkey.size()}, oe_c, fixed_rng);
       const auto prp_oe_enc = make_dict({{"o", der_str("oe")}, {"rk", prp_oe_blob}, {"d", der_data(symkey)}});
-      check(ref_key_method(test_root(), 0, prp_oe_enc.data(), prp_oe_enc.size(), out) == kReturnSuccess,
+      check(ref_key_method(0, prp_oe_enc.data(), prp_oe_enc.size(), out) == kReturnSuccess,
             "encrypt succeeds when ACL has prp: false and oe: true");
       const auto prp_oe_dec = make_dict({{"o", der_str("od")}, {"rk", prp_oe_blob}, {"d", oe_c}});
-      check(ref_key_method(test_root(), 0, prp_oe_dec.data(), prp_oe_dec.size(), out) == kReturnPolicyError,
+      check(ref_key_method(0, prp_oe_dec.data(), prp_oe_dec.size(), out) == kReturnPolicyError,
             "decrypt fails when ACL has prp: false and oe: true without od or dacl");
     }
 
     auto akpu_blob = craft_blob(kKeyClassAkpu, ed_empty, 0x35);
     const auto akpu_del = make_dict({{"o", der_str("odel")}, {"rk", akpu_blob}});
-    check(ref_key_method(test_root(), 0, akpu_del.data(), akpu_del.size(), out) == kReturnNotFound,
+    check(ref_key_method(0, akpu_del.data(), akpu_del.size(), out) == kReturnNotFound,
           "delete on akpu blob is refused with kReturnNotFound");
 
-    auto ec_blob = craft_blob(10, ed_empty, 0x39, 6);
+    auto ec_blob = craft_blob(10, ed_empty, 0x39, 4);
     const auto ec_del = make_dict({{"o", der_str("odel")}, {"rk", ec_blob}});
-    check(ref_key_method(test_root(), 0, ec_del.data(), ec_del.size(), out) == kReturnUnsupported,
+    check(ref_key_method(0, ec_del.data(), ec_del.size(), out) == kReturnUnsupported,
           "delete on non-symmetric key_type blob returns kReturnUnsupported");
 
     for (int64_t bad_cls : {int64_t{-1}, int64_t{0x100000000ll}}) {
@@ -576,91 +521,14 @@ int main() {
           {"bc", der_num(bad_cls)},
           {"kt", der_num(0)},
       });
-      check(ref_key_method(test_root(), 0, bad_cls_create.data(), bad_cls_create.size(), out, fixed_rng) ==
+      check(ref_key_method(0, bad_cls_create.data(), bad_cls_create.size(), out, fixed_rng) ==
                 kReturnBadArgument,
             "out-of-range key_class in create returns kReturnBadArgument");
       auto bad_cls_blob = craft_blob(bad_cls, ed_empty, 0x36);
       const auto bad_cls_del = make_dict({{"o", der_str("odel")}, {"rk", bad_cls_blob}});
-      check(ref_key_method(test_root(), 0, bad_cls_del.data(), bad_cls_del.size(), out) == kReturnDecodeError,
+      check(ref_key_method(0, bad_cls_del.data(), bad_cls_del.size(), out) == kReturnDecodeError,
             "out-of-range key_class in ref-key blob returns kReturnDecodeError");
     }
-  }
-
-  // 6c. Passcode-backed ACL constraints (cup / cpo DeviceOwnerAuthentication) become usable
-  //     once a passcode is set and the keybag is unlocked; locked or passcode-less devices
-  //     refuse them; biometric/companion/app-password constraints stay refused.
-  {
-    auto create_acl = [&](const std::vector<uint8_t>& acl, bool set, bool unlocked,
-                          std::vector<uint8_t>& blob_out) {
-      const auto req = make_dict({
-          {"o", der_str("oc")},
-          {"bc", der_num(10)},
-          {"kt", der_num(0)},
-          {"ed", make_ed_with_acl(acl)},
-      });
-      return ref_key_method(test_root(), 0, req.data(), req.size(), blob_out, fixed_rng, set, unlocked);
-    };
-    const std::vector<uint8_t> symkey2 = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6};
-    for (const auto& [label, acl] : std::vector<std::pair<const char*, std::vector<uint8_t>>>{
-             {"cup", cup_acl},
-             {"cpo (DeviceOwnerAuthentication)", cpo_acl},
-             {"cpo (DevicePasscode)", cpo_passcode_acl}}) {
-      std::vector<uint8_t> blob;
-      check(create_acl(acl, true, true, blob) == kReturnSuccess,
-            (std::string("create succeeds for ") + label + " while unlocked").c_str());
-      check(create_acl(acl, false, true, out) == kReturnPolicyError,
-            (std::string("create refused without passcode for ") + label).c_str());
-      check(create_acl(acl, true, false, out) == kReturnPolicyError,
-            (std::string("create refused while locked for ") + label).c_str());
-      const auto enc = make_dict({{"o", der_str("oe")}, {"rk", blob}, {"d", der_data(symkey2)}});
-      std::vector<uint8_t> cipher;
-      check(ref_key_method(test_root(), 0, enc.data(), enc.size(), cipher, fixed_rng, true, true) ==
-                kReturnSuccess,
-            (std::string("encrypt succeeds for ") + label + " while unlocked").c_str());
-      const auto dec = make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", cipher}});
-      DerView recovered;
-      check(ref_key_method(test_root(), 0, dec.data(), dec.size(), out, fixed_rng, true, true) ==
-                    kReturnSuccess &&
-                read_exact_tlv({out.data(), out.size()}, kTagOctet, recovered) &&
-                recovered.len == symkey2.size() &&
-                memcmp(recovered.data, symkey2.data(), symkey2.size()) == 0,
-            (std::string("decrypt round-trips for ") + label + " while unlocked").c_str());
-      check(ref_key_method(test_root(), 0, dec.data(), dec.size(), out, fixed_rng, true, false) ==
-                kReturnPolicyError,
-            (std::string("decrypt refused while locked for ") + label).c_str());
-      const auto del = make_dict({{"o", der_str("odel")}, {"rk", blob}});
-      check(ref_key_method(test_root(), 0, del.data(), del.size(), out, fixed_rng, true, true) ==
-                kReturnSuccess,
-            (std::string("delete succeeds for ") + label + " while unlocked").c_str());
-      // odel 本身是无约束的 BOOLEAN true：锁屏状态不阻止删除。
-      check(ref_key_method(test_root(), 0, del.data(), del.size(), out, fixed_rng, true, false) ==
-                kReturnSuccess,
-            (std::string("unconstrained delete still allowed while locked for ") + label).c_str());
-    }
-    // odel 带 cup 约束：解锁时允许删除，锁屏时拒绝。
-    {
-      std::vector<uint8_t> blob;
-      check(create_acl(odel_cup_acl, true, true, blob) == kReturnSuccess,
-            "create succeeds for odel cup constraint while unlocked");
-      const auto del = make_dict({{"o", der_str("odel")}, {"rk", blob}});
-      check(ref_key_method(test_root(), 0, del.data(), del.size(), out, fixed_rng, true, false) ==
-                kReturnPolicyError,
-            "delete refused by cup constraint while locked");
-      check(ref_key_method(test_root(), 0, del.data(), del.size(), out, fixed_rng, true, true) ==
-                kReturnSuccess,
-            "delete allowed by cup constraint once unlocked");
-    }
-    const auto bio_policy = make_dict({
-        {"oe", der_bool(true)},
-        {"od", make_dict({{"cpo", der_str("DeviceOwnerAuthenticationWithBiometrics")}})},
-        {"odel", der_bool(true)},
-    });
-    check(create_acl(bio_policy, true, true, out) == kReturnPolicyError,
-          "DeviceOwnerAuthenticationWithBiometrics stays refused with passcode unlocked");
-    check(create_acl(bio_acl, true, true, out) == kReturnPolicyError,
-          "biometric ACL stays refused with passcode unlocked");
-    check(create_acl(cob_acl, true, true, out) == kReturnPolicyError,
-          "companion ACL stays refused with passcode unlocked");
   }
 
   // 6b. Duplicate DER keys and conflicting "ed"/"ad" aliases are rejected at every layer
@@ -671,7 +539,7 @@ int main() {
         {"bc", der_num(10)},
         {"kt", der_num(0)},
     });
-    check(ref_key_method(test_root(), 0, dup_req.data(), dup_req.size(), out, fixed_rng) == kReturnBadArgument,
+    check(ref_key_method(0, dup_req.data(), dup_req.size(), out, fixed_rng) == kReturnBadArgument,
           "duplicate key in outer request returns kReturnBadArgument");
 
     const auto dup_ed = make_dict({
@@ -684,7 +552,7 @@ int main() {
         {"kt", der_num(0)},
         {"ed", dup_ed},
     });
-    check(ref_key_method(test_root(), 0, dup_ed_req.data(), dup_ed_req.size(), out, fixed_rng) ==
+    check(ref_key_method(0, dup_ed_req.data(), dup_ed_req.size(), out, fixed_rng) ==
               kReturnPolicyInvalid,
           "duplicate key in external_data returns kReturnPolicyInvalid");
 
@@ -698,7 +566,7 @@ int main() {
         {"kt", der_num(0)},
         {"ed", make_ed_with_acl(dup_acl)},
     });
-    check(ref_key_method(test_root(), 0, dup_acl_req.data(), dup_acl_req.size(), out, fixed_rng) ==
+    check(ref_key_method(0, dup_acl_req.data(), dup_acl_req.size(), out, fixed_rng) ==
               kReturnPolicyInvalid,
           "duplicate key in acl dict returns kReturnPolicyInvalid");
 
@@ -709,7 +577,7 @@ int main() {
         {"ed", ed_empty},
         {"ad", ed_empty},
     });
-    check(ref_key_method(test_root(), 0, both_ed_ad_req.data(), both_ed_ad_req.size(), out, fixed_rng) ==
+    check(ref_key_method(0, both_ed_ad_req.data(), both_ed_ad_req.size(), out, fixed_rng) ==
               kReturnBadArgument,
           "conflicting ed and ad in create returns kReturnBadArgument");
 
@@ -723,7 +591,7 @@ int main() {
                                 {"id", der_data(std::vector<uint8_t>(fake_id, fake_id + sizeof fake_id))}});
     auto dup_rk_blob = make_dict({{"rk", dup_inner}});
     const auto dup_rk_del = make_dict({{"o", der_str("odel")}, {"rk", dup_rk_blob}});
-    check(ref_key_method(test_root(), 0, dup_rk_del.data(), dup_rk_del.size(), out) == kReturnDecodeError,
+    check(ref_key_method(0, dup_rk_del.data(), dup_rk_del.size(), out) == kReturnDecodeError,
           "duplicate key in ref-key inner rk returns kReturnDecodeError");
 
     auto ok_inner = make_dict({{"bc", der_num(10)},
@@ -732,7 +600,7 @@ int main() {
                                {"id", der_data(std::vector<uint8_t>(fake_id, fake_id + sizeof fake_id))}});
     auto conflict_blob = make_dict({{"rk", ok_inner}, {"ed", ed_empty}, {"ad", ed_empty}});
     const auto conflict_del = make_dict({{"o", der_str("odel")}, {"rk", conflict_blob}});
-    check(ref_key_method(test_root(), 0, conflict_del.data(), conflict_del.size(), out) == kReturnDecodeError,
+    check(ref_key_method(0, conflict_del.data(), conflict_del.size(), out) == kReturnDecodeError,
           "conflicting ed and ad in ref-key blob returns kReturnDecodeError");
 
     // Missing or unsupported kv version in inner rk is rejected
@@ -740,7 +608,7 @@ int main() {
                                   {"kt", der_num(0)},
                                   {"id", der_data(std::vector<uint8_t>(fake_id, fake_id + sizeof fake_id))}});
     auto no_kv_del = make_dict({{"o", der_str("odel")}, {"rk", make_dict({{"rk", no_kv_inner}})}});
-    check(ref_key_method(test_root(), 0, no_kv_del.data(), no_kv_del.size(), out) == kReturnDecodeError,
+    check(ref_key_method(0, no_kv_del.data(), no_kv_del.size(), out) == kReturnDecodeError,
           "ref-key blob missing kv returns kReturnDecodeError");
 
     for (int64_t bad_kv : {int64_t{0}, int64_t{2}}) {
@@ -750,7 +618,7 @@ int main() {
                      {"kv", der_num(bad_kv)},
                      {"id", der_data(std::vector<uint8_t>(fake_id, fake_id + sizeof fake_id))}});
       auto bad_kv_del = make_dict({{"o", der_str("odel")}, {"rk", make_dict({{"rk", bad_kv_inner}})}});
-      check(ref_key_method(test_root(), 0, bad_kv_del.data(), bad_kv_del.size(), out) == kReturnDecodeError,
+      check(ref_key_method(0, bad_kv_del.data(), bad_kv_del.size(), out) == kReturnDecodeError,
             "ref-key blob with unsupported kv returns kReturnDecodeError");
     }
 
@@ -774,10 +642,10 @@ int main() {
       return req;
     };
     const auto max_ok_req = make_sized_create(kMaxDictEntries);
-    check(ref_key_method(test_root(), 0, max_ok_req.data(), max_ok_req.size(), out, fixed_rng) == kReturnSuccess,
+    check(ref_key_method(0, max_ok_req.data(), max_ok_req.size(), out, fixed_rng) == kReturnSuccess,
           "valid create DER dict at kMaxDictEntries (64) succeeds");
     const auto oversized_req = make_sized_create(kMaxDictEntries + 1);
-    check(ref_key_method(test_root(), 0, oversized_req.data(), oversized_req.size(), out, fixed_rng) ==
+    check(ref_key_method(0, oversized_req.data(), oversized_req.size(), out, fixed_rng) ==
               kReturnBadArgument,
           "valid create DER dict above kMaxDictEntries (65) returns kReturnBadArgument");
   }
@@ -786,11 +654,11 @@ int main() {
   bool all_trunc_bad = true;
   for (size_t sz = 0; sz < create_req.size(); ++sz)
     all_trunc_bad =
-        all_trunc_bad && ref_key_method(test_root(), 0, create_req.data(), sz, out, fixed_rng) == kReturnBadArgument;
+        all_trunc_bad && ref_key_method(0, create_req.data(), sz, out, fixed_rng) == kReturnBadArgument;
   check(all_trunc_bad, "every truncated DER request is rejected with kReturnBadArgument");
 
-  const auto unknown_op = make_dict({{"o", der_str("ozz")}});
-  check(ref_key_method(test_root(), 0, unknown_op.data(), unknown_op.size(), out) == kReturnUnsupported,
+  const auto unknown_op = make_dict({{"o", der_str("osgn")}});
+  check(ref_key_method(0, unknown_op.data(), unknown_op.size(), out) == kReturnUnsupported,
         "unknown ref-key operation returns kReturnUnsupported");
 
   const auto bad_ed = make_dict({
@@ -799,460 +667,443 @@ int main() {
       {"kt", der_num(0)},
       {"ed", der_str("not-a-dict")},
   });
-  check(ref_key_method(test_root(), 0, bad_ed.data(), bad_ed.size(), out, fixed_rng) == kReturnPolicyInvalid,
+  check(ref_key_method(0, bad_ed.data(), bad_ed.size(), out, fixed_rng) == kReturnPolicyInvalid,
         "non-dict external_data returns kReturnPolicyInvalid");
 
-  check(ref_key_method(test_root(), 0, create_req.data(), create_req.size(), out, failing_rng) == kReturnError,
+  check(ref_key_method(0, create_req.data(), create_req.size(), out, failing_rng) == kReturnError,
         "RNG failure returns kReturnError");
 
-  // 8. WhenPasscodeSetThisDeviceOnly (akpu) becomes available once a passcode is set.
+  // 8. Official cryptographic test vectors (RFC 3394, RFC 5649, RFC 8439)
   {
-    const auto akpu_create = make_dict({
-        {"o", der_str("oc")},
-        {"bc", der_num(kKeyClassAkpu)},
-        {"kt", der_num(0)},
-        {"ed", ed_empty},
-    });
-    std::vector<uint8_t> akpu_blob;
-    check(ref_key_method(test_root(), 0, akpu_create.data(), akpu_create.size(), out, fixed_rng) ==
-              kReturnNotFound,
-          "akpu ref-key refused while no passcode is set");
-    check(ref_key_method(test_root(), 0, akpu_create.data(), akpu_create.size(), akpu_blob, fixed_rng, true) ==
-              kReturnSuccess,
-          "akpu ref-key allowed once a passcode is set");
-    const auto akpu_enc = make_dict({
-        {"o", der_str("oe")},
-        {"rk", akpu_blob},
-        {"d", der_data(plaintext)},
-    });
-    std::vector<uint8_t> akpu_cipher, akpu_plain;
-    check(ref_key_method(test_root(), 0, akpu_enc.data(), akpu_enc.size(), akpu_cipher, fixed_rng, true) ==
-              kReturnSuccess,
-          "akpu encrypt succeeds with passcode set");
-    const auto akpu_dec = make_dict({
-        {"o", der_str("od")},
-        {"rk", akpu_blob},
-        {"d", akpu_cipher},
-    });
-    check(ref_key_method(test_root(), 0, akpu_dec.data(), akpu_dec.size(), akpu_plain, fixed_rng, true) ==
-                  kReturnSuccess &&
-              read_exact_tlv({akpu_plain.data(), akpu_plain.size()}, kTagOctet, recovered) &&
-              recovered.len == plaintext.size() &&
-              memcmp(recovered.data, plaintext.data(), plaintext.size()) == 0,
-          "akpu decrypt recovers plaintext with passcode set");
-    check(ref_key_method(test_root(), 0, akpu_dec.data(), akpu_dec.size(), akpu_plain, fixed_rng, false) ==
-              kReturnNotFound,
-          "akpu ref-key unavailable again once passcode is removed");
-
-    // 密码已设但 keybag 锁定（重启后首次解锁前 / 锁屏后）：class 12 按策略拒绝。
-    check(ref_key_method(test_root(), 0, akpu_create.data(), akpu_create.size(), out, fixed_rng, true,
-                         false) == kReturnPolicyError,
-          "akpu ref-key refused while passcode set but keybag locked");
-    check(ref_key_method(test_root(), 0, akpu_enc.data(), akpu_enc.size(), akpu_cipher, fixed_rng, true,
-                         false) == kReturnPolicyError,
-          "akpu encrypt refused while keybag locked");
-    check(ref_key_method(test_root(), 0, akpu_dec.data(), akpu_dec.size(), akpu_plain, fixed_rng, true,
-                         false) == kReturnPolicyError,
-          "akpu decrypt refused while keybag locked");
-    // 解锁后恢复可用：同一 blob 仍能解出原明文。
-    check(ref_key_method(test_root(), 0, akpu_dec.data(), akpu_dec.size(), akpu_plain, fixed_rng, true,
-                         true) == kReturnSuccess &&
-              read_exact_tlv({akpu_plain.data(), akpu_plain.size()}, kTagOctet, recovered) &&
-              recovered.len == plaintext.size() &&
-              memcmp(recovered.data, plaintext.data(), plaintext.size()) == 0,
-          "akpu decrypt succeeds again once keybag unlocked");
-  }
-
-  // 8b. akpu 保护类密钥代次：删除密码后旧密文即使用新密码解锁也无法解开。
-  {
-    const auto create = make_dict({
-        {"o", der_str("oc")},
-        {"bc", der_num(kKeyClassAkpu)},
-        {"kt", der_num(0)},
-        {"ed", ed_empty},
-    });
-    std::vector<uint8_t> blob0;
-    check(ref_key_method(test_root(), 0, create.data(), create.size(), blob0, fixed_rng, true,
-                         true, nullptr, 0) == kReturnSuccess,
-          "epoch: create akpu ref-key");
-    const auto enc = make_dict({{"o", der_str("oe")}, {"rk", blob0}, {"d", der_data(plaintext)}});
-    std::vector<uint8_t> cipher0;
-    check(ref_key_method(test_root(), 0, enc.data(), enc.size(), cipher0, fixed_rng, true, true,
-                         nullptr, 0) == kReturnSuccess,
-          "epoch: encrypt under generation 0");
-    const auto dec = make_dict({{"o", der_str("od")}, {"rk", blob0}, {"d", cipher0}});
-    std::vector<uint8_t> plain_out;
-    check(ref_key_method(test_root(), 0, dec.data(), dec.size(), plain_out, fixed_rng, true, true,
-                         nullptr, 1) == kReturnDecodeError,
-          "epoch: old akpu ciphertext refused after passcode removal");
-    // 新代次下创建并加解密正常，且代次 1 的密文在代次 1 可解、在代次 0 不可解。
-    std::vector<uint8_t> blob1;
-    check(ref_key_method(test_root(), 0, create.data(), create.size(), blob1, fixed_rng, true,
-                         true, nullptr, 1) == kReturnSuccess,
-          "epoch: create akpu ref-key under generation 1");
-    const auto enc1 = make_dict({{"o", der_str("oe")}, {"rk", blob1}, {"d", der_data(plaintext)}});
-    std::vector<uint8_t> cipher1;
-    check(ref_key_method(test_root(), 0, enc1.data(), enc1.size(), cipher1, fixed_rng, true, true,
-                         nullptr, 1) == kReturnSuccess,
-          "epoch: encrypt under generation 1");
-    const auto dec1 = make_dict({{"o", der_str("od")}, {"rk", blob1}, {"d", cipher1}});
-    check(ref_key_method(test_root(), 0, dec1.data(), dec1.size(), plain_out, fixed_rng, true, true,
-                         nullptr, 1) == kReturnSuccess &&
-              read_exact_tlv({plain_out.data(), plain_out.size()}, kTagOctet, recovered) &&
-              recovered.len == plaintext.size() &&
-              memcmp(recovered.data, plaintext.data(), plaintext.size()) == 0,
-          "epoch: decrypt under generation 1 recovers plaintext");
-    check(ref_key_method(test_root(), 0, dec1.data(), dec1.size(), plain_out, fixed_rng, true, true,
-                         nullptr, 0) == kReturnDecodeError,
-          "epoch: generation 1 ciphertext refused under generation 0");
-    // 非 akpu 保护类不受代次影响。
-    const auto create10 = make_dict({
-        {"o", der_str("oc")},
-        {"bc", der_num(10)},
-        {"kt", der_num(0)},
-        {"ed", ed_empty},
-    });
-    std::vector<uint8_t> blob10;
-    check(ref_key_method(test_root(), 0, create10.data(), create10.size(), blob10, fixed_rng, true,
-                         true, nullptr, 0) == kReturnSuccess,
-          "epoch: create class 10 ref-key");
-    const auto enc10 = make_dict({{"o", der_str("oe")}, {"rk", blob10}, {"d", der_data(plaintext)}});
-    std::vector<uint8_t> cipher10;
-    check(ref_key_method(test_root(), 0, enc10.data(), enc10.size(), cipher10, fixed_rng, true,
-                         true, nullptr, 0) == kReturnSuccess,
-          "epoch: encrypt class 10 under generation 0");
-    const auto dec10 = make_dict({{"o", der_str("od")}, {"rk", blob10}, {"d", cipher10}});
-    check(ref_key_method(test_root(), 0, dec10.data(), dec10.size(), plain_out, fixed_rng, true,
-                         true, nullptr, 5) == kReturnSuccess,
-          "epoch: non-akpu ciphertext unaffected by akpu generation");
-  }
-
-  // 9. selector 42 packed verify buffer: [count][slot0Len][slot0 padded 4B][optional handle].
-  {
-    VerifySecretRequest vr;
-    std::vector<uint8_t> packed(8 + 8, 0);
-    const uint32_t count1 = 1, len1 = 6;
-    memcpy(packed.data(), &count1, 4);
-    memcpy(packed.data() + 4, &len1, 4);
-    memcpy(packed.data() + 8, "123456", 6);
-    check(parse_verify_request(packed.data(), packed.size(), vr) == kReturnSuccess &&
-              vr.secret.size() == 6 && memcmp(vr.secret.data(), "123456", 6) == 0 &&
-              !vr.has_acm_handle,
-          "verify packed buffer parses a single passcode slot");
-
-    std::vector<uint8_t> packed2 = packed;
-    const uint32_t count2 = 2, len2 = 16;
-    packed2.resize(16);
-    const size_t at = packed2.size();
-    packed2.resize(at + 4 + 16, 0);
-    memcpy(packed2.data(), &count2, 4);
-    memcpy(packed2.data() + at, &len2, 4);
-    for (size_t i = 0; i < 16; ++i) packed2[at + 4 + i] = static_cast<uint8_t>(0xa0 + i);
-    check(parse_verify_request(packed2.data(), packed2.size(), vr) == kReturnSuccess &&
-              vr.has_acm_handle && vr.acm_handle[0] == 0xa0 && vr.acm_handle[15] == 0xaf,
-          "verify packed buffer parses the optional ACM handle");
-
-    check(parse_verify_request(packed.data(), packed.size() - 1, vr) != kReturnSuccess,
-          "verify packed buffer truncated is rejected");
-    std::vector<uint8_t> bad_count = packed;
-    const uint32_t count0 = 0;
-    memcpy(bad_count.data(), &count0, 4);
-    check(parse_verify_request(bad_count.data(), bad_count.size(), vr) != kReturnSuccess,
-          "verify packed buffer with zero slots is rejected");
-    std::vector<uint8_t> huge = packed;
-    const uint32_t huge_len = 129;
-    memcpy(huge.data() + 4, &huge_len, 4);
-    check(parse_verify_request(huge.data(), huge.size(), vr) != kReturnSuccess,
-          "verify packed buffer with oversized slot is rejected");
-  }
-
-  // 6. SEP ref-key registry hooks: create admits key id, delete revokes it and blocks reuse.
-  {
-    struct MockRegistry final : RefKeyRegistry {
-      std::vector<std::vector<uint8_t>> revoked;
-      int registrations = 0;
-      int32_t register_key(const uint8_t id[kRefKeyIdSize]) override {
-        for (const auto& r : revoked)
-          if (memcmp(r.data(), id, kRefKeyIdSize) == 0) return kReturnNotFound;
-        ++registrations;
-        return kReturnSuccess;
-      }
-      int32_t check_key(const uint8_t id[kRefKeyIdSize]) override {
-        for (const auto& r : revoked)
-          if (memcmp(r.data(), id, kRefKeyIdSize) == 0) return kReturnNotFound;
-        return kReturnSuccess;
-      }
-      int32_t revoke_key(const uint8_t id[kRefKeyIdSize]) override {
-        for (const auto& r : revoked)
-          if (memcmp(r.data(), id, kRefKeyIdSize) == 0) return kReturnNotFound;
-        revoked.emplace_back(id, id + kRefKeyIdSize);
-        return kReturnSuccess;
-      }
-    } reg;
-    const auto create = make_dict({
-        {"o", der_str("oc")}, {"bc", der_num(10)}, {"kt", der_num(0)}, {"ed", ed_empty}});
-    g_rng_seed = 0x33;
-    std::vector<uint8_t> rblob;
-    check(ref_key_method(test_root(), 0, create.data(), create.size(), rblob, fixed_rng, false,
-                         true, &reg) == kReturnSuccess &&
-              reg.registrations == 1 && !rblob.empty(),
-          "registry: create registers key id once");
-    ParsedRefKey rk;
-    check(parse_ref_key_blob({rblob.data(), rblob.size()}, rk, false, true) == kReturnSuccess,
-          "registry: parse created ref-key id");
-    const std::vector<uint8_t> msg = {1, 2, 3, 4, 5};
-    const auto renc = make_dict({{"o", der_str("oe")},
-                                 {"rk", rblob},
-                                 {"d", der_data(msg)}});
-    std::vector<uint8_t> rcipher;
-    check(ref_key_method(test_root(), 0, renc.data(), renc.size(), rcipher, fixed_rng, false, true,
-                         &reg) == kReturnSuccess,
-          "registry: encrypt with admitted key succeeds");
-    const auto rdec = make_dict({{"o", der_str("od")}, {"rk", rblob}, {"d", rcipher}});
-    std::vector<uint8_t> rplain;
-    check(ref_key_method(test_root(), 0, rdec.data(), rdec.size(), rplain, fixed_rng, false, true,
-                         &reg) == kReturnSuccess,
-          "registry: decrypt with admitted key succeeds");
-    const auto rdel = make_dict({{"o", der_str("odel")}, {"rk", rblob}});
-    std::vector<uint8_t> rout;
-    check(ref_key_method(test_root(), 0, rdel.data(), rdel.size(), rout, fixed_rng, false, true,
-                         &reg) == kReturnSuccess &&
-              reg.revoked.size() == 1 &&
-              memcmp(reg.revoked[0].data(), rk.key_id, kRefKeyIdSize) == 0,
-          "registry: delete revokes key id");
-    check(ref_key_method(test_root(), 0, rdec.data(), rdec.size(), rout, fixed_rng, false, true,
-                         &reg) == kReturnNotFound,
-          "registry: decrypt after delete returns NotFound");
-    check(ref_key_method(test_root(), 0, renc.data(), renc.size(), rout, fixed_rng, false, true,
-                         &reg) == kReturnNotFound,
-          "registry: encrypt after delete returns NotFound");
-    check(ref_key_method(test_root(), 0, rdel.data(), rdel.size(), rout, fixed_rng, false, true,
-                         &reg) == kReturnNotFound,
-          "registry: second delete returns NotFound");
-    g_rng_seed = 0x33;
-    check(ref_key_method(test_root(), 0, create.data(), create.size(), rout, fixed_rng, false,
-                         true, &reg) == kReturnNotFound,
-          "registry: recreating a revoked key id is refused");
-  }
-
-  // 6.4 Exact selector-43 requests captured from akd/ctkd during Apple Account sign-in
-  //     (tians/iDroid#5670 and #2377): 33-byte osko UIK bump and 132-byte oc kt=4 with ACL.
-  {
-    static const uint8_t captured_osko[] = {
-        0x31, 0x1f, 0x30, 0x09, 0x0c, 0x01, 0x6f, 0x0c, 0x04, 0x6f, 0x73, 0x6b, 0x6f, 0x30, 0x08,
-        0x0c, 0x03, 0x73, 0x6b, 0x6f, 0x02, 0x01, 0x01, 0x30, 0x08, 0x0c, 0x03, 0x73, 0x6b, 0x74,
-        0x02, 0x01, 0x02,
+    // RFC 3394 Section 4.6: Wrap 256 bits of Key Data with a 256-bit KEK
+    const uint8_t kek[32] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
     };
-    std::vector<uint8_t> osko_out;
-    check(ref_key_method(test_root(), 0, captured_osko, sizeof captured_osko, osko_out) ==
-              kReturnSuccess && osko_out.empty(),
-          "capture: 33-byte osko UIK bump succeeds with empty reply");
-
-    static const uint8_t captured_oc_kt4[] = {
-        0x31, 0x81, 0x81,
-        0x30, 0x18, 0x0c, 0x04, 'a', 'c', 'm', 'h', 0x04, 0x10,
-        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
-        0x30, 0x06, 0x0c, 0x02, 'a', 'g', 0x30, 0x00,
-        0x30, 0x07, 0x0c, 0x02, 'b', 'c', 0x02, 0x01, 0x0a,
-        0x30, 0x42, 0x0c, 0x02, 'e', 'd', 0x31, 0x3c, 0x30, 0x3a, 0x0c, 0x03, 'a', 'c', 'l',
-        0x31, 0x33,
-        0x30, 0x08, 0x0c, 0x03, 'o', 'c', 'k', 0x01, 0x01, 0x01,
-        0x30, 0x09, 0x0c, 0x04, 'o', 'd', 'e', 'l', 0x01, 0x01, 0x01,
-        0x30, 0x09, 0x0c, 0x04, 'o', 's', 'g', 'n', 0x01, 0x01, 0x01,
-        0x30, 0x07, 0x0c, 0x02, 'o', 'a', 0x01, 0x01, 0x01,
-        0x30, 0x08, 0x0c, 0x03, 'o', 'k', 'd', 0x01, 0x01, 0x01,
-        0x30, 0x07, 0x0c, 0x02, 'k', 't', 0x02, 0x01, 0x04,
-        0x30, 0x07, 0x0c, 0x01, 'o', 0x0c, 0x02, 'o', 'c',
+    const uint8_t pt[32] = {
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
     };
-    std::vector<uint8_t> ec_blob;
-    check(ref_key_method(test_root(), 0, captured_oc_kt4, sizeof captured_oc_kt4, ec_blob,
-                         fixed_rng) == kReturnSuccess,
-          "capture: 132-byte oc kt=4 with acmh/ag/ACL succeeds");
-    ParsedRefKey captured_rk;
-    check(parse_ref_key_blob({ec_blob.data(), ec_blob.size()}, captured_rk) == kReturnSuccess &&
-              captured_rk.key_type == kKeyTypeEcP256 && captured_rk.key_class == 10 &&
-              captured_rk.pub.len == 32,
-          "capture: created kt=4 blob has class 10, compact pub and kid");
-    DerView inner_rk, kid_der, kid_bytes;
-    check(dict_find({ec_blob.data(), ec_blob.size()}, "rk", inner_rk) &&
-              dict_find(inner_rk, "kid", kid_der) &&
-              read_exact_tlv(kid_der, kTagOctet, kid_bytes) && kid_bytes.len == 16,
-          "capture: blob carries the 16-byte kid field AppleKeyStore.framework reads");
-    std::vector<uint8_t> digest32(32, 0x5a);
-    static const uint8_t captured_oc_no_acl_63[] = {
-        0x31, 0x3d,
-        0x30, 0x18, 0x0c, 0x04, 'a', 'c', 'm', 'h', 0x04, 0x10,
-        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
-        0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
-        0x30, 0x06, 0x0c, 0x02, 'a', 'g', 0x30, 0x00,
-        0x30, 0x07, 0x0c, 0x02, 'b', 'c', 0x02, 0x01, 0x0b,
-        0x30, 0x07, 0x0c, 0x02, 'k', 't', 0x02, 0x01, 0x04,
-        0x30, 0x07, 0x0c, 0x01, 'o', 0x0c, 0x02, 'o', 'c',
+    const uint8_t want[40] = {
+        0x28, 0xc9, 0xf4, 0x04, 0xc4, 0xb8, 0x10, 0xf4, 0xcb, 0xcc, 0xb3, 0x5c, 0xfb, 0x87, 0xf8, 0x26,
+        0x3f, 0x57, 0x86, 0xe2, 0xd8, 0x0e, 0xd3, 0x26, 0xcb, 0xc7, 0xf0, 0xe7, 0x1a, 0x99, 0xf4, 0x3b,
+        0xfb, 0x98, 0x8b, 0x9b, 0x7a, 0x02, 0xdd, 0x21,
     };
-    std::vector<uint8_t> ec_no_acl_blob;
-    check(ref_key_method(test_root(), 0, captured_oc_no_acl_63,
-                         sizeof captured_oc_no_acl_63, ec_no_acl_blob, fixed_rng) ==
-              kReturnSuccess,
-          "capture: 63-byte oc kt=4 class 11 with acmh/ag and no ed succeeds");
-    ParsedRefKey no_acl_rk;
-    check(parse_ref_key_blob({ec_no_acl_blob.data(), ec_no_acl_blob.size()}, no_acl_rk) ==
-              kReturnSuccess &&
-              no_acl_rk.key_type == kKeyTypeEcP256 && no_acl_rk.key_class == 11 &&
-              no_acl_rk.pub.len == 32 && no_acl_rk.ed.len == 0,
-          "capture: no-ACL kt=4 blob keeps class 11, compact pub and empty ed");
-    std::vector<uint8_t> no_acl_sig;
-    const auto no_acl_sign = make_dict({{"o", der_str("osgn")},
-                                        {"rk", ec_no_acl_blob},
-                                        {"d", der_data(digest32)}});
-    check(ref_key_method(test_root(), 0, no_acl_sign.data(), no_acl_sign.size(), no_acl_sig,
-                         fixed_rng) == kReturnSuccess,
-          "capture: osgn on no-ACL kt=4 class 11 key succeeds");
+    std::vector<uint8_t> wrapped, unwrapped;
+    check(crypto::aes256_kw_wrap(kek, pt, sizeof pt, wrapped) && wrapped.size() == sizeof want &&
+              memcmp(wrapped.data(), want, sizeof want) == 0,
+          "RFC 3394 AES-256-KW wrap matches official test vector");
+    check(crypto::aes256_kw_unwrap(kek, wrapped.data(), wrapped.size(), unwrapped) &&
+              unwrapped.size() == sizeof pt && memcmp(unwrapped.data(), pt, sizeof pt) == 0,
+          "RFC 3394 AES-256-KW unwrap recovers exact key data");
 
-    const auto sign_req = make_dict({{"o", der_str("osgn")},
-                                     {"rk", ec_blob},
-                                     {"d", der_data(digest32)}});
-    std::vector<uint8_t> signed_out;
-    check(ref_key_method(test_root(), 0, sign_req.data(), sign_req.size(), signed_out, fixed_rng) ==
-              kReturnSuccess,
-          "capture: osgn on captured-ACL kt=4 key succeeds");
-  }
+    // RFC 5649 / NIST SP 800-38F AES-256-KWP known-answer test vectors (independently verified
+    // against OpenSSL EVP_aes_256_wrap_pad via Python cryptography) covering both the
+    // single-block (<= 8 bytes plaintext) and multi-block (> 8 bytes plaintext) paths.
+    const uint8_t kwp_pt_single[7] = {0xc3, 0x7b, 0x7e, 0x64, 0x92, 0x58, 0x43};
+    const uint8_t kwp_want_single[16] = {
+        0x78, 0x06, 0x50, 0x32, 0x78, 0xf6, 0x66, 0x9d, 0xf0, 0x32, 0x3a, 0x4d, 0x00, 0xb2, 0x3f, 0x48,
+    };
+    const uint8_t kwp_pt_multi[20] = {
+        0xc3, 0x7b, 0x7e, 0x64, 0x92, 0x58, 0x43, 0x40, 0xbe, 0xd1,
+        0x22, 0x07, 0x80, 0x89, 0x41, 0x15, 0x50, 0x68, 0xf7, 0x38,
+    };
+    const uint8_t kwp_want_multi[32] = {
+        0x29, 0xb7, 0xfa, 0x19, 0x1c, 0x21, 0x65, 0x68, 0x43, 0x74, 0xee, 0xe9, 0xf7, 0x45, 0x95, 0xe2,
+        0xa4, 0x2b, 0xac, 0xe7, 0x5c, 0x42, 0x5b, 0x30, 0x53, 0xef, 0xa2, 0x6f, 0xfe, 0x1b, 0xb3, 0x2f,
+    };
+    std::vector<uint8_t> kwp_w, kwp_u;
+    check(crypto::aes256_kwp_wrap(kek, kwp_pt_single, sizeof kwp_pt_single, kwp_w) &&
+              kwp_w.size() == sizeof kwp_want_single &&
+              memcmp(kwp_w.data(), kwp_want_single, sizeof kwp_want_single) == 0 &&
+              crypto::aes256_kwp_unwrap(kek, kwp_want_single, sizeof kwp_want_single, kwp_u) &&
+              kwp_u.size() == sizeof kwp_pt_single &&
+              memcmp(kwp_u.data(), kwp_pt_single, sizeof kwp_pt_single) == 0,
+          "RFC 5649 AES-256-KWP single-block KAT matches OpenSSL expected ciphertext");
+    check(crypto::aes256_kwp_wrap(kek, kwp_pt_multi, sizeof kwp_pt_multi, kwp_w) &&
+              kwp_w.size() == sizeof kwp_want_multi &&
+              memcmp(kwp_w.data(), kwp_want_multi, sizeof kwp_want_multi) == 0 &&
+              crypto::aes256_kwp_unwrap(kek, kwp_want_multi, sizeof kwp_want_multi, kwp_u) &&
+              kwp_u.size() == sizeof kwp_pt_multi &&
+              memcmp(kwp_u.data(), kwp_pt_multi, sizeof kwp_pt_multi) == 0,
+          "RFC 5649 AES-256-KWP multi-block KAT matches OpenSSL expected ciphertext");
 
-  // 6.5 Software EC (P-256) ref-keys used by ctkd/akd: oc, osgn, ock, ovk, oskc, osko.
-  {
-    const auto ec_acl = make_dict({
-        {"dacl", der_bool(true)},
-        {"oa", der_bool(true)},
-        {"osgn", der_bool(true)},
-        {"ock", der_bool(true)},
-        {"odel", der_bool(true)},
-        {"ovk", der_bool(true)},
-        {"oskc", der_bool(true)},
-    });
-    const auto ec_create = make_dict({{"o", der_str("oc")},
-                                      {"bc", der_num(10)},
-                                      {"kt", der_num(kKeyTypeEcP256)},
-                                      {"ed", make_ed_with_acl(ec_acl)}});
-    std::vector<uint8_t> blob1, blob2;
-    g_rng_seed = 0x51;
-    check(ref_key_method(test_root(), 0, ec_create.data(), ec_create.size(), blob1, fixed_rng) ==
-              kReturnSuccess,
-          "ec: create kt=4 ref-key succeeds");
-    g_rng_seed = 0x52;
-    check(ref_key_method(test_root(), 0, ec_create.data(), ec_create.size(), blob2, fixed_rng) ==
-              kReturnSuccess,
-          "ec: create second kt=4 ref-key succeeds");
-
-    ParsedRefKey rk1, rk2;
-    check(parse_ref_key_blob({blob1.data(), blob1.size()}, rk1) == kReturnSuccess &&
-              rk1.key_type == kKeyTypeEcP256 && rk1.pub.len == 32 && rk1.pd.data != nullptr,
-          "ec: blob parses with 32-byte compact pub and sealed pd");
-    check(parse_ref_key_blob({blob2.data(), blob2.size()}, rk2) == kReturnSuccess &&
-              rk2.key_type == kKeyTypeEcP256,
-          "ec: second blob parses");
-
-    const auto osko = make_dict({{"o", der_str("osko")}, {"sko", der_num(1)}, {"skt", der_num(2)}});
-    check(ref_key_method(test_root(), 0, osko.data(), osko.size(), out) == kReturnSuccess && out.empty(),
-          "ec: osko sko=1 skt=2 succeeds with empty reply");
-    const auto osko_bad = make_dict({{"o", der_str("osko")}, {"sko", der_num(1)}, {"skt", der_num(9)}});
-    check(ref_key_method(test_root(), 0, osko_bad.data(), osko_bad.size(), out) == kReturnUnsupported,
-          "ec: osko with unsupported skt returns Unsupported");
-
-    std::vector<uint8_t> digest(32);
-    for (size_t i = 0; i < digest.size(); ++i) digest[i] = static_cast<uint8_t>(i * 7 + 3);
-    const auto osgn = make_dict({{"o", der_str("osgn")}, {"rk", blob1}, {"d", der_data(digest)}});
-    std::vector<uint8_t> sig_wrapped;
-    check(ref_key_method(test_root(), 0, osgn.data(), osgn.size(), sig_wrapped, fixed_rng) ==
-              kReturnSuccess,
-          "ec: osgn signs digest");
-    DerView sig_der;
-    check(read_exact_tlv({sig_wrapped.data(), sig_wrapped.size()}, kTagOctet, sig_der),
-          "ec: osgn output is OCTET STRING");
-    bool sig_ok = false;
-    if (sig_der.len != 0) {
-      ec::Fp f;
-      f.init();
-      uint8_t pub65[65];
-      sig_ok = ec::expand_public_key(f, rk1.pub.data, rk1.pub.len, pub65) &&
-               ec::verify_digest(f, ec::p256_order(), pub65, digest.data(), digest.size(),
-                                 std::vector<uint8_t>(sig_der.data, sig_der.data + sig_der.len));
+    // RFC 5649 AES-256-KWP round-trip for non-block-aligned lengths (1, 7, 8, 13 bytes)
+    bool kwp_ok = true;
+    for (size_t n : {size_t{1}, size_t{7}, size_t{8}, size_t{13}, size_t{20}}) {
+      std::vector<uint8_t> data(n);
+      for (size_t i = 0; i < n; ++i) data[i] = static_cast<uint8_t>(0xa0 + i);
+      std::vector<uint8_t> w, u;
+      kwp_ok = kwp_ok && crypto::aes256_kwp_wrap(kek, data.data(), data.size(), w) &&
+               crypto::aes256_kwp_unwrap(kek, w.data(), w.size(), u) && u == data;
     }
-    check(sig_ok, "ec: osgn signature verifies against blob public key");
+    check(kwp_ok, "RFC 5649 AES-256-KWP round-trips arbitrary lengths");
 
-    const auto ovk = make_dict({{"o", der_str("ovk")}, {"rk", blob1}});
-    check(ref_key_method(test_root(), 0, ovk.data(), ovk.size(), out) == kReturnSuccess,
-          "ec: ovk accepts matching pub/pd");
-
-    std::vector<uint8_t> pub2_der;
-    write_octet(pub2_der, rk2.pub.data, rk2.pub.len);
-    const auto ock_a = make_dict({{"o", der_str("ock")}, {"rk", blob1}, {"pub", pub2_der}});
-    std::vector<uint8_t> shared_a, shared_b;
-    check(ref_key_method(test_root(), 0, ock_a.data(), ock_a.size(), shared_a, fixed_rng) ==
-              kReturnSuccess,
-          "ec: ock computes shared secret");
-    std::vector<uint8_t> pub1_der;
-    write_octet(pub1_der, rk1.pub.data, rk1.pub.len);
-    const auto ock_b = make_dict({{"o", der_str("ock")}, {"rk", blob2}, {"pub", pub1_der}});
-    check(ref_key_method(test_root(), 0, ock_b.data(), ock_b.size(), shared_b, fixed_rng) ==
-              kReturnSuccess,
-          "ec: peer ock computes shared secret");
-    DerView sa, sb;
-    check(read_exact_tlv({shared_a.data(), shared_a.size()}, kTagOctet, sa) && sa.len == 32 &&
-              read_exact_tlv({shared_b.data(), shared_b.size()}, kTagOctet, sb) && view_eq(sa, sb),
-          "ec: both sides derive the same 32-byte ECDH secret");
+    // RFC 8439 Section 2.8.2: ChaCha20-Poly1305 AEAD official test vector
+    const uint8_t cc_key[32] = {
+        0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
+        0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
+    };
+    const uint8_t cc_nonce[12] = {0x07, 0x00, 0x00, 0x00, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47};
+    const uint8_t cc_aad[12] = {0x50, 0x51, 0x52, 0x53, 0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7};
+    const char cc_msg[] =
+        "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    const size_t cc_len = sizeof(cc_msg) - 1;
+    const uint8_t want_ct[114] = {
+        0xd3, 0x1a, 0x8d, 0x34, 0x64, 0x8e, 0x60, 0xdb, 0x7b, 0x86, 0xaf, 0xbc, 0x53, 0xef, 0x7e, 0xc2,
+        0xa4, 0xad, 0xed, 0x51, 0x29, 0x6e, 0x08, 0xfe, 0xa9, 0xe2, 0xb5, 0xa7, 0x36, 0xee, 0x62, 0xd6,
+        0x3d, 0xbe, 0xa4, 0x5e, 0x8c, 0xa9, 0x67, 0x12, 0x82, 0xfa, 0xfb, 0x69, 0xda, 0x92, 0x72, 0x8b,
+        0x1a, 0x71, 0xde, 0x0a, 0x9e, 0x06, 0x0b, 0x29, 0x05, 0xd6, 0xa5, 0xb6, 0x7e, 0xcd, 0x3b, 0x36,
+        0x92, 0xdd, 0xbd, 0x7f, 0x2d, 0x77, 0x8b, 0x8c, 0x98, 0x03, 0xae, 0xe3, 0x28, 0x09, 0x1b, 0x58,
+        0xfa, 0xb3, 0x24, 0xe4, 0xfa, 0xd6, 0x75, 0x94, 0x55, 0x85, 0x80, 0x8b, 0x48, 0x31, 0xd7, 0xbc,
+        0x3f, 0xf4, 0xde, 0xf0, 0x8e, 0x4b, 0x7a, 0x9d, 0xe5, 0x76, 0xd2, 0x65, 0x86, 0xce, 0xc6, 0x4b,
+        0x61, 0x16,
+    };
+    const uint8_t want_tag[16] = {
+        0x1a, 0xe1, 0x0b, 0x59, 0x4f, 0x09, 0xe2, 0x6a, 0x7e, 0x90, 0x2e, 0xcb, 0xd0, 0x60, 0x06, 0x91,
+    };
+    std::vector<uint8_t> got_ct(cc_len), got_pt(cc_len);
+    uint8_t got_tag[16]{};
+    crypto::chacha20_poly1305_seal(cc_key, cc_nonce, cc_aad, sizeof cc_aad,
+                                   reinterpret_cast<const uint8_t*>(cc_msg), cc_len, got_ct.data(),
+                                   got_tag);
+    check(memcmp(got_ct.data(), want_ct, cc_len) == 0 && memcmp(got_tag, want_tag, 16) == 0,
+          "RFC 8439 ChaCha20-Poly1305 seal matches official test vector");
+    check(crypto::chacha20_poly1305_open(cc_key, cc_nonce, cc_aad, sizeof cc_aad, got_ct.data(),
+                                         cc_len, got_tag, got_pt.data()) &&
+              memcmp(got_pt.data(), cc_msg, cc_len) == 0,
+          "RFC 8439 ChaCha20-Poly1305 open verifies and recovers exact plaintext");
+    got_tag[0] ^= 0x01;
+    check(!crypto::chacha20_poly1305_open(cc_key, cc_nonce, cc_aad, sizeof cc_aad, got_ct.data(),
+                                          cc_len, got_tag, got_pt.data()),
+          "RFC 8439 ChaCha20-Poly1305 rejects 1-bit tag tamper");
   }
 
-  // 7. Legacy aks.key compatibility: AES-KW/KWP wrapping and IDR2 ref-key ciphertexts.
+  // 9. Selectors 10/11 (wrap_key / unwrap_key): akpu rejection, handle+class binding, tamper, legacy 'IDKW'
   {
-    uint8_t mk[kMasterKeySize];
-    for (size_t i = 0; i < sizeof mk; ++i) mk[i] = static_cast<uint8_t>(0x40 + i);
-    set_master_key_for_test(mk);
-    const uint64_t key = 0x0102030405060708ull;
-    std::vector<uint8_t> wrapped;
-    check(legacy_wrap_key(3, 8, reinterpret_cast<const uint8_t*>(&key), sizeof key, wrapped) ==
-              kReturnSuccess && wrapped.size() == sizeof key + 8,
-          "legacy wrap uses AES-KW (key length + 8)");
-    std::vector<uint8_t> unwrapped;
-    check(legacy_unwrap_key(3, 8, wrapped.data(), wrapped.size(), unwrapped) == kReturnSuccess &&
-              unwrapped.size() == sizeof key &&
-              memcmp(unwrapped.data(), &key, sizeof key) == 0,
-          "legacy unwrap recovers wrapped class key");
-    std::vector<uint8_t> wrong;
-    check(legacy_unwrap_key(3, 9, wrapped.data(), wrapped.size(), wrong) != kReturnSuccess,
-          "legacy unwrap rejects another class");
+    const uint8_t k32[32] = {
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    };
+    std::vector<uint8_t> wrapped, unwrapped;
+    check(wrap_key(0, 10, k32, sizeof k32, wrapped) == kReturnSuccess && wrapped.size() == 40,
+          "wrap_key 32B produces exact 40B RFC 3394 wrapped key");
+    check(memmem(wrapped.data(), wrapped.size(), k32, sizeof k32) == nullptr,
+          "wrap_key ciphertext does not leak raw key bytes");
+    check(unwrap_key(0, 10, wrapped.data(), wrapped.size(), unwrapped) == kReturnSuccess &&
+              unwrapped.size() == sizeof k32 && memcmp(unwrapped.data(), k32, sizeof k32) == 0,
+          "unwrap_key recovers exact 32B key for matching handle and class");
+    check(unwrap_key(0, 9, wrapped.data(), wrapped.size(), unwrapped) == kReturnBadArgument,
+          "unwrap_key rejects wrong key_class");
+    check(unwrap_key(-3, 10, wrapped.data(), wrapped.size(), unwrapped) == kReturnBadArgument,
+          "unwrap_key rejects wrong keybag_handle");
 
-    const auto create_legacy = make_dict({{"o", der_str("oc")},
-                                          {"bc", der_num(10)},
-                                          {"kt", der_num(0)},
-                                          {"ed", ed_empty}});
-    std::vector<uint8_t> blob;
-    g_rng_seed = 0x44;
-    check(ref_key_method(test_root(), 0, create_legacy.data(), create_legacy.size(), blob,
-                         fixed_rng) == kReturnSuccess,
-          "legacy compat: create ref-key with master key");
-    const std::vector<uint8_t> plain = {9, 8, 7, 6};
-    const auto enc = make_dict({{"o", der_str("oe")},
-                                {"rk", blob},
-                                {"d", der_data(plain)}});
-    std::vector<uint8_t> cipher;
-    check(ref_key_method(test_root(), 0, enc.data(), enc.size(), cipher, fixed_rng) ==
-              kReturnSuccess,
-          "legacy compat: encrypt ref-key payload");
-    DerView env;
-    check(read_exact_tlv({cipher.data(), cipher.size()}, kTagOctet, env) && env.len >= 4 &&
-              crypto::load_le32(env.data) == kRefCipherMagic,
-          "legacy compat: ref-key ciphertext uses IDR2 envelope");
-    const auto dec = make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", cipher}});
-    std::vector<uint8_t> opened;
-    check(ref_key_method(test_root(), 0, dec.data(), dec.size(), opened, fixed_rng) ==
-              kReturnSuccess,
-          "legacy compat: decrypt IDR2 ref-key payload");
-    DerView opened_view;
-    check(read_exact_tlv({opened.data(), opened.size()}, kTagOctet, opened_view) &&
-              opened_view.len == plain.size() &&
-              memcmp(opened_view.data, plain.data(), plain.size()) == 0,
-          "legacy compat: decrypted plaintext matches");
-    reset_master_key_for_test();
+    auto flipped = wrapped;
+    flipped[12] ^= 0x80;
+    check(unwrap_key(0, 10, flipped.data(), flipped.size(), unwrapped) == kReturnBadArgument,
+          "unwrap_key rejects 1-bit tampered wrapped key");
+
+    // Different master key cannot unwrap
+    uint8_t other_mk[kMasterKeySize];
+    memcpy(other_mk, kTestMasterKey, sizeof other_mk);
+    other_mk[0] ^= 0xff;
+    check(unwrap_key(0, 10, wrapped.data(), wrapped.size(), unwrapped, other_mk) == kReturnBadArgument,
+          "unwrap_key rejects different installation master key");
+
+    // Boundary check: largest valid envelope (64B plaintext -> 72B wrapped) vs oversized (> 72B)
+    uint8_t k64[64];
+    for (size_t i = 0; i < sizeof k64; ++i) k64[i] = static_cast<uint8_t>(0x40 + i);
+    std::vector<uint8_t> w64, u64;
+    check(wrap_key(0, 10, k64, sizeof k64, w64) == kReturnSuccess && w64.size() == 72 &&
+              unwrap_key(0, 10, w64.data(), w64.size(), u64) == kReturnSuccess &&
+              u64.size() == sizeof k64 && memcmp(u64.data(), k64, sizeof k64) == 0,
+          "wrap_key/unwrap_key accepts largest valid 64B key (72B envelope)");
+    std::vector<uint8_t> oversized73(73, 0x42), oversized80(80, 0x42);
+    check(unwrap_key(0, 10, oversized73.data(), oversized73.size(), u64) == kReturnBadArgument &&
+              unwrap_key(0, 10, oversized80.data(), oversized80.size(), u64) == kReturnBadArgument,
+          "unwrap_key rejects oversized (>72B) envelopes immediately");
+
+    // kKeyClassAkpu (12, with or without generation bits) rejected in both wrap and unwrap
+    check(wrap_key(0, kKeyClassAkpu, k32, sizeof k32, wrapped) == kReturnNotFound,
+          "wrap_key rejects kKeyClassAkpu with kReturnNotFound");
+    check(wrap_key(0, kKeyClassAkpu | 0x100u, k32, sizeof k32, wrapped) == kReturnNotFound,
+          "wrap_key rejects kKeyClassAkpu with generation bits");
+    check(unwrap_key(0, kKeyClassAkpu, flipped.data(), flipped.size(), unwrapped) == kReturnNotFound,
+          "unwrap_key rejects kKeyClassAkpu with kReturnNotFound");
+
+    // Legacy 'IDKW' plaintext envelope still unwraps for backward compatibility
+    std::vector<uint8_t> legacy(8 + 16);
+    crypto::store_le32(legacy.data(), kWrappedKeyMagicLegacy);
+    crypto::store_le32(legacy.data() + 4, 10);
+    memcpy(legacy.data() + 8, k32, 16);
+    check(unwrap_key(0, 10, legacy.data(), legacy.size(), unwrapped) == kReturnSuccess &&
+              unwrapped.size() == 16 && memcmp(unwrapped.data(), k32, 16) == 0,
+          "unwrap_key maintains backward compatibility with legacy IDKW envelopes");
+    check(unwrap_key(0, 9, legacy.data(), legacy.size(), unwrapped) == kReturnBadArgument,
+          "legacy IDKW unwrap still enforces class match");
+  }
+
+  // 10. Selector 43 AEAD binding: keybag_handle, external_data/ACL AAD, ciphertext tamper, legacy 'IDRC'
+  {
+    // Distinct nonces produce distinct ciphertexts for identical plaintext
+    std::vector<uint8_t> c1, c2;
+    check(ref_key_method(0, enc_req.data(), enc_req.size(), c1) == kReturnSuccess &&
+              ref_key_method(0, enc_req.data(), enc_req.size(), c2) == kReturnSuccess && c1 != c2,
+          "selector 43 encrypt uses fresh random nonces per call");
+
+    // Decrypting under a different keybag handle fails authentication
+    check(ref_key_method(-3, dec_req.data(), dec_req.size(), out) == kReturnDecodeError,
+          "selector 43 decrypt rejects mismatched keybag_handle");
+
+    // Tampering external_data (e.g. changing agrp in stored blob) fails AAD authentication
+    auto tampered_ed_blob = blob;
+    const char* agrp_needle = "com.8bit.bitwarden";
+    if (void* hit = memmem(tampered_ed_blob.data(), tampered_ed_blob.size(), agrp_needle, strlen(agrp_needle))) {
+      static_cast<uint8_t*>(hit)[0] = 'X';
+    }
+    const auto tampered_ed_dec = make_dict({{"o", der_str("od")}, {"rk", tampered_ed_blob}, {"d", cipher_der}});
+    check(ref_key_method(0, tampered_ed_dec.data(), tampered_ed_dec.size(), out) == kReturnDecodeError,
+          "selector 43 decrypt rejects tampered external_data via AAD");
+
+    // Flipping 1 bit in ciphertext body or tag fails authentication
+    auto tampered_ct = cipher_der;
+    tampered_ct.back() ^= 0x01;
+    const auto tampered_ct_dec = make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", tampered_ct}});
+    check(ref_key_method(0, tampered_ct_dec.data(), tampered_ct_dec.size(), out) == kReturnDecodeError,
+          "selector 43 decrypt rejects 1-bit tampered AEAD tag");
+
+    // Legacy 'IDRC' plaintext envelope still decrypts seamlessly
+    ParsedRefKey parsed_rk;
+    check(parse_ref_key_blob({blob.data(), blob.size()}, parsed_rk) == kReturnSuccess,
+          "parse_ref_key_blob for legacy IDRC test");
+    std::vector<uint8_t> legacy_env(kLegacyCipherHeaderSize + symkey.size());
+    crypto::store_le32(legacy_env.data(), kRefCipherMagicLegacy);
+    crypto::store_le32(legacy_env.data() + 4, static_cast<uint32_t>(parsed_rk.key_class));
+    memcpy(legacy_env.data() + 8, parsed_rk.key_id, kRefKeyIdSize);
+    memcpy(legacy_env.data() + kLegacyCipherHeaderSize, symkey.data(), symkey.size());
+    const auto legacy_dec =
+        make_dict({{"o", der_str("od")}, {"rk", blob}, {"d", der_data(legacy_env)}});
+    check(ref_key_method(0, legacy_dec.data(), legacy_dec.size(), out) == kReturnSuccess &&
+              read_exact_tlv({out.data(), out.size()}, kTagOctet, recovered) &&
+              recovered.len == symkey.size() && memcmp(recovered.data, symkey.data(), symkey.size()) == 0,
+          "selector 43 maintains backward compatibility with legacy IDRC envelopes");
+  }
+
+  // 11. Persistent host-side master key store (<home>/aks.key, mode 0600, outside rootfs)
+  {
+    const char* tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+    auto make_home = [&](const char* tag) {
+      char buf[256];
+      snprintf(buf, sizeof buf, "%s/%s.XXXXXX", tmp, tag);
+      char* d = mkdtemp(buf);
+      if (!d) {
+        perror("mkdtemp");
+        exit(2);
+      }
+      return std::string(d);
+    };
+    const std::string home1 = make_home("akstest-h1");
+    const std::string home2 = make_home("akstest-h2");
+    const std::string root1 = home1 + "/root";
+    const std::string root2 = home2 + "/root";
+    mkdir(root1.c_str(), 0755);
+    mkdir(root2.c_str(), 0755);
+
+    bool created = false;
+    check(init_master_key(root1.c_str(), nullptr, default_random, &created) && master_key_ready() && created,
+          "init_master_key creates persistent host-side aks.key");
+    struct stat st{};
+    const std::string key1_path = home1 + "/aks.key";
+    check(stat(key1_path.c_str(), &st) == 0 && (st.st_mode & 0777) == 0600 && st.st_size == 32,
+          "aks.key exists outside guest root with mode 0600 and size 32");
+
+    std::vector<uint8_t> w1, u1;
+    check(wrap_key(0, 10, symkey.data(), symkey.size(), w1) == kReturnSuccess,
+          "wrap_key succeeds with persisted home1 master key");
+
+    // Reloading same home via equivalent guest-root paths (e.g. root/.) loads identical key outside root
+    const std::string root1_dot = root1 + "/.";
+    check(init_master_key(root1_dot.c_str(), nullptr, default_random, &created) && master_key_ready() && !created,
+          "init_master_key canonicalizes root/. to same parent home outside root");
+    check(stat((root1 + "/aks.key").c_str(), &st) != 0 &&
+              unwrap_key(0, 10, w1.data(), w1.size(), u1) == kReturnSuccess && u1 == symkey,
+          "canonicalized root/. never creates aks.key inside root and unwraps home1 key");
+
+    // Reloading same home loads identical key and unwraps previously wrapped key
+    check(init_master_key(root1.c_str(), nullptr, default_random, &created) && master_key_ready() && !created,
+          "init_master_key reloads existing aks.key without recreating");
+    check(unwrap_key(0, 10, w1.data(), w1.size(), u1) == kReturnSuccess && u1 == symkey,
+          "reloaded home1 master key unwraps key from previous boot");
+
+    // Separate installation home2 gets a distinct master key that cannot unwrap home1 keys
+    check(init_master_key(root2.c_str(), nullptr, default_random, &created) && master_key_ready() && created,
+          "separate installation home2 creates its own aks.key");
+    check(unwrap_key(0, 10, w1.data(), w1.size(), u1) == kReturnBadArgument,
+          "home2 master key cannot unwrap home1 wrapped key");
+
+    // Scratch mode reuses existing home1/aks.key read-only; when absent writes into scratch dir
+    const std::string scratch_dir = make_home("akstest-scratch");
+    check(init_master_key(root1.c_str(), scratch_dir.c_str(), default_random, &created) &&
+              master_key_ready() && !created,
+          "scratch mode reuses existing home1 aks.key");
+    check(unwrap_key(0, 10, w1.data(), w1.size(), u1) == kReturnSuccess && u1 == symkey,
+          "scratch mode unwraps home1 key via existing home1 aks.key");
+    const std::string home3 = make_home("akstest-h3");
+    const std::string root3 = home3 + "/root";
+    mkdir(root3.c_str(), 0755);
+    check(init_master_key(root3.c_str(), scratch_dir.c_str(), default_random, &created) &&
+              master_key_ready() && created,
+          "scratch mode persists key in scratch dir when home has no aks.key");
+    check(stat((home3 + "/aks.key").c_str(), &st) != 0 && stat((scratch_dir + "/aks.key").c_str(), &st) == 0,
+          "scratch mode does not create aks.key in home3");
+
+    // Malformed existing aks.key (e.g. accidental trailing byte) is preserved intact and refuses sealing
+    {
+      const std::string bad_home = make_home("akstest-malformed");
+      const std::string bad_root = bad_home + "/root";
+      mkdir(bad_root.c_str(), 0755);
+      const std::string bad_key_path = bad_home + "/aks.key";
+      std::vector<uint8_t> bad_bytes(33, 0x5a);
+      bad_bytes[32] = 0x0a;
+      int bfd = open(bad_key_path.c_str(), O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0600);
+      check(bfd >= 0 && write(bfd, bad_bytes.data(), bad_bytes.size()) == 33, "write 33-byte malformed aks.key");
+      if (bfd >= 0) close(bfd);
+      check(!init_master_key(bad_root.c_str()) && !master_key_ready(),
+            "malformed aks.key fails init cleanly without replacing file");
+      check(!init_master_key(bad_root.c_str(), scratch_dir.c_str()) && !master_key_ready(),
+            "malformed home aks.key also fails scratch init without ignoring file");
+      std::vector<uint8_t> after_bytes(33, 0);
+      int rfd = open(bad_key_path.c_str(), O_RDONLY | O_CLOEXEC);
+      ssize_t rn = rfd >= 0 ? read(rfd, after_bytes.data(), after_bytes.size()) : -1;
+      if (rfd >= 0) close(rfd);
+      check(rn == 33 && after_bytes == bad_bytes,
+            "malformed aks.key original bytes remain completely intact");
+      std::error_code bec;
+      std::filesystem::remove_all(bad_home, bec);
+    }
+
+    // Injected directory-sync failure after rename keeps sealing disabled on initial creation
+    // AND on subsequent normal / scratch retries until directory sync succeeds.
+    {
+      static bool g_fail_sync = false;
+      auto injected_sync = [](const std::string& dir) -> bool {
+        if (g_fail_sync) {
+          errno = EIO;
+          return false;
+        }
+        return key_store::fsync_dir(dir);
+      };
+      const std::string sync_home = make_home("akstest-dirsync");
+      const std::string sync_root = sync_home + "/root";
+      mkdir(sync_root.c_str(), 0755);
+      g_fail_sync = true;
+      check(!init_master_key(sync_root.c_str(), nullptr, default_random, &created, injected_sync) &&
+                !master_key_ready(),
+            "dir-sync failure after rename leaves master_key_ready false");
+      check(stat((sync_home + "/aks.key").c_str(), &st) == 0 && st.st_size == 32,
+            "aks.key became visible on disk after rename before dir-sync failed");
+      check(!init_master_key(sync_root.c_str(), nullptr, default_random, &created, injected_sync) &&
+                !master_key_ready(),
+            "subsequent normal retry still fails while dir-sync fails");
+      check(!init_master_key(sync_root.c_str(), scratch_dir.c_str(), default_random, &created, injected_sync) &&
+                !master_key_ready(),
+            "subsequent scratch retry still fails while dir-sync fails");
+      std::vector<uint8_t> refused;
+      check(wrap_key(0, 10, symkey.data(), symkey.size(), refused) == kReturnError,
+            "wrap_key refuses sealing until dir-sync succeeds");
+      g_fail_sync = false;
+      check(init_master_key(sync_root.c_str(), nullptr, default_random, &created, injected_sync) &&
+                master_key_ready() && !created,
+            "retry once dir-sync succeeds loads existing key and enables sealing");
+      std::vector<uint8_t> ws, us;
+      check(wrap_key(0, 10, symkey.data(), symkey.size(), ws) == kReturnSuccess &&
+                unwrap_key(0, 10, ws.data(), ws.size(), us) == kReturnSuccess && us == symkey,
+            "sealing and unwrapping succeed after dir-sync recovery");
+      std::error_code sec;
+      std::filesystem::remove_all(sync_home, sec);
+    }
+
+    // Unreadable existing aks.key (chmod 0000) is preserved and refuses sealing
+    if (geteuid() != 0) {
+      check(chmod(key1_path.c_str(), 0000) == 0, "chmod 0000 aks.key");
+      check(!init_master_key(root1.c_str()) && !master_key_ready(),
+            "unreadable aks.key fails init cleanly without replacing file");
+      std::vector<uint8_t> refused;
+      check(wrap_key(0, 10, symkey.data(), symkey.size(), refused) == kReturnError,
+            "wrap_key refuses to seal without a persisted master key");
+      check(chmod(key1_path.c_str(), 0600) == 0, "restore 0600 aks.key");
+      check(init_master_key(root1.c_str()) && master_key_ready() &&
+                unwrap_key(0, 10, w1.data(), w1.size(), u1) == kReturnSuccess && u1 == symkey,
+            "unreadable aks.key was preserved intact");
+    }
+
+    // Read-only home directory fails persistence and refuses ephemeral sealing
+    if (geteuid() != 0) {
+      const std::string ro_home = make_home("akstest-ro");
+      const std::string ro_root = ro_home + "/root";
+      mkdir(ro_root.c_str(), 0755);
+      check(chmod(ro_home.c_str(), 0555) == 0, "chmod 0555 ro_home");
+      check(!init_master_key(ro_root.c_str()) && !master_key_ready(),
+            "read-only home fails init_master_key cleanly");
+      std::vector<uint8_t> refused;
+      check(wrap_key(0, 10, symkey.data(), symkey.size(), refused) == kReturnError,
+            "wrap_key refuses ephemeral sealing on persistence failure");
+      chmod(ro_home.c_str(), 0755);
+      std::error_code ec;
+      std::filesystem::remove_all(ro_home, ec);
+    }
+
+    // Concurrent first initialization across two processes converges on one aks.key
+    {
+      const std::string race_home = make_home("akstest-race");
+      const std::string race_root = race_home + "/root";
+      mkdir(race_root.c_str(), 0755);
+      int p1[2], p2[2], go[2];
+      if (pipe(p1) == 0 && pipe(p2) == 0 && pipe(go) == 0) {
+        auto spawn_init = [&](int out_fd) {
+          pid_t pid = fork();
+          if (pid == 0) {
+            close(go[1]);
+            char b = 0;
+            (void)read(go[0], &b, 1);
+            close(go[0]);
+            uint8_t msg[33]{};
+            msg[0] = init_master_key(race_root.c_str()) ? 1 : 0;
+            if (msg[0]) memcpy(msg + 1, g_master_key, 32);
+            (void)write(out_fd, msg, sizeof msg);
+            close(out_fd);
+            _exit(0);
+          }
+          return pid;
+        };
+        pid_t c1 = spawn_init(p1[1]);
+        pid_t c2 = spawn_init(p2[1]);
+        close(p1[1]);
+        close(p2[1]);
+        close(go[0]);
+        close(go[1]);
+        uint8_t m1[33]{}, m2[33]{};
+        ssize_t r1 = read(p1[0], m1, sizeof m1);
+        ssize_t r2 = read(p2[0], m2, sizeof m2);
+        close(p1[0]);
+        close(p2[0]);
+        int st1 = 0, st2 = 0;
+        if (c1 > 0) waitpid(c1, &st1, 0);
+        if (c2 > 0) waitpid(c2, &st2, 0);
+        check(init_master_key(race_root.c_str()) && r1 == 33 && r2 == 33 && m1[0] == 1 && m2[0] == 1 &&
+                  memcmp(m1 + 1, m2 + 1, 32) == 0 && memcmp(m1 + 1, g_master_key, 32) == 0,
+              "concurrent first init_master_key converges on identical persisted key");
+      }
+      std::error_code ec;
+      std::filesystem::remove_all(race_home, ec);
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(home1, ec);
+    std::filesystem::remove_all(home2, ec);
+    std::filesystem::remove_all(home3, ec);
+    std::filesystem::remove_all(scratch_dir, ec);
   }
 
   if (failures) {

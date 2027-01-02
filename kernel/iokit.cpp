@@ -37,7 +37,6 @@
 
 #include "aks.h"
 #include "acm.h"
-#include "sep.h"
 #include "acm_password.h"
 #include "amfi.h"
 #include "backlight.h"
@@ -81,7 +80,6 @@ int g_glass_lead_us = -1;
 bool g_frame_pace = true;
 bool g_adaptive_phase = false;
 bool g_dynamic_island = false;
-bool g_touch_id = false;
 
 namespace {
 std::atomic<bool>* g_panel_on;
@@ -733,356 +731,6 @@ bool current_input(const Node& n, uint32_t generation) {
 
 char g_serial_override[64];
 std::string g_default_serial;
-
-// 软件 SEP 的设备根：从稳定的设备身份派生（不含可被“设置→序列号”改写的序列号，
-// 与真实 UID 熔丝一致：换序列号不改变 SEP 根）。函数内 static 保证并发安全与只派生一次。
-const sep::RootKeys& sep_device_root() {
-  static const sep::RootKeys keys = [] {
-    const identity::Identity& id = identity::get();
-    uint8_t seed[sep::kKeySize];
-    sep::seed_from_identity(id.machine, id.board, id.target_type, seed);
-    sep::RootKeys k;
-    sep::derive_root(seed, k);
-    return k;
-  }();
-  return keys;
-}
-
-// 软件 keybag 的落盘位置：guest 数据卷的 /private/var/db/idroid/sep-keybag.bin。
-// 真机的密码校验器保存在 NAND 的系统 keybag 里，重启后仍要求首次解锁；软件 SEP 同理，
-// 把校验器写进数据卷（HMAC 认证，无明文），换设备或 guest 改写文件都无法通过校验。
-static bool sep_store_path(const char* file, std::string& out, bool create_dirs) {
-  const char* r = path::root();
-  if (!r || !r[0]) return false;
-  std::string dir(r);
-  while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
-  static constexpr char kRel[] = "/private/var/db/idroid";
-  if (create_dirs) {
-    std::string cur = dir;
-    const char* p = kRel;
-    while (*p) {
-      while (*p == '/') ++p;
-      const char* e = p;
-      while (*e && *e != '/') ++e;
-      if (e == p) break;
-      if (cur.empty() || cur.back() != '/') cur.push_back('/');
-      cur.append(p, static_cast<size_t>(e - p));
-      mkdir(cur.c_str(), 0755);
-      p = e;
-    }
-  }
-  out = dir;
-  if (out.empty() || out.back() != '/') out.push_back('/');
-  out.append(kRel + 1);
-  out.push_back('/');
-  out.append(file);
-  return true;
-}
-
-// 软件 SEP 的全部可变状态（TRNG、nonce、凭证库、ART 与 keybag）放在跨进程共享内存里：
-// 真机只有一个 SEP，而 ikernel 会为每个 guest 进程 fork 一次——状态若留在进程私有数据里，
-// 某个进程设置的密码、创建并写入的 ACM 凭据上下文，在别的守护进程/应用里就看不见。
-// 这里用 shm 分配、shm::Lock 串行化，并在首次使用时原地构造；初始化发生在 iokit::init()
-// 所分配的那块共享内存中，fork 出的所有 guest 进程看到同一份状态。
-struct SepShared {
-  shm::Lock lock;          // SEP TRNG、nonce、凭证库与 ART 共用
-  shm::Lock keybag_lock;   // 软件 keybag 状态
-  shm::Lock init_lock;
-  // Bumped whenever the keybag lock state changes, so every guest process with an
-  // AppleKeyStore IOGeneralInterest client (SBFMobileKeyBag in SpringBoard) can wake its
-  // own local IOKit notifier. ikernel state is per guest process; a direct
-  // io_interest_notify from biometrickitd would never reach SpringBoard.
-  std::atomic<uint32_t> lock_generation{0};
-  std::atomic<int> ready{0};
-  alignas(16) unsigned char enclave[sizeof(sep::Enclave)];
-  alignas(16) unsigned char keybag[sizeof(sep::Keybag)];
-};
-static SepShared* g_sep;
-static uint64_t sep_now_seconds();
-
-static void sep_ensure_init() {
-  if (g_sep->ready.load(std::memory_order_acquire)) return;
-  shm::Hold hold(g_sep->init_lock);
-  if (g_sep->ready.load(std::memory_order_relaxed)) return;
-  new (g_sep->enclave) sep::Enclave(sep_device_root());
-  new (g_sep->keybag) sep::Keybag();
-  // 启动时恢复落盘的密码校验器：有密码设备进入“已锁定、本次启动未解锁”状态，
-  // 记录中未走完的失败退避也会在此重新计时（重启不能绕过密码超时）。
-  // 兼容旧版 96 字节记录（IDKBAG01）。
-  std::string store;
-  if (sep_store_path("sep-keybag.bin", store, false)) {
-    if (FILE* f = fopen(store.c_str(), "rb")) {
-      uint8_t buf[sep::Keybag::kPersistSize];
-      const size_t n = fread(buf, 1, sizeof buf, f);
-      const bool extra = fgetc(f) != EOF;
-      fclose(f);
-      if (!extra && (n == sep::Keybag::kPersistSize || n == sep::Keybag::kLegacyPersistSize)) {
-        reinterpret_cast<sep::Keybag*>(g_sep->keybag)->restore(sep_device_root(), buf, n,
-                                                               sep_now_seconds());
-      }
-    }
-  }
-  // 恢复防重放代次、ART 水位与 xART 条目：重启后 sars 计数不回退、xart 数据不丢。
-  if (sep_store_path("sep-state.bin", store, false)) {
-    if (FILE* f = fopen(store.c_str(), "rb")) {
-      std::vector<uint8_t> buf;
-      uint8_t chunk[4096];
-      size_t n;
-      while ((n = fread(chunk, 1, sizeof chunk, f)) > 0 && buf.size() < (64u << 10))
-        buf.insert(buf.end(), chunk, chunk + n);
-      fclose(f);
-      if (buf.size() == sep::Enclave::kStateRecordSize ||
-          buf.size() == sep::Enclave::kV4StateRecordSize ||
-          buf.size() == sep::Enclave::kV3StateRecordSize ||
-          buf.size() == sep::Enclave::kV2StateRecordSize ||
-          buf.size() == sep::Enclave::kLegacyStateRecordSize) {
-        reinterpret_cast<sep::Enclave*>(g_sep->enclave)->restore_state(buf.data(), buf.size());
-      }
-    }
-  }
-  g_sep->ready.store(1, std::memory_order_release);
-}
-static sep::Enclave& sep_enclave() {
-  sep_ensure_init();
-  return *reinterpret_cast<sep::Enclave*>(g_sep->enclave);
-}
-static sep::Keybag& sep_keybag() {
-  sep_ensure_init();
-  return *reinterpret_cast<sep::Keybag*>(g_sep->keybag);
-}
-// 读取当前 keybag 的密码保护状态：是否已设密码、是否处于解锁态（供保护类可用性判定）。
-static void sep_keybag_access(bool& passcode_set, bool& unlocked) {
-  shm::Hold hold(g_sep->keybag_lock);
-  passcode_set = sep_keybag().passcode_set();
-  unlocked = !sep_keybag().locked();
-}
-// akpu 保护类密钥代次：selector 43 封装 ref-key 密文时随密钥域一起绑定。
-static uint32_t sep_akpu_epoch() {
-  shm::Hold hold(g_sep->lock);
-  return sep_enclave().akpu_epoch();
-}
-static void sep_random(uint8_t* dst, size_t len) {
-  shm::Hold hold(g_sep->lock);
-  sep_enclave().rng().generate(dst, len);
-}
-static bool sep_random_bridge(uint8_t* dst, size_t len) {
-  sep_random(dst, len);
-  return true;
-}
-// 为 ACMContextCreate 分配 16 字节不透明上下文标识：优先登记在软件凭证库；若凭证库
-// 32 个槽位耗尽（正常系统运行会创建并遗留上下文），回退到参考/上游式的匿名随机标识，
-// 不让新会话因 NoMemory 失败。匿名标识后续走 0x28 Unsupported / 0x29 回零等兼容路径。
-static bool sep_fresh_credential_id(std::vector<uint8_t>& id) {
-  id.clear();
-  if (sep_transact(sep::kEndpointScrd, sep::kScrdCreate, nullptr, 0, id) == sep::kOk &&
-      id.size() == sep::kCredentialIdSize)
-    return true;
-  id.assign(sep::kCredentialIdSize, 0);
-  for (int attempt = 0; attempt < 8; ++attempt) {
-    uint8_t rnd[sep::kCredentialIdSize];
-    sep_random(rnd, sizeof rnd);
-    bool nonzero = false;
-    for (uint8_t b : rnd) nonzero = nonzero || b != 0;
-    if (!nonzero) continue;
-    memcpy(id.data(), rnd, sizeof rnd);
-    return true;
-  }
-  id.clear();
-  return false;
-}
-// ref-key 登记表桥接：AppleKeyStore selector 43 的创建/访问/删除都经 sks 端点落到 SEP。
-static int32_t sep_key_op(uint8_t op, const uint8_t* id) {
-  std::vector<uint8_t> out;
-  const int32_t r = sep_transact(sep::kEndpointSks, op, id, sep::Enclave::kKeyIdSize, out);
-  if (r == sep::kOk) return aks::kReturnSuccess;
-  if (r == sep::kNotFound) return aks::kReturnNotFound;
-  if (r == sep::kBadArgument) return aks::kReturnBadArgument;
-  return aks::kReturnError;
-}
-class SepKeyRegistry final : public aks::RefKeyRegistry {
- public:
-  int32_t register_key(const uint8_t id[aks::kRefKeyIdSize]) override {
-    return sep_key_op(sep::kSksKeyRegister, id);
-  }
-  int32_t check_key(const uint8_t id[aks::kRefKeyIdSize]) override {
-    return sep_key_op(sep::kSksKeyCheck, id);
-  }
-  int32_t revoke_key(const uint8_t id[aks::kRefKeyIdSize]) override {
-    return sep_key_op(sep::kSksKeyRevoke, id);
-  }
-};
-// MobileKeyBag/SpringBoard expect wrong passcode = kIOReturnNotReadable (0xe00002ce),
-// while active backoff is kReturnPolicyError (0xe007c008 -> MKB DeviceIsBlocked). The older
-// generic SEP auth-failed code (0xe007c006) is NOT a recognised AKS verify return and made
-// Settings treat every wrong attempt as an unexpected error instead of showing a retry.
-static int32_t aks_map_keybag_result(int32_t r, bool blocked_before) {
-  if (r == sep::kOk) return 0;
-  if (r == sep::kAuthFailed) {
-    return blocked_before ? aks::kReturnPolicyError : aks::kReturnWrongPasscode;
-  }
-  return r;
-}
-
-static uint64_t sep_now_seconds() {
-  struct timespec ts {};
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return static_cast<uint64_t>(ts.tv_sec);
-}
-// 把一段记录原子写入 guest 数据卷（临时文件 + fsync + rename）。
-static void sep_store_write_atomic(const std::string& store, const uint8_t* buf, size_t len) {
-  const std::string tmp = store + ".tmp";
-  const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (fd < 0) return;
-  size_t off = 0;
-  bool ok = true;
-  while (off < len) {
-    const ssize_t n = write(fd, buf + off, len - off);
-    if (n <= 0) {
-      if (n < 0 && errno == EINTR) continue;
-      ok = false;
-      break;
-    }
-    off += static_cast<size_t>(n);
-  }
-  if (ok) fsync(fd);
-  close(fd);
-  if (ok) {
-    if (::rename(tmp.c_str(), store.c_str()) == 0) {
-      // 同步父目录，确保断电后重命名本身也已落入 NAND，而不只是文件内容。
-      std::string dir = store;
-      const size_t slash = dir.rfind('/');
-      if (slash != std::string::npos) {
-        dir.resize(slash ? slash : 1);
-        const int dfd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dfd >= 0) {
-          fsync(dfd);
-          close(dfd);
-        }
-      }
-    }
-  } else {
-    unlink(tmp.c_str());
-  }
-}
-
-// 将当前 keybag 状态原子写入数据卷。调用方必须已持有 keybag_lock。
-static void sep_keybag_save_locked() {
-  std::string store;
-  if (!sep_store_path("sep-keybag.bin", store, true)) return;
-  uint8_t buf[sep::Keybag::kPersistSize];
-  sep_keybag().persist(sep_device_root(), sep_now_seconds(), buf);
-  sep_store_write_atomic(store, buf, sizeof buf);
-}
-
-// 经 SEP mailbox 的 scrd 端点读取密码类凭据（27.2/27.3 口令凭据 2/13，以及 SetData 载体 5/7）。
-static bool sep_scrd_get_passcode(const uint8_t id[sep::kCredentialIdSize],
-                                  std::vector<uint8_t>& out) {
-  static constexpr uint32_t kTypes[4] = {sep::kCredTypePassphraseEntered,
-                                         sep::kCredTypePassphraseExtractable,
-                                         sep::kCredTypePasscode,
-                                         sep::kCredTypePasscodeExtractable};
-  for (uint32_t type : kTypes) {
-    std::vector<uint8_t> req(sep::kCredentialIdSize + 4);
-    memcpy(req.data(), id, sep::kCredentialIdSize);
-    memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-    if (sep_transact(sep::kEndpointScrd, sep::kScrdGet, req.data(), req.size(), out) == sep::kOk &&
-        !out.empty())
-      return true;
-  }
-  out.clear();
-  return false;
-}
-
-// 软件 SEP 的生物识别（指纹）验证态是否在复用窗口内：由 sbio 校验或 scrd op 14 标记，
-// 锁屏/改密（kScrdClearVerified）时一并清除，语义与密码上下文验证态一致。
-static bool sep_scrd_biometry_verified(uint64_t now) {
-  std::vector<uint8_t> req(8), out;
-  memcpy(req.data(), &now, 8);
-  if (sep_transact(sep::kEndpointScrd, sep::kScrdIsBiometryVerified, req.data(), req.size(),
-                   out) != sep::kOk ||
-      out.size() != 1)
-    return false;
-  return out[0] != 0;
-}
-
-// 将 Enclave 可变状态（sars 代次、ART 水位、xART 条目）原子写入数据卷。调用方须持有 SEP 锁。
-static void sep_enclave_save_locked() {
-  std::string store;
-  if (!sep_store_path("sep-state.bin", store, true)) return;
-  std::vector<uint8_t> blob;
-  sep_enclave().persist_state(blob);
-  if (!blob.empty()) sep_store_write_atomic(store, blob.data(), blob.size());
-}
-// 从 guest 读取一小段字节（密码/ACM 句柄等指针参数）；越界、非法长度或拷贝失败返回 false。
-static bool sep_guest_read(uint64_t addr, uint64_t len, std::vector<uint8_t>& out,
-                           size_t max_len = sep::kMaxPasscode) {
-  if (!len || len > max_len || !vm::range_in_guest(addr, len)) return false;
-  out.resize(static_cast<size_t>(len));
-  return trap::copy_in(out.data(), addr, static_cast<size_t>(len));
-}
-
-void aks_publish_lock_state();
-
-// 从一次 AKS unlock 的密码参数解析明文密码。is_acm 时 ptr 指向 16 字节 ACM 上下文句柄，
-// 需要从软件凭据库取出此前由 ACMContextSetData 写入的密码；查不到时返回
-// acm_unresolved=true，由调用方在有密码设备上 fail-closed。
-static bool aks_read_unlock_secret(uint64_t ptr, uint64_t len, bool is_acm,
-                                   std::vector<uint8_t>& pwd, bool& acm_unresolved) {
-  pwd.clear();
-  acm_unresolved = false;
-  if (!len) return true;
-  if (!ptr) return false;
-  if (is_acm) {
-    if (len != sep::kCredentialIdSize) return false;
-    std::vector<uint8_t> handle;
-    if (!sep_guest_read(ptr, len, handle, sep::kCredentialIdSize)) return false;
-    if (!sep_scrd_get_passcode(handle.data(), pwd)) acm_unresolved = true;
-    return true;
-  }
-  if (len > sep::kMaxPasscode) return false;
-  return sep_guest_read(ptr, len, pwd, sep::kMaxPasscode);
-}
-
-// selector 9（unlock_device）与 selector 12（unlock_bag）共用：校验密码并解锁同一份
-// 单用户 keybag，成功清除失败计数并广播锁状态；失败按退避阶梯落盘。
-static int32_t aks_unlock_keybag_with_secret(std::vector<uint8_t> pwd, bool acm_unresolved) {
-  int32_t ret = 0;
-  {
-    shm::Hold hold(g_sep->keybag_lock);
-    const uint64_t now = sep_now_seconds();
-    // Check and consume a pending biometric authorization under one lock. An
-    // expired or already consumed authorization must not count as a bad password.
-    if (acm_unresolved && sep_keybag().passcode_set() && !sep_keybag().bio_unlocked_active(now))
-      return aks::kReturnNotPermitted;
-    const bool blocked_before = sep_keybag().backoff_seconds(now) > 0;
-    ret = sep_keybag().unlock(sep_device_root(), pwd.data(), pwd.size(), now);
-    ret = aks_map_keybag_result(ret, blocked_before);
-    sep_keybag_save_locked();  // 成功清计数、失败记退避，两者都要跨重启保留
-  }
-  if (!ret) aks_publish_lock_state();
-  return ret;
-}
-
-// selector 8/32（lock_device）与 selector 13（lock_bag）共用：锁 keybag、落盘、
-// 广播锁状态并清掉此前由 SEP 验证过的 ACM 密码上下文。
-static int32_t aks_lock_keybag(uint64_t handle) {
-  int32_t ret = 0;
-  {
-    shm::Hold hold(g_sep->keybag_lock);
-    ret = sep_keybag().lock(handle);
-    if (!ret) sep_keybag_save_locked();
-  }
-  if (!ret) {
-    aks_publish_lock_state();
-    std::vector<uint8_t> scrd_out;
-    sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
-  }
-  return ret;
-}
-
-
-
-
 
 int add_node(const Value& v, int parent) {
   int idx = static_cast<int>(g_nodes.size());
@@ -2185,68 +1833,6 @@ void load() {
     corner.s += u32(scale).s;
     set_prop(product->props, "display-corner-radius", std::move(corner));
   }
-  // --touch-id: a device tree with /arm-io/mesa (carrying its name property) answers
-  // MobileGestalt's touch-id (HasMesa) yes, the single switch that makes BiometricKit and
-  // LocalAuthentication treat the phone as having Touch ID. Added here rather than by fwprep
-  // so a root prepared before it has it too. Face ID's pearl nodes are hidden at the same
-  // time: on a Face ID phone (13 Pro Max, 14 Pro, 14 Pro Max) the firmware tree carries
-  // pearl-sep, which makes MobileGestalt answer PearlIDCapability yes and turns the system's
-  // default biometric settings page into "Face ID & Passcode" with no working sensor. With
-  // pearl gone and mesa present, Settings shows "Touch ID & Passcode" and uses the SE3-style
-  // Mesa path backed by the Android BiometricPrompt host. No mesaType=2 (which makes
-  // SpringBoard wait for a press on the sensor); the fingerprint prompt and enrolment are
-  // the host's (Android BiometricLink, docs/touch-id.md).
-  if (g_touch_id && identity::phone()) {
-    int armio = -1;
-    uint64_t top = 0;
-    bool have_mesa = false;
-    for (size_t i = 0; i < g_nodes.size(); ++i) {
-      if (g_nodes[i].planes & 2) {
-        std::string lower = g_nodes[i].name;
-        for (char& c : lower)
-          if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-        if (lower.find("pearl") != std::string::npos) {
-          int parent = g_nodes[i].parent;
-          if (parent >= 0 && static_cast<size_t>(parent) < g_nodes.size()) {
-            auto& siblings = g_nodes[parent].children;
-            siblings.erase(std::remove(siblings.begin(), siblings.end(), static_cast<int>(i)),
-                           siblings.end());
-          }
-          g_nodes[i].parent = -1;
-          g_nodes[i].planes = 0;
-          g_nodes[i].id = 0;
-          g_nodes[i].name.clear();
-          g_nodes[i].cls.clear();
-          g_nodes[i].chain.clear();
-          g_nodes[i].props.dict.clear();
-          g_nodes[i].props.t = Value::kDict;
-          continue;
-        }
-        if (g_nodes[i].name == "arm-io") armio = static_cast<int>(i);
-      }
-      if (g_nodes[i].id > top) top = g_nodes[i].id;
-      if (g_nodes[i].name == "mesa") have_mesa = true;
-    }
-    if (armio >= 0 && !have_mesa) {
-      auto bytes = [](const char* s) {
-        Value v;
-        v.t = Value::kData;
-        v.s = s;
-        return v;
-      };
-      Node n;
-      n.name = "mesa";
-      n.cls = "IOPlatformDevice";
-      n.chain = {"IOPlatformDevice", "IOService", "IORegistryEntry", "OSObject"};
-      n.id = ++top;
-      n.planes = 2;
-      n.props.t = Value::kDict;
-      n.props.dict = {{"name", bytes("mesa")}, {"compatible", bytes("mesa")}};
-      n.parent = armio;
-      g_nodes[armio].children.push_back(static_cast<int>(g_nodes.size()));
-      g_nodes.push_back(std::move(n));
-    }
-  }
   sync_display_timing();
   configure_platform();
   size_disk();
@@ -3007,42 +2593,6 @@ struct Interest {
 };
 std::vector<Matching> g_matching;
 std::vector<Interest> g_interest;
-// Process-local watcher for the shared keybag lock generation.
-std::mutex g_keybag_watch_lock;
-bool g_keybag_watching = false;
-// Each guest process has its own IOKit tables (g_interest), while the software keybag lives in
-// shared memory. A fingerprint match is handled in biometrickitd, but SBFMobileKeyBag listens
-// in SpringBoard: publishing into a per-process g_interest there would wake nobody. Advance a
-// shared generation and let every process that registered an AppleKeyStore interest re-read it
-// and deliver the event to its own local clients.
-void aks_publish_lock_state() {
-  if (!g_sep) return;
-  g_sep->lock_generation.fetch_add(1, std::memory_order_release);
-  shm::futex_wake_all(&g_sep->lock_generation);
-}
-
-void* keybag_watch_main(void* baseline) {
-  uint32_t seen = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(baseline));
-  for (;;) {
-    while (g_sep->lock_generation.load(std::memory_order_acquire) == seen)
-      shm::wait(&g_sep->lock_generation, seen, -1);
-    const uint32_t now = g_sep->lock_generation.load(std::memory_order_acquire);
-    if (now == seen) continue;
-    seen = now;
-    aks_notify_lock_state();
-  }
-  return nullptr;
-}
-
-void ensure_keybag_watcher(uint32_t baseline) {
-  std::lock_guard<std::mutex> hold(g_keybag_watch_lock);
-  if (g_keybag_watching || !g_sep) return;
-  pthread_t thread;
-  void* arg = reinterpret_cast<void*>(static_cast<uintptr_t>(baseline));
-  if (create_host_thread(&thread, nullptr, keybag_watch_main, arg) == 0)
-    g_keybag_watching = true;
-}
-
 // The panel thread publishes to its process's IOHID event system. Evaluate
 // termination filters before clearing the departing device's properties.
 void service_changed(int node, bool attached) {
@@ -4440,8 +3990,6 @@ void reset_after_fork() {
   new (&g_iter_lock) std::mutex();
   g_matching.clear();
   g_interest.clear();
-  new (&g_keybag_watch_lock) std::mutex();
-  g_keybag_watching = false;
   new (&g_swaps_changed) std::condition_variable();
   // (Left, not cleared: the references their layers hold are the parent's to give back.)
   new (&g_swaps) std::deque<Swap>();
@@ -7442,32 +6990,6 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
       }
-      // SBFMobileKeyBag (via libaks' AKSEventsRegister) asks for this interest on the
-      // AppleKeyStore service object or on an AppleKeyStore user-client connection; in
-      // the latter case IOKitLib sends the request to the IOConnect port, where serve()
-      // has node == -1 and conn->node names the provider. Accept both forms.
-      const int interest_node = node >= 0 ? node :
-          (kind == Kobj::kIoConnect && conn && conn->node >= 0 &&
-           conn->node < static_cast<int>(g_nodes.size())) ? conn->node : -1;
-      if (interest_node >= 0 && g_nodes[interest_node].cls == "AppleKeyStore" &&
-          type == "IOGeneralInterest") {
-        // SBFMobileKeyBag holds one of these to hear kMiniAKSLockStateEvent (0xe3ffd00d)
-        // when the keybag moves to BioUnlocked (sls=7) or back; aks_notify_lock_state()
-        // delivers it to every registered client.
-        std::lock_guard<std::mutex> hold(g_iter_lock);
-        out.reply_notifier = kind == Kobj::kIoConnect
-            ? ipc::io_interest_create_connect(rq.ports[0], rq.kobj_data)
-            : ipc::io_interest_create(rq.ports[0], rq.kobj_data);
-        if (!out.reply_notifier) { out.ret = kIOReturnBadArgument; return true; }
-        const uint32_t keybag_seen =
-            g_sep ? g_sep->lock_generation.load(std::memory_order_acquire) : 0;
-        Interest c{out.reply_notifier, interest_node, {12, 160, {}}};
-        memcpy(c.header.refs, refs, sizeof refs);
-        g_interest.push_back(c);
-        out.ports.push_back(0);
-        ensure_keybag_watcher(keybag_seen);
-        return true;
-      }
       out.ports.push_back(iterator_port({}));
       return true;
     }
@@ -8891,575 +8413,34 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       } else if (cls == "AppleKeyStore" && selector == 7 && scalar_out >= 1) {
         // aks_get_lock_state(handle) -> keybag state bits: locked 1, no passcode set 2,
         // has been unlocked since boot 4. A phone without a passcode: its keybag is open
-        // from boot on (what waits for "first unlock" goes ahead); with a passcode the bits
-        // follow the Keybag state machine (locked/initial before first unlock, 4 once open).
-        // Bit 22（0x400000）是 27.2/27.3 MobileKeyBag 的 _KBisxARTBasedKeyBag 判定位：
-        // 真机 iPhone 的 keybag 由 SEP/xART 托管，该位必须为 1。缺失时 keybagd 会走
-        // 非 xART 的 _KBChangeSystemNonSeSecret 旧路径，要求 selector 15 返回不同于
-        // 原句柄的临时句柄，并在同一调用里再走 selector 5；我们的单 keybag 模型返回
-        // 原句柄（0），会被它当作无效结果直接失败，设置里“打开密码”因此没有反应。
-        constexpr uint64_t kAksLockStateXArt = 1ull << 22;
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          oscal[0] = sep_keybag().lock_state(sep_now_seconds()) | kAksLockStateXArt;
-        }
-      } else if (cls == "AppleKeyStore" && selector == 0) {
-        // aks_keybag_init: preserve the requested zero-filled handshake reply.
-      } else if (cls == "AppleKeyStore" && selector == 2) {
-        // aks_create_bag / aks_create_bag_with_acm：真实 libaks 发 7 个标量，响应
-        // 标量输出第 1 个 32 位字是新句柄。软件单 keybag 模型统一返回 device handle 0。
-        if (async || scalars.size() != 7) { out.ret = kIOReturnBadArgument; return true; }
-        if (scalar_out >= 1) oscal[0] = sep::kDeviceHandle;
-        inband_out = 0;
-      } else if (cls == "AppleKeyStore" && selector == 3) {
-        // aks_save_bag(handle, &outPtr, &outLen)：1 个标量，响应字节为 keybag blob。
-        // _KBSaveSystemBagHandle 把这段 NSData 包进 systembag 字典落盘，后续
-        // _aks_load_bag 再把它作为不透明数据交回。旧实现落到通配兜底返回空数据，
-        // 会把 /private/var/keybags/systembag 覆盖成空 blob，导致密码修改后 bag 丢失。
-        // 返回非空的 40 字节自描述块：
-        // magic "IDROOTBG"(8) + version u32(4) + flags u32(4) + uuid(16) + lock_state u64(8)。
-        if (async || scalars.size() != 1) { out.ret = kIOReturnBadArgument; return true; }
-        uint8_t blob[40] = {};
-        memcpy(blob, "IDROOTBG", 8);
-        const uint32_t version = 1;
-        memcpy(blob + 8, &version, 4);
-        uint32_t flags = 0;
-        uint64_t state = 0;
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          if (sep_keybag().passcode_set()) flags |= 1u;
-          state = sep_keybag().lock_state(sep_now_seconds());
-        }
-        memcpy(blob + 12, &flags, 4);
-        uint8_t uuid[16];
-        sep::service_hash(sep_device_root(), sep::kSvcSks, uuid);
-        memcpy(blob + 16, uuid, 16);
-        memcpy(blob + 32, &state, 8);
-        out.ret = aks_reply(blob, sizeof blob);
-        if (out.ret) return true;
-        scalar_out = 0;
-      } else if (cls == "AppleKeyStore" && selector == 4) {
-        // aks_unload_bag(handle)：1 个标量，无输出。软件模型的 bag 不占内核资源。
-        if (async || scalars.size() != 1) { out.ret = kIOReturnBadArgument; return true; }
-        scalar_out = 0;
-        inband_out = 0;
-      } else if (cls == "AppleKeyStore" && selector == 5) {
-        // aks_set_system / aks_set_system_with_opts：真实调用发 5 个标量
-        // [tempHandle(selector 15 的标量输出), origHandle, newSecretPtr, newSecretLen,
-        //  isACM]，无标量/字节输出。selector 15 已把新校验器原子写入软件 keybag；
-        // 这里只做确认：无密码设备可直接按新密码首次设置，已有密码时新密码必须匹配
-        // 当前 verifier，不匹配返回 NotPermitted（fail-closed），且不计入密码失败次数。
-        if (async || scalars.size() != 5) { out.ret = kIOReturnBadArgument; return true; }
-        scalar_out = 0;
-        inband_out = 0;
-        std::vector<uint8_t> secret;
-        bool read_ok = true;
-        bool acm_unresolved = false;
-        const uint64_t secret_ptr = scalars[2], secret_len = scalars[3];
-        const bool is_acm = scalars[4] != 0;
-        if (secret_len) {
-          if (is_acm) {
-            if (secret_len != sep::kCredentialIdSize || !secret_ptr) {
-              read_ok = false;
-            } else {
-              std::vector<uint8_t> handle;
-              if (!sep_guest_read(secret_ptr, secret_len, handle, sep::kCredentialIdSize))
-                read_ok = false;
-              else if (!sep_scrd_get_passcode(handle.data(), secret))
-                acm_unresolved = true;
-            }
-          } else if (secret_len > sep::kMaxPasscode) {
-            read_ok = false;
-          } else if (!sep_guest_read(secret_ptr, secret_len, secret, sep::kMaxPasscode)) {
-            read_ok = false;
-          }
-        }
-        if (!read_ok) { out.ret = kIOReturnBadArgument; return true; }
-        bool had_passcode = false;
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          had_passcode = sep_keybag().passcode_set();
-        }
-        if (acm_unresolved) {
-          if (had_passcode) { out.ret = aks::kReturnNotPermitted; return true; }
-          secret.clear();  // 无密码设备的无效 ACM 句柄按空密码处理
-        }
-        int32_t r = 0;
-        bool changed = false;
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          if (had_passcode) {
-            if (!sep_keybag().passes_passcode(sep_device_root(), secret.data(), secret.size()))
-              r = aks::kReturnNotPermitted;
-          } else if (!secret.empty()) {
-            const uint64_t now = sep_now_seconds();
-            r = sep_keybag().set_passcode(sep_device_root(), nullptr, 0, secret.data(),
-                                          secret.size(), now);
-            if (!r) {
-              sep_keybag_save_locked();
-              changed = true;
-            }
-          }
-        }
-        if (r) { out.ret = r; return true; }
-        if (changed) {
-          std::vector<uint8_t> ignored;
-          sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, ignored);
-          aks_publish_lock_state();
-        }
-      } else if (cls == "AppleKeyStore" && selector == 6) {
-        // aks_load_bag(blob, len, &handle)：无标量输入，inband 为 systembag blob，
-        // 响应通过标量输出第 1 个字返回 32 位 handle（真实 libaks 的 out 槽是 8 字节
-        // 标量缓冲）。软件单 keybag 模型接受任何 blob，包括启动时 _KBSaveSystemBagHandle
-        // 用来查询系统 bag 句柄的 4 字节固定魔数 "0dnh" 以及旧/空数据，统一返回
-        // device handle 0，避免启动或重载 systembag 失败。
-        if (async || !scalars.empty()) { out.ret = kIOReturnBadArgument; return true; }
-        if (scalar_out < 1) { out.ret = kIOReturnBadArgument; return true; }
-        inband_out = 0;
-        oscal[0] = sep::kDeviceHandle;
-        // Fall through to method_reply so libaks receives the handle.
-      } else if (cls == "AppleKeyStore" && selector == 14 && scalar_out >= 1) {
-        // aks_get_system -> 系统 keybag handle 0（keybagd 不需要 systembag.kb）。
-        oscal[0] = sep::kDeviceHandle;
-      } else if (cls == "AppleKeyStore" && (selector == 8 || selector == 32)) {
-        // aks_lock_device(device)/aks_lock_device_now：无密码设备沿用参考/上游的
-        // 零填充兼容路径，不改变 keybag 解封状态；有密码设备才锁定同一份单用户 keybag。
-        bool passcode_set = false, unlocked = true;
-        sep_keybag_access(passcode_set, unlocked);
-        if (passcode_set) {
-          if (scalars.size() != 1 || scalar_out != 0) { out.ret = kIOReturnBadArgument; return true; }
-          out.ret = aks_lock_keybag(scalars[0]);
-          if (out.ret) return true;
-        }
-      } else if (cls == "AppleKeyStore" && selector == 13) {
-        // aks_lock_bag(handle)：keybagd 锁屏/卸载会话时调用，与 lock_device 操作同一份
-        // 单用户 keybag；有密码设备必须落盘并广播锁定态，无密码设备保持可解封。
-        if (scalars.size() != 1) { out.ret = kIOReturnBadArgument; return true; }
-        bool passcode_set = false, unlocked = true;
-        sep_keybag_access(passcode_set, unlocked);
-        scalar_out = 0;
-        if (passcode_set) {
-          out.ret = aks_lock_keybag(scalars[0]);
-          if (out.ret) return true;
-        }
-      } else if (cls == "AppleKeyStore" && selector == 9) {
-        // aks_unlock_device(handle, passcode, passcode_len, isACM)：密码可由标量给出 guest
-        // 指针（scalars[1], scalars[2]）或随 inband 传入；scalars[3] 非 0 时指针指向 16 字节
-        // ACM 凭据句柄，需要先从软件凭证库取出该上下文保存的密码。无密码设备在参考/上游走
-        // 通用零填充成功（不检查输入形状）；有密码设备校验 Keybag 中的 verifier，失败计入
-        // 阶梯退避。
-        bool passcode_set = false, unlocked = true;
-        sep_keybag_access(passcode_set, unlocked);
-        if (!passcode_set) {
-          shm::Hold hold(g_sep->keybag_lock);
-          sep_keybag().unlock(sep_device_root(), nullptr, 0, sep_now_seconds());
-          aks_publish_lock_state();
-        } else {
-          std::vector<uint8_t> pwd;
-          bool read_ok = true;
-          bool acm_unresolved = false;
-          if (scalars.size() >= 3 && (scalars[1] || scalars[2])) {
-            const bool is_acm = scalars.size() >= 4 && scalars[3] != 0;
-            read_ok = aks_read_unlock_secret(scalars[1], scalars[2], is_acm, pwd, acm_unresolved);
-          } else if (!inband.empty()) {
-            if (inband.size() <= sep::kMaxPasscode)
-              pwd.assign(inband.begin(), inband.end());
-            else
-              read_ok = false;
-          }
-          if (!read_ok) { out.ret = kIOReturnBadArgument; return true; }
-          scalar_out = 0;
-          out.ret = aks_unlock_keybag_with_secret(std::move(pwd), acm_unresolved);
-          if (out.ret) return true;
-        }
-      } else if (cls == "AppleKeyStore" && selector == 12) {
-        // aks_unlock_bag(handle, secret, len, isACM[, opts])：keybagd/MobileKeyBag 的
-        // MKBKeyBagUnlockWithACM 走这个 selector（不是 selector 9）。与 unlock_device
-        // 共用密码校验；无密码设备允许空口令解锁，有密码设备校验 verifier 与退避。
-        std::vector<uint8_t> pwd;
-        bool read_ok = true;
-        bool acm_unresolved = false;
-        if (scalars.size() < 3) { out.ret = kIOReturnBadArgument; return true; }
-        const bool is_acm = (scalars.size() >= 4 && scalars[3] != 0) ||
-                            (scalars.size() >= 5 && (scalars[4] & 1u) != 0);
-        if (scalars[1] || scalars[2]) {
-          read_ok = aks_read_unlock_secret(scalars[1], scalars[2], is_acm, pwd, acm_unresolved);
-        } else if (!inband.empty()) {
-          if (inband.size() <= sep::kMaxPasscode)
-            pwd.assign(inband.begin(), inband.end());
-          else
-            read_ok = false;
-        }
-        scalar_out = 0;
-        if (!read_ok) { out.ret = kIOReturnBadArgument; return true; }
-        out.ret = aks_unlock_keybag_with_secret(std::move(pwd), acm_unresolved);
-        if (out.ret) return true;
-      } else if (cls == "AppleKeyStore" && selector == 15) {
-        // aks_change_secret / set passcode：7..12 个标量（真实 libaks 会要求 1 个标量输出）
-        //   handle, s1, s2, old(ptr,len), new(ptr,len), [blob(ptr,len)], [pair4(ptr,len)],
-        //   [options]
-        // options bit2（0x4）时 old/new 按 16 字节 ACM 凭据句柄解释，从软件凭证库取密码。
-        if (async || scalars.size() < 7 || scalars.size() > 12) {
-          out.ret = kIOReturnBadArgument;
-          return true;
-        }
-        // 单用户设备上 per-user 句柄与设备键袋是同一份，因此不拒绝这类句柄。
-        const uint64_t options = scalars.size() >= 12 ? scalars[11] : 0;
-        const bool old_is_acm = (options & 1u) != 0;  // bit0: oldSecret 是 16B ACM 句柄/memento
-        const bool new_is_acm = (options & 4u) != 0;  // bit2: newSecret 是 16B ACM 句柄（profiled/keybagd）
-        // 密码设置路径的固定诊断（不记录密码字节），用于确认 27.2/27.3 实际 ABI 与返回值。
-        logf("ikernel: AKS change_secret scalars=%zu handle=%llu old=%llu/%llu new=%llu/%llu options=%#llx",
-             scalars.size(), (unsigned long long)scalars[0], (unsigned long long)scalars[3],
-             (unsigned long long)scalars[4], (unsigned long long)scalars[5],
-             (unsigned long long)scalars[6], (unsigned long long)options);
-        auto read_guest_secret = [&](uint64_t ptr, uint64_t len,
-                                     std::vector<uint8_t>& secret) -> int32_t {
-          secret.clear();
-          if (!len) return int32_t{0};
-          if (len > sep::kMaxPasscode) return kIOReturnBadArgument;
-          if (!sep_guest_read(ptr, len, secret, sep::kMaxPasscode)) return kIOReturnBadArgument;
-          return int32_t{0};
-        };
-        auto read_acm_secret = [&](uint64_t ptr, uint64_t len, std::vector<uint8_t>& secret,
-                                   bool& resolved) -> int32_t {
-          secret.clear();
-          resolved = false;
-          if (!len) return int32_t{0};
-          if (len != sep::kCredentialIdSize || !ptr) return kIOReturnBadArgument;
-          std::vector<uint8_t> handle;
-          if (!sep_guest_read(ptr, len, handle, sep::kCredentialIdSize))
-            return kIOReturnBadArgument;
-          if (sep_scrd_get_passcode(handle.data(), secret)) resolved = true;
-          return int32_t{0};
-        };
-        // blob / pair4 等附加字段不参与当前软件模型的密码派生，按真实 libaks 的调用约定忽略。
-        bool had_passcode = false;
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          had_passcode = sep_keybag().passcode_set();
-        }
-        std::vector<uint8_t> old_pwd, new_pwd;
-        int32_t rr = 0;
-        if (scalars[4]) {
-          bool old_resolved = false;
-          // bit0 明确表示 old 是 ACM 句柄；若只有 bit2（keybagd Change/Turn Off Passcode
-          // 同时送两个 ACM 句柄）且 old 长度为 16，也先探测 ACM 密码，失败再按原始字节。
-          const bool probe_old_acm = old_is_acm || (new_is_acm && scalars[4] == sep::kCredentialIdSize);
-          if (probe_old_acm) {
-            rr = read_acm_secret(scalars[3], scalars[4], old_pwd, old_resolved);
-            if (rr) { out.ret = rr; return true; }
-            if (!old_resolved) {
-              if (old_is_acm) {
-                if (had_passcode) { out.ret = aks::kReturnNotPermitted; return true; }
-                old_pwd.clear();  // 无密码设备的无效旧句柄按空旧密码处理
-              } else {
-                rr = read_guest_secret(scalars[3], scalars[4], old_pwd);
-                if (rr) { out.ret = rr; return true; }
-              }
-            }
-          } else {
-            rr = read_guest_secret(scalars[3], scalars[4], old_pwd);
-            if (rr) { out.ret = rr; return true; }
-          }
-        }
-        if (scalars[6]) {
-          if (new_is_acm) {
-            bool new_resolved = false;
-            rr = read_acm_secret(scalars[5], scalars[6], new_pwd, new_resolved);
-            if (rr) { out.ret = rr; return true; }
-            if (!new_resolved) {
-              // fail closed：绝不能把 16B 随机 ACM 句柄字节当作新密码哈希。
-              logf("ikernel: AKS change_secret: new ACM handle not found in credential vault -> NotPermitted");
-              out.ret = aks::kReturnNotPermitted;
-              return true;
-            }
-          } else {
-            rr = read_guest_secret(scalars[5], scalars[6], new_pwd);
-            if (rr) { out.ret = rr; return true; }
-          }
-        }
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          const uint64_t now = sep_now_seconds();
-          const bool blocked_before = sep_keybag().backoff_seconds(now) > 0;
-          out.ret = sep_keybag().set_passcode(sep_device_root(), old_pwd.data(), old_pwd.size(),
-                                          new_pwd.data(), new_pwd.size(), now);
-          out.ret = aks_map_keybag_result(out.ret, blocked_before);
-          // 旧密码错误时 set_passcode 仍会递增失败计数并锁定 keybag：与 selector 9/42 一样
-          // 必须把新状态落盘，否则重启即可清掉这次失败与退避。
-          sep_keybag_save_locked();
-        }
-        logf("ikernel: AKS change_secret -> %#x (had=%d oldLen=%zu newLen=%zu)",
-             out.ret, had_passcode ? 1 : 0, old_pwd.size(), new_pwd.size());
-        if (out.ret == sep::kOk) {
-          std::vector<uint8_t> scrd_out;
-          sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
-          // 删除已有密码：销毁 SEP 的 akpu 保护类密钥，旧 akpu 密文永久不可解封，
-          // 之后再设置新密码也不会让旧密文恢复可用。
-          if (had_passcode && new_pwd.empty()) {
-            const uint32_t akpu = sep::kClassWhenPasscodeSet;
-            std::vector<uint8_t> retire_out;
-            sep_transact(sep::kEndpointSks, sep::kSksRetireClassKey,
-                         reinterpret_cast<const uint8_t*>(&akpu), sizeof akpu, retire_out);
-            // 删除密码即清除全部指纹模板：没有密码回退的生物识别不应残留。
-            std::vector<uint8_t> bio_out;
-            sep_transact(sep::kEndpointSbio, sep::kSbioDelete, nullptr, 0, bio_out);
-          }
-          // libaks 的 change-secret 事务从标量输出取得临时句柄；单用户软件模型直接回显
-          // 当前键袋句柄，后续 kAKSChangeSecretEpilogue 也按同一句柄成功完成。
-          if (scalar_out >= 1) oscal[0] = scalars[0];
-          aks_publish_lock_state();
-        }
-        inband_out = 0;
-        if (out.ret) return true;
-      } else if (cls == "AppleKeyStore" && selector == 105) {
-        // kAKSChangeSecretEpilogue：27.2/27.3 的 _aks_change_secret_epilogue_with_opts
-        // 发 4 个标量 [handle, newPtr, newLen, isACM] 且不请求任何输出；selector 15
-        // 已原子提交新密码校验器，收尾步骤直接成功。
-        if (async || inband_out != 0) {
-          out.ret = kIOReturnBadArgument;
-          return true;
-        }
-        logf("ikernel: AKS change_secret_epilogue scalars=%zu", scalars.size());
-        scalar_out = 0;
-      } else if (cls == "AppleKeyStore" && selector == 42) {
-        bool passcode_set = false;
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          passcode_set = sep_keybag().passcode_set();
-        }
-        auto mark_verified = [](const uint8_t handle[sep::kCredentialIdSize]) {
-          const uint64_t now = sep_now_seconds();
-          const uint64_t ttl = sep::kVerifiedPassphraseTtl;
-          std::vector<uint8_t> req(sep::kCredentialIdSize + 16);
-          memcpy(req.data(), handle, sep::kCredentialIdSize);
-          memcpy(req.data() + sep::kCredentialIdSize, &now, 8);
-          memcpy(req.data() + sep::kCredentialIdSize + 8, &ttl, 8);
-          std::vector<uint8_t> scrd_out;
-          sep_transact(sep::kEndpointScrd, sep::kScrdMarkVerified, req.data(), req.size(),
-                       scrd_out);
-        };
-        if (!passcode_set) {
-          // 参考/上游对无密码设备上的 selector 42 一律走通用零填充成功：不检查标量/
-          // inband 形状与大小，保留调用方请求的输出尺寸并回零；带合法 packed ACM 句柄
-          // 时额外标记上下文已验证，便于后续 ACMContextVerifyPolicy 直接通过。
-          if (!inband.empty()) {
-            aks::VerifySecretRequest vr;
-            if (aks::parse_verify_request(
-                    reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), vr) == 0 &&
-                vr.has_acm_handle)
-              mark_verified(vr.acm_handle);
-          }
-        } else {
-          // aks_verify_password_with_opts：5 个标量
-          //   handle, isMemento, packedPtr, packedLen, isACM
-          // packed 布局：[u32 count][u32 slot0Len][slot0 padded 4B][u32 slot1Len][slot1]。
-          // 兼容旧 inband 传法；isACM 时 slot0 是 16B ACM 句柄，否则 slot0 是原始密码、
-          // slot1（若为 16B）是成功后暂存密码的 ACM 句柄。
-          if (scalar_out != 0) { out.ret = kIOReturnBadArgument; return true; }
-          std::vector<uint8_t> packed;
-          const bool is_acm = scalars.size() >= 5 && scalars[4] != 0;
-          if (scalars.size() >= 4 && scalars[2] && scalars[3]) {
-            if (scalars[3] > 1024 ||
-                !sep_guest_read(scalars[2], scalars[3], packed, 1024)) {
-              out.ret = kIOReturnBadArgument;
-              return true;
-            }
-          } else if (!inband.empty()) {
-            packed.assign(inband.begin(), inband.end());
-          } else {
-            out.ret = kIOReturnBadArgument;
-            return true;
-          }
-          aks::VerifySecretRequest vr;
-          const int32_t pr = aks::parse_verify_request(packed.data(), packed.size(), vr);
-          if (pr) { out.ret = pr; return true; }
-          std::vector<uint8_t> secret;
-          uint8_t verified_handle[16] = {};
-          bool has_verified_handle = false;
-          bool stash_handle = false;
-          bool acm_unresolved = false;
-          // 23G90+ ABI always passes 5 scalars (scalarInput[4]=isACM). Older inband-only
-          // test/caller form omitted scalars and used slot1 as the ACM handle directly.
-          const bool legacy_inband = scalars.size() < 5;
-          if (is_acm) {
-            // ACM 模式：slot0 必须是 16 字节 ACM 句柄；查库失败时 fail closed，不能把句柄字节当密码。
-            if (vr.secret.size() != sep::kCredentialIdSize) {
-              out.ret = aks::kReturnNotPermitted;
-              return true;
-            }
-            memcpy(verified_handle, vr.secret.data(), sep::kCredentialIdSize);
-            if (sep_scrd_get_passcode(verified_handle, secret)) {
-              has_verified_handle = true;
-            } else {
-              acm_unresolved = true;
-            }
-          } else {
-            secret = vr.secret;
-            if (legacy_inband && secret.empty() && vr.has_acm_handle) {
-              // 旧 inband 兼容：slot0 为空、slot1 携带 ACM 句柄。
-              memcpy(verified_handle, vr.acm_handle, sep::kCredentialIdSize);
-              if (sep_scrd_get_passcode(verified_handle, secret)) {
-                has_verified_handle = true;
-              } else {
-                acm_unresolved = true;
-              }
-            } else if (vr.has_acm_handle && !secret.empty()) {
-              // 27.2.1 真实 ABI：slot0 是刚输入的原始密码，slot1 是该次验证对应的 ACM
-              // 上下文句柄；验证成功后把已受验密码挂回上下文并标记策略已验证。
-              memcpy(verified_handle, vr.acm_handle, sep::kCredentialIdSize);
-              has_verified_handle = true;
-              stash_handle = true;
-            }
-          }
-          {
-            shm::Hold hold(g_sep->keybag_lock);
-            const uint64_t now = sep_now_seconds();
-            if (acm_unresolved && sep_keybag().passcode_set() && !sep_keybag().bio_unlocked_active(now)) {
-              out.ret = aks::kReturnNotPermitted;
-              return true;
-            }
-            const bool blocked_before = sep_keybag().backoff_seconds(now) > 0;
-            const auto before = sep_keybag().lock_state(now);
-            out.ret =
-                sep_keybag().verify_or_bio_unlock(sep_device_root(), secret.data(), secret.size(), now);
-            out.ret = aks_map_keybag_result(out.ret, blocked_before);
-            sep_keybag_save_locked();  // 失败计数与退避随状态落盘
-            if (before != sep_keybag().lock_state(now)) aks_publish_lock_state();
-          }
-          if (out.ret == sep::kOk && has_verified_handle) {
-            if (stash_handle) {
-              // 把本次验证通过的密码写入该 ACM 上下文（类型 5），后续 isACM 解锁可直接取用。
-              std::vector<uint8_t> set_req(sep::kCredentialIdSize + 4 + secret.size());
-              memcpy(set_req.data(), verified_handle, sep::kCredentialIdSize);
-              const uint32_t cred_type = sep::kCredTypePasscode;
-              memcpy(set_req.data() + sep::kCredentialIdSize, &cred_type, 4);
-              if (!secret.empty())
-                memcpy(set_req.data() + sep::kCredentialIdSize + 4, secret.data(), secret.size());
-              std::vector<uint8_t> ignored;
-              sep_transact(sep::kEndpointScrd, sep::kScrdSet, set_req.data(), set_req.size(), ignored);
-            }
-            mark_verified(verified_handle);
-          }
-          inband_out = 0;
-          if (out.ret) return true;
-        }
-      } else if (cls == "AppleKeyStore" && selector == 23) {
-        // aks_get_bag_uuid -> 稳定派生的 16 字节公共元数据（非密钥）。输出缓冲不足时
-        // 与参考/上游通用零填充一致地成功（回零为调用方请求的尺寸），不返回 NoSpace。
-        constexpr size_t kUuidSize = 16;
-        if (ool_out || inband_out >= kUuidSize) {
-          uint8_t uuid[kUuidSize];
-          sep::service_hash(sep_device_root(), sep::kSvcSks, uuid);
-          out.ret = aks_reply(uuid, sizeof uuid);
-          if (out.ret) return true;
-        }
+        // from boot on (what waits for "first unlock" goes ahead).
+        oscal[0] = 2 | 4;
       } else if (cls == "AppleKeyStore" && selector == 10) {
-        // aks_wrap_key(key, class, handle) -> wrapped key, class. 软件 SEP：经 mailbox 的
-        // sks 端点用设备根封装 key（保护类、密钥标识与 MAC 一起封入），只有同一设备、
-        // 同一保护类且封包未被篡改时才能解封（selector 11）。旧 'IDKW' 格式仍可读。
-        // 与参考/上游一致：selector 10 无论输入形状如何都进入本分支；空输入或超过
-        // 64 字节的密钥返回 kIOReturnBadArgument，而不是落入通用零填充成功。
-        if (inband.empty() || inband.size() > 64) { out.ret = kIOReturnBadArgument; return true; }
-        const uint32_t key_class = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
-        bool passcode_set = false, unlocked = true;
-        sep_keybag_access(passcode_set, unlocked);
-        if (const int32_t cr = aks::check_key_class(key_class, kIOReturnBadArgument, passcode_set,
-                                                    unlocked)) {
-          out.ret = cr;  // akpu 类：无密码 NotFound、锁定态 PolicyError
-          return true;
-        }
-        // 与参考/上游一致：由 <root_parent>/aks.key 派生的 KEK 做 AES-KW/KWP 包装，使同一
-        // Data 卷的 keybag / keychain 包装密钥可被参考构建和旧版 iDroid+ 解开。
-        // 只有主密钥不可用（如独立主机测试）时才退回软件 SEP 封包。
-        if (aks::master_key_ready()) {
-          const int32_t handle = scalars.empty() ? 0 : static_cast<int32_t>(scalars[0]);
-          std::vector<uint8_t> wrapped;
-          const int32_t wr = aks::legacy_wrap_key(handle, key_class,
-                                                   reinterpret_cast<const uint8_t*>(inband.data()),
-                                                   inband.size(), wrapped);
-          if (wr != aks::kReturnSuccess) {
-            out.ret = wr;
-            return true;
-          }
-          if (inband_out < wrapped.size()) { out.ret = kIOReturnNoSpace; return true; }
-          inband_out = static_cast<uint32_t>(wrapped.size());
-          obytes.assign(wrapped.begin(), wrapped.end());
-          if (scalar_out >= 1) oscal[0] = key_class;
-          return true;
-        }
-        std::vector<uint8_t> req(4 + inband.size());
-        memcpy(req.data(), &key_class, 4);
-        memcpy(req.data() + 4, inband.data(), inband.size());
-        std::vector<uint8_t> sealed;
-        if (sep_transact(sep::kEndpointSks, sep::kSksWrap, req.data(), req.size(), sealed) !=
-            sep::kOk) {
-          out.ret = kIOReturnBadArgument;
-          return true;
-        }
-        if (inband_out < sealed.size()) {
-          // 调用方只留了旧纯标记格式的缓冲：退回兼容格式，避免破坏只按旧大小分配的 guest。
-          if (inband_out < 8 + inband.size()) { out.ret = kIOReturnNoSpace; return true; }
-          uint32_t env[2] = {kWrappedKeyMagic, key_class};
-          memcpy(obytes.data(), env, 8);
-          memcpy(obytes.data() + 8, inband.data(), inband.size());
-          inband_out = static_cast<uint32_t>(8 + inband.size());
-        } else {
-          inband_out = static_cast<uint32_t>(sealed.size());
-          obytes.assign(sealed.begin(), sealed.end());
-        }
-        if (scalar_out >= 1) oscal[0] = key_class;
+        // aks_wrap_key(handle, class, [flags]; inband=key) -> wrapped key, class.
+        const int32_t handle = !scalars.empty() ? static_cast<int32_t>(scalars[0]) : 0;
+        const uint32_t cls_id = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
+        std::vector<uint8_t> wrapped;
+        const int32_t r = aks::wrap_key(handle, cls_id,
+                                        reinterpret_cast<const uint8_t*>(inband.data()),
+                                        inband.size(), wrapped);
+        if (r) { out.ret = r; return true; }
+        if (inband_out < wrapped.size()) { out.ret = kIOReturnNoSpace; return true; }
+        inband_out = static_cast<uint32_t>(wrapped.size());
+        obytes.assign(wrapped.begin(), wrapped.end());
+        if (scalar_out >= 1) oscal[0] = cls_id;
       } else if (cls == "AppleKeyStore" && selector == 11) {
-        // aks_unwrap_key(wrapped, class, handle) -> key
-        uint32_t cls_wanted = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
-        bool passcode_set = false, unlocked = true;
-        sep_keybag_access(passcode_set, unlocked);
-        if (const int32_t cr = aks::check_key_class(cls_wanted, kIOReturnBadArgument, passcode_set,
-                                                    unlocked)) {
-          out.ret = cr;  // 与 selector 10 一致的保护类可用性判定
-          return true;
-        }
-        uint32_t magic = 0;
-        uint32_t env[2] = {};
-        if (inband.size() >= 4) memcpy(&magic, inband.data(), 4);
-        if (inband.size() >= 8) memcpy(env, inband.data(), 8);
-        if (magic == sep::kSealedMagic) {
-          // 新的 SEP 认证封包：经 mailbox 的 sks 端点校验设备根、保护类与 MAC 后解封。
-          std::vector<uint8_t> req(4 + inband.size());
-          memcpy(req.data(), &cls_wanted, 4);
-          memcpy(req.data() + 4, inband.data(), inband.size());
-          std::vector<uint8_t> plain;
-          if (sep_transact(sep::kEndpointSks, sep::kSksUnwrap, req.data(), req.size(), plain) !=
-              sep::kOk) {
-            out.ret = kIOReturnBadArgument;
-            return true;
-          }
-          if (inband_out < plain.size()) { out.ret = kIOReturnNoSpace; return true; }
-          inband_out = static_cast<uint32_t>(plain.size());
-          obytes.assign(plain.begin(), plain.end());
-        } else if (inband.size() > 8 && env[0] == kWrappedKeyMagic && env[1] == cls_wanted) {
-          // 旧/SEP 'IDKW' 纯标记格式：保持对既有 wrapped key 的兼容。
-          if (inband_out < inband.size() - 8) { out.ret = kIOReturnNoSpace; return true; }
-          inband_out = static_cast<uint32_t>(inband.size() - 8);
-          obytes.assign(inband.begin() + 8, inband.end());
-        } else if (aks::master_key_ready()) {
-          // 参考/上游 AES-KW/KWP 包装（由 aks.key 派生的 KEK）：旧 Data 卷 boot 时读回。
-          const int32_t handle = scalars.empty() ? 0 : static_cast<int32_t>(scalars[0]);
-          std::vector<uint8_t> plain;
-          if (aks::legacy_unwrap_key(handle, cls_wanted,
-                                       reinterpret_cast<const uint8_t*>(inband.data()),
-                                       inband.size(), plain) !=
-              aks::kReturnSuccess) {
-            out.ret = kIOReturnBadArgument;
-            return true;
-          }
-          if (inband_out < plain.size()) { out.ret = kIOReturnNoSpace; return true; }
-          inband_out = static_cast<uint32_t>(plain.size());
-          obytes.assign(plain.begin(), plain.end());
-        } else {
-          out.ret = kIOReturnBadArgument;  // not a key wrapped here, or for another class
-          return true;
-        }
+        // aks_unwrap_key(handle, class; inband=wrapped) -> key
+        const int32_t handle = !scalars.empty() ? static_cast<int32_t>(scalars[0]) : 0;
+        const uint32_t cls_wanted = scalars.size() > 1 ? static_cast<uint32_t>(scalars[1]) : 0;
+        std::vector<uint8_t> plain;
+        const int32_t r = aks::unwrap_key(handle, cls_wanted,
+                                          reinterpret_cast<const uint8_t*>(inband.data()),
+                                          inband.size(), plain);
+        if (r) { out.ret = r; return true; }
+        if (inband_out < plain.size()) { out.ret = kIOReturnNoSpace; return true; }
+        inband_out = static_cast<uint32_t>(plain.size());
+        obytes.assign(plain.begin(), plain.end());
+        aks::crypto::secure_zero(plain.data(), plain.size());
       } else if (cls == "AppleKeyStore" && (selector == 17 || selector == 35)) {
         // selector 35 (aks_get_extended_device_state) is read by SpringBoard's MobileKeyBag
         // (-[SBFMobileKeyBag _queue_aksDeviceState]) with the same parser as 17; zeros parse as
@@ -9468,44 +8449,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // aks_get_device_state(handle) returns a DER SET of key/value SEQUENCEs.
         // MobileKeyBag reads the integer "sls" as the device lock state. On a device
         // without a passcode that state is 3 (disabled), distinct from selector 7's flags.
+        constexpr uint8_t state[] = {0x31, 10, 0x30, 8, 0x0c, 3, 's', 'l', 's', 0x02, 1, 3};
         if (scalars.size() != 1 || !inband.empty() || scalar_out != 0) {
           out.ret = kIOReturnBadArgument;
           return true;
         }
-        // sls=3 is the compact state for a device without a passcode.
-        uint8_t state[160] = {0x31, 10, 0x30, 8, 0x0c, 3, 's', 'l', 's', 0x02, 1, 3};
-        size_t n = 12;
-        {
-          shm::Hold hold(g_sep->keybag_lock);
-          if (sep_keybag().passcode_set()) {
-            // 有密码设备输出完整 10 字段状态字典：ss/sls 随认证状态，sfa/sb 为失败计数与退避。
-            sep::DeviceState ds;
-            const uint64_t state_now = sep_now_seconds();
-            ds.ss = sep_keybag().state_ss(state_now);
-            ds.sls = sep_keybag().device_state_sls(state_now);
-            ds.sfa = sep_keybag().failed_attempts();
-            ds.sb = sep_keybag().backoff_seconds(state_now);
-            n = sep::encode_device_state_full(state, sizeof state, ds);
-          }
-        }
-        out.ret = aks_reply(state, n);
-        if (out.ret) return true;
-      } else if (cls == "AppleKeyStore" && selector == 31) {
-        // aks_get_configuration(handle)：libaks 把 0x8000 字节输出缓冲区 当作 libDER
-        // 编码的字典，解析后交给 MobileKeyBag。未实现时落到默认空回复会让
-        // MKBGetDeviceConfigurations 返回 nil，设置里“打开密码”无反应。
-        if (scalars.size() != 1 || !inband.empty() || scalar_out != 0) {
-          out.ret = kIOReturnBadArgument;
-          return true;
-        }
-        uint8_t cfg[256];
-        const size_t n = sep::encode_configuration(cfg, sizeof cfg);
-        out.ret = aks_reply(cfg, n);
-        if (out.ret) {
-          logf("ikernel: AKS configuration failed result=%#x", out.ret);
-          return true;
-        }
-        logf("ikernel: AKS get_configuration -> %zu bytes", n);
+        if (inband_out < sizeof state) { out.ret = kIOReturnNoSpace; return true; }
+        inband_out = sizeof state;
+        memcpy(obytes.data(), state, sizeof state);
       } else if (cls == "AppleKeyStore" && selector == 43) {
         // aks_ref_key_* multiplexer: scalar[0] is the keybag handle, input struct is a DER
         // dictionary with operation "o", output struct (often 32 KiB OOL) is DER-encoded.
@@ -9518,21 +8469,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
         std::vector<uint8_t> resp;
-        std::string unsupported_op, request_op;
-        bool passcode_set = false, passcode_unlocked = true;
-        sep_keybag_access(passcode_set, passcode_unlocked);
-        SepKeyRegistry key_registry;
-        int32_t r = aks::ref_key_method(sep_device_root(), static_cast<int32_t>(scalars[0]),
-                                        reinterpret_cast<const uint8_t*>(inband.data()), inband.size(),
-                                        resp, sep_random_bridge, passcode_set, passcode_unlocked,
-                                        &key_registry, sep_akpu_epoch(), &unsupported_op,
-                                        &request_op);
+        std::string unsupported_op;
+        int32_t r = aks::ref_key_method(static_cast<int32_t>(scalars[0]),
+                                        reinterpret_cast<const uint8_t*>(inband.data()), inband.size(), resp,
+                                        aks::default_random, nullptr, &unsupported_op);
         if (r) {
-          // Log failures at normal level so a shipped build can say whether a keychain
-          // class is unavailable (NotFound/PolicyError) without turning on --log missing.
-          // Only the operation name, status and input length: never key material.
-          logf("ikernel: AppleKeyStore ref_key %s -> %#x (in %zu)",
-               aks::printable_op(request_op).c_str(), r, inband.size());
           // Which operation a client asked for and this model does not implement: the name,
           // never the key material, so a refusal for an unimplemented operation says which.
           if (!unsupported_op.empty())
@@ -9542,8 +8483,29 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           out.ret = r;
           return true;
         }
-        out.ret = aks_reply(resp.data(), resp.size());
-        if (out.ret) return true;
+        if (ool_out) {
+          if (!ool_addr) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          if (resp.size() > ool_out) {
+            out.ret = kIOReturnNoSpace;
+            return true;
+          }
+          if (!resp.empty() && !trap::copy_out(ool_addr, resp.data(), resp.size())) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          ool_written = resp.size();
+          inband_out = 0;
+        } else {
+          if (resp.size() > inband_out) {
+            out.ret = kIOReturnNoSpace;
+            return true;
+          }
+          obytes.assign(resp.begin(), resp.end());
+          inband_out = static_cast<uint32_t>(resp.size());
+        }
       } else if (is_apple_tv() && cls == "IOAVController") {
         // IOAVControllerUserClient: selector 6 = SetPower(bool), 9 = WakeDisplay(),
         // 10 = SleepDisplay(). ATVSystemState (SSDisplay) wakes the virtual HDMI link
@@ -9686,747 +8648,202 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             return true;
           }
         }
-        if (identity::mac()) {
-          if (selector == 2 && scalar_out >= 1) {
-            // The library's read of the kext's log level (updateLogLevelFromKext): 0.
-            oscal[0] = 0;
-          } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4) &&
-                     (static_cast<uint8_t>(inband[4]) == 0x24 || static_cast<uint8_t>(inband[4]) == 0x34)) {
-            // ACMContextCreate (0x24; 0x34 with the flags): a 21-byte answer, as the library
-            // reads it: the new context's 16-byte identifier, a flag byte, and 4 bytes it keeps
-            // in the context. Creating a context does not authenticate its owner.
-            if (inband_out < 21) { out.ret = kIOReturnBadArgument; return true; }
-            inband_out = 21;
-            obytes.assign(21, 0);
+        if (selector == 2 && scalar_out >= 1) {
+          // The library's read of the kext's log level (updateLogLevelFromKext): 0.
+          oscal[0] = 0;
+        } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4) &&
+                   (static_cast<uint8_t>(inband[4]) == 0x24 || static_cast<uint8_t>(inband[4]) == 0x34)) {
+          // ACMContextCreate (0x24; 0x34 with the flags): a 21-byte answer, as the library
+          // reads it: the new context's 16-byte identifier, a flag byte, and 4 bytes it keeps
+          // in the context. Creating a context does not authenticate its owner.
+          if (inband_out < 21) { out.ret = kIOReturnBadArgument; return true; }
+          inband_out = 21;
+          obytes.assign(21, 0);
+          if (identity::mac()) {
             if (getrandom(obytes.data(), 16, 0) != 16) { out.ret = kIOReturnNoResources; return true; }
             uint8_t seed[acm::kSeedSize];
             if (getrandom(seed, sizeof seed, 0) != sizeof seed) { out.ret = kIOReturnNoResources; return true; }
             MacCredentials& mac = mac_credentials();
             std::lock_guard<std::mutex> hold(mac.lock);
             mac.contexts.add(obytes.data(), seed);
-          } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
-            // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
-            // library's own code says which reply it reads). No passcode is set, so no
-            // credential is held and no variable has a value.
-            //   0x02 ContextDelete(id), 0x05 ContextAddCredentialWithScope, 0x06 and 0x09
-            //   RemoveCredentialsBy..., no output: done;
-            //   0x19 GetEnvironmentVariable(id u32) -> kIOReturnNotFound for absent macOS
-            //   preboot/SmartCard variables (acm.h), otherwise 4 bytes, 0;
-            //   0x28 ContextSetData(id, type, ...) -> empty secure buffers only;
-            //   0x29 ContextGetData(id, type, ...) -> size or data (acm.h);
-            //   0x33 SEPControl -> a length (u32) and that many bytes (below);
-            //   0x13 ContextGetExternalForm(id), no output: the external form is the
-            //   identifier itself, which the library copies once the call succeeds;
-            //   0x12 and 0x25 ContextCreateWithExternalForm(id) -> valid (u32), flag (u8),
-            //   and for 0x25 a tracking word (u32);
-            //   0x03 ContextVerifyPolicy(id, policy, ...) -> whether it is satisfied (u32)
-            //   and the requirement that would satisfy it (acm.h);
-            //   0x0b ContextVerifyAclConstraint and 0x20 ...ForOperation -> verdict (u32)
-            //   and serialized requirement (acm.h).
-            switch (static_cast<uint8_t>(inband[4])) {
-              case 0x02: case 0x13:
-              case 0x05: case 0x06: case 0x09:
-                inband_out = 0;
-                break;
-              case 0x16:  // a Mac's coreauthd sends it around a password, and reads nothing back
-                if (!identity::mac()) { out.ret = kIOReturnUnsupported; return true; }
-                inband_out = 0;
-                break;
-              case 0x12: case 0x25: {
-                bool non_zero = false;
-                if (!acm::external_form_request(inband.data(), inband.size(), non_zero)) {
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                const uint32_t need = static_cast<uint8_t>(inband[4]) == 0x25 ? 9u : 5u;
-                if (inband_out < need) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = need;
-                obytes.assign(inband_out, 0);
-                const uint32_t valid = non_zero ? 1u : 0u;
-                memcpy(obytes.data(), &valid, 4);
-                if (need == 9u && non_zero) {
-                  const uint32_t tracking = 1u;
-                  memcpy(obytes.data() + 5, &tracking, 4);
-                }
-                break;
-              }
-              case 0x28: out.ret = kIOReturnUnsupported; return true;
-              case 0x29:
-                if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = 4;
-                obytes.assign(4, 0);
-                break;
-              case 0x19:
-                if (acm::absent_env_variable(inband.data(), inband.size())) {
-                  out.ret = kIOReturnNotFound;
-                  return true;
-                }
-                if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = 4;
-                obytes.assign(4, 0);
-                break;
-              case 0x03: {
-                if (!acm::device_owner_policy(inband.data(), inband.size())) {
-                  out.ret = kIOReturnUnsupported;
-                  return true;
-                }
-                if (inband_out < sizeof acm::kUnsatisfiedPasscode) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = sizeof acm::kUnsatisfiedPasscode;
-                obytes.assign(inband_out, 0);
-                memcpy(obytes.data(), acm::kUnsatisfiedPasscode, inband_out);
-                break;
-              }
-              case 0x0b: case 0x20: {
-                const uint8_t cmd = static_cast<uint8_t>(inband[4]);
-                const auto verdict = acm::verify_acl_constraint(inband.data(), inband.size(), cmd == 0x20);
-                if (verdict == acm::AclVerdict::kInvalid) {
-                  ILOG(kMissing, "ACM command %#x: invalid ACL request (%zu bytes)", cmd, inband.size());
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                const uint32_t* words = acm::kUnsatisfiedPasscode;
-                uint32_t bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedPasscode);
-                if (verdict == acm::AclVerdict::kSatisfied) {
-                  words = acm::kSatisfiedEmpty;
-                  bytes = static_cast<uint32_t>(sizeof acm::kSatisfiedEmpty);
-                } else if (verdict == acm::AclVerdict::kUnsatisfiedDenied) {
-                  words = acm::kUnsatisfiedEmpty;
-                  bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedEmpty);
-                }
-                if (inband_out < bytes) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = bytes;
-                obytes.assign(inband_out, 0);
-                memcpy(obytes.data(), words, inband_out);
-                break;
-              }
-              case 0x35: {
-                // LibCall_ACMContextCopyData：payload 44B [version u32=1][dstHandle16]
-                // [srcHandle16][dstType u32][srcType u32]（inband 偏移 +8）。将 src 的凭据
-                // 复制到 dst 的 dstType 槽位，无输出。
-                if (inband.size() < 52) { out.ret = kIOReturnBadArgument; return true; }
-                const uint8_t* dst_id = reinterpret_cast<const uint8_t*>(inband.data() + 12);
-                const uint8_t* src_id = reinterpret_cast<const uint8_t*>(inband.data() + 28);
-                uint32_t dst_type = 0, src_type = 0;
-                memcpy(&dst_type, inband.data() + 44, 4);
-                memcpy(&src_type, inband.data() + 48, 4);
-                dst_type &= 0xffffu;
-                src_type &= 0xffffu;
-                std::vector<uint8_t> exists;
-                if (sep_transact(sep::kEndpointScrd, sep::kScrdExists, src_id, sep::kCredentialIdSize,
-                                 exists) != sep::kOk ||
-                    sep_transact(sep::kEndpointScrd, sep::kScrdExists, dst_id, sep::kCredentialIdSize,
-                                 exists) != sep::kOk) {
-                  out.ret = kIOReturnNotFound;
-                  return true;
-                }
-                std::vector<uint8_t> get_req(sep::kCredentialIdSize + 4), cred;
-                memcpy(get_req.data(), src_id, sep::kCredentialIdSize);
-                memcpy(get_req.data() + sep::kCredentialIdSize, &src_type, 4);
-                if (sep_transact(sep::kEndpointScrd, sep::kScrdGet, get_req.data(), get_req.size(),
-                                 cred) != sep::kOk) {
-                  out.ret = kIOReturnNotFound;
-                  return true;
-                }
-                std::vector<uint8_t> set_req(sep::kCredentialIdSize + 4 + cred.size());
-                memcpy(set_req.data(), dst_id, sep::kCredentialIdSize);
-                memcpy(set_req.data() + sep::kCredentialIdSize, &dst_type, 4);
-                if (!cred.empty())
-                  memcpy(set_req.data() + sep::kCredentialIdSize + 4, cred.data(), cred.size());
-                if (sep_transact(sep::kEndpointScrd, sep::kScrdSet, set_req.data(), set_req.size(),
-                                 cred) != sep::kOk) {
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                inband_out = 0;
-                break;
-              }
-              case 0x33: {
-                // SEPControl (acm.h): a length (u32) and that many bytes, all zero.
-                uint32_t length = 0;
-                if (!acm::sep_control(inband.data(), inband.size(), length)) {
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                // Report only the shape of the request. Never dump the parameters
-                // or buffer, which can contain credential material.
-                ILOG(kMissing, "ACM SEPControl: %zu bytes in, %u data bytes out", inband.size(), length);
-                if (inband_out < 4 + length) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = 4 + length;
-                obytes.assign(inband_out, 0);
-                memcpy(obytes.data(), &length, 4);
-                break;
-              }
-              default:
-                out.ret = kIOReturnUnsupported;
-                return true;
-            }
           } else {
-            out.ret = kIOReturnUnsupported;
-            return true;
-          }
-        } else {
-          if (selector == 2 && scalar_out >= 1) {
-            // The library's read of the kext's log level (updateLogLevelFromKext): 0.
-            oscal[0] = 0;
-          } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4) &&
-                     (static_cast<uint8_t>(inband[4]) == 0x24 || static_cast<uint8_t>(inband[4]) == 0x34)) {
-            // ACMContextCreate (0x24; 0x34 with the flags): a 21-byte answer, as the library
-            // reads it: the new context's 16-byte identifier, a flag byte, and 4 bytes it keeps
-            // in the context. The identifier is registered in the software credential vault so
-            // later SetData/GetData and AppleKeyStore's credential-handle path can resolve it.
-            if (inband_out < 21) { out.ret = kIOReturnBadArgument; return true; }
-            inband_out = 21;
-            obytes.assign(21, 0);
-            std::vector<uint8_t> scrd_out;
-            if (!sep_fresh_credential_id(scrd_out)) {
-              out.ret = kIOReturnNoMemory;
-              return true;
-            }
-            // The guest uses the same opaque identifier for the software SEP
-            // and PreBoard's per-process context data. Neither authenticates the caller.
-            bool registered;
-            {
-              shm::Hold hold(g_acm->lock);
-              registered = g_acm->contexts.create(scrd_out.data(), proc::self_pid());
-            }
-            if (!registered) {
-              std::vector<uint8_t> ignored;
-              sep_transact(sep::kEndpointScrd, sep::kScrdDelete, scrd_out.data(), scrd_out.size(), ignored);
+            shm::Hold hold(g_acm->lock);
+            if (!aks::default_random(obytes.data(), 16) ||
+                !g_acm->contexts.create(obytes.data(), proc::self_pid())) {
               out.ret = kIOReturnNoResources;
               return true;
             }
-            memcpy(obytes.data(), scrd_out.data(), sep::kCredentialIdSize);  // 标识来自 SEP
-          } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
-            // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
-            // library's own code says which reply it reads).
-            //   0x02 ContextDelete(id), 0x05 ContextAddCredentialWithScope, 0x06 and 0x09
-            //   RemoveCredentialsBy..., no output: done;
-            //   0x19 GetEnvironmentVariable(id u32) -> its value, raw: 4 bytes, 0;
-            //   0x28 ContextSetData(id, type, len, data) -> stored in the credential vault;
-            //   0x29 ContextGetData(id, type, ...) -> the stored data, else 4 bytes, 0;
-            //   0x33 SEPControl -> a length (u32) and that many bytes (below);
-            //   0x13 ContextGetExternalForm(id), no output: the external form is the
-            //   identifier itself, which the library copies once the call succeeds;
-            //   0x03 ContextVerifyPolicy(id, policy, ...) -> whether it is satisfied (u32)
-            //   and the requirement that would satisfy it (acm.h).
-            // 0x05 AddCredentialWithScope / 0x0f ReplacePassphraseCredentialsWithScope 的
-            // payload 由 _SerializeAddCredential 生成（27.2/27.3 LocalAuthenticationCore）：
-            //   +8  ctx id[16]
-            //   +24 credential: type u32(+0), version u32(+4), ..., dataLen u32(+28)
-            //   +56 data[dataLen]（type 2: purpose u32 + len u32 + 128B 口令；
-            //                      type 13: len u32 + 128B 口令）
-            //   +56+dataLen scope u32
-            // 旧实现把它当成紧挨着的 [type][len][data]，会把 version=1 当长度或把整个
-            // 136 字节结构当成密码，导致 selector 15 取到错误密码。这里严格按真实布局
-            // 解出口令明文并存入软件凭据库。
-            auto acm_store_serialized_credential = [&]() -> int {
-              if (inband.size() < 60) return -1;
-              const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
-              uint32_t type = 0, data_len = 0;
-              memcpy(&type, inband.data() + 24, 4);
-              memcpy(&data_len, inband.data() + 52, 4);
-              if (type != sep::kCredTypePassphraseEntered &&
-                  type != sep::kCredTypePassphraseExtractable)
-                return 0;  // 非口令凭据（生物识别/签名/通用凭据等），无需存入密码库
-              if (data_len < 8 || data_len > inband.size() - 56 || data_len > 0x200) return -1;
-              const uint8_t* cred_data = reinterpret_cast<const uint8_t*>(inband.data() + 56);
-              size_t len_off = 0, pwd_off = 0;
-              if (type == sep::kCredTypePassphraseEntered) {
-                // ACMCredentialDataPassphraseEntered: purpose u32, passLen u32, 128 字节口令
-                if (data_len < 8) return -1;
-                len_off = 4;
-                pwd_off = 8;
-              } else {
-                // ACMCredentialDataPassphraseExtractable: passLen u32, 128 字节口令
-                len_off = 0;
-                pwd_off = 4;
+          }
+        } else if (selector == 0 && inband.size() >= 8 && !memcmp(inband.data(), "DRCS", 4)) {
+          // The commands of the client library (ACMLib's LibCall_*, by the id at +4; the
+          // library's own code says which reply it reads). No passcode is set, so no
+          // credential is held and no variable has a value.
+          //   0x02 ContextDelete(id), 0x05 ContextAddCredentialWithScope, 0x06 and 0x09
+          //   RemoveCredentialsBy..., no output: done;
+          //   0x19 GetEnvironmentVariable(id u32) -> kIOReturnNotFound for absent macOS
+          //   preboot/SmartCard variables (acm.h), otherwise 4 bytes, 0;
+          //   0x28 ContextSetData(id, type, ...) -> empty secure buffers only;
+          //   0x29 ContextGetData(id, type, ...) -> size or data (acm.h);
+          //   0x33 SEPControl -> a length (u32) and that many bytes (below);
+          //   0x13 ContextGetExternalForm(id), no output: the external form is the
+          //   identifier itself, which the library copies once the call succeeds;
+          //   0x12 and 0x25 ContextCreateWithExternalForm(id) -> valid (u32), flag (u8),
+          //   and for 0x25 a tracking word (u32);
+          //   0x03 ContextVerifyPolicy(id, policy, ...) -> whether it is satisfied (u32)
+          //   and the requirement that would satisfy it (acm.h);
+          //   0x0b ContextVerifyAclConstraint and 0x20 ...ForOperation -> verdict (u32)
+          //   and serialized requirement (acm.h).
+          switch (static_cast<uint8_t>(inband[4])) {
+            case 0x02: {
+              if (!identity::mac()) {
+                shm::Hold hold(g_acm->lock);
+                g_acm->contexts.remove(inband.data(), inband.size(), proc::self_pid());
               }
-              uint32_t pass_len = 0;
-              memcpy(&pass_len, cred_data + len_off, 4);
-              if (pass_len == 0 || pass_len > sep::kCredentialMaxBytes ||
-                  pwd_off + pass_len > data_len)
-                return -1;
-              std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + pass_len), scrd_out;
-              memcpy(req.data(), id, sep::kCredentialIdSize);
-              memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-              memcpy(req.data() + sep::kCredentialIdSize + 4, cred_data + pwd_off, pass_len);
-              const bool ok = sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(),
-                                           req.size(), scrd_out) == sep::kOk;
-              return ok ? 1 : -1;
-            };
-            switch (static_cast<uint8_t>(inband[4])) {
-              case 0x01: {
-                // ACMContextCreateLegacy：16 字节句柄 + 1 字节标志（17 字节）。
-                if (inband_out < 17) { out.ret = kIOReturnBadArgument; return true; }
-                std::vector<uint8_t> scrd_out;
-                if (!sep_fresh_credential_id(scrd_out)) {
-                  out.ret = kIOReturnNoMemory;
-                  return true;
-                }
-                inband_out = 17;
-                obytes.assign(17, 0);
-                memcpy(obytes.data(), scrd_out.data(), sep::kCredentialIdSize);
-                break;
-              }
-              case 0x16:
-                // FeatureProbe：1 字节 0。
-                if (inband_out < 1) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = 1;
-                obytes.assign(1, 0);
-                break;
-              case 0x02: {
-                // ACMContextDelete(handle): drop the context and its credentials.
-                if (inband.size() >= 8 + sep::kCredentialIdSize) {
-                  std::vector<uint8_t> scrd_out;
-                  sep_transact(sep::kEndpointScrd, sep::kScrdDelete,
-                               reinterpret_cast<const uint8_t*>(inband.data() + 8),
-                               sep::kCredentialIdSize, scrd_out);
-                }
-                {
-                  shm::Hold hold(g_acm->lock);
-                  g_acm->contexts.remove(inband.data(), inband.size(), proc::self_pid());
-                }
-                inband_out = 0;
-                break;
-              }
-              case 0x04: {
-                // ContainsCredentialTypeEx(handle, type, purpose) -> u32 present。
-                if (inband.size() < 32 || inband_out < 4) {
-                  out.ret = inband_out < 4 ? kIOReturnNoSpace : kIOReturnBadArgument;
-                  return true;
-                }
-                uint32_t type = 0, present = 0;
-                memcpy(&type, inband.data() + 24, 4);
-                const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
-                std::vector<uint8_t> scrd_out;
-                // 真实 ACM 凭据类型：1=PasscodeValidated、10=PasscodeValidated2 对应
-                // 验证态；2=PassphraseEntered、13=PassphraseExtractable 是密码凭据本身，
-                // 必须查软件凭据库是否存在（旧代码把 2 当成验证态，会误报不存在）。
-                if (type == 1 || type == 10) {
-                  std::vector<uint8_t> req(sep::kCredentialIdSize + 8);
-                  memcpy(req.data(), id, sep::kCredentialIdSize);
-                  const uint64_t now = sep_now_seconds();
-                  memcpy(req.data() + sep::kCredentialIdSize, &now, 8);
-                  if (sep_transact(sep::kEndpointScrd, sep::kScrdIsVerified, req.data(), req.size(),
-                                   scrd_out) == sep::kOk &&
-                      scrd_out.size() == 1)
-                    present = scrd_out[0] ? 1 : 0;
-                } else {
-                  std::vector<uint8_t> req(sep::kCredentialIdSize + 4);
-                  memcpy(req.data(), id, sep::kCredentialIdSize);
-                  memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-                  present = sep_transact(sep::kEndpointScrd, sep::kScrdGet, req.data(), req.size(),
-                                         scrd_out) == sep::kOk
-                                ? 1
-                                : 0;
-                }
-                inband_out = 4;
-                obytes.assign(4, 0);
-                memcpy(obytes.data(), &present, 4);
-                break;
-              }
-              case 0x0d: {
-                // ContainsPassphraseCredentialWithPurpose：输入 24B [handle][purpose][scope]，
-                // 输出 u32 found（caller: 0 -> -7, 非 0 -> 0）。
-                if (inband.size() < 32) { out.ret = kIOReturnBadArgument; return true; }
-                if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
-                const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
-                std::vector<uint8_t> exists;
-                if (sep_transact(sep::kEndpointScrd, sep::kScrdExists, id, sep::kCredentialIdSize,
-                                 exists) != sep::kOk) {
+              inband_out = 0;
+              break;
+            }
+            case 0x13: {
+              if (!identity::mac()) {
+                shm::Hold hold(g_acm->lock);
+                if (!g_acm->contexts.export_id(inband.data(), inband.size(), proc::self_pid())) {
                   out.ret = kIOReturnNotFound;
                   return true;
                 }
-                std::vector<uint8_t> pass;
-                const uint32_t found = sep_scrd_get_passcode(id, pass) ? 1u : 0u;
-                aks::crypto::secure_zero(pass.data(), pass.size());
-                inband_out = 4;
-                obytes.assign(4, 0);
-                memcpy(obytes.data(), &found, 4);
-                break;
               }
-              case 0x10: {
-                // RemovePassphraseCredentialsByPurposeAndScope：输入 24B [handle][purpose][scope]，
-                // 无输出；具体上下文时清空该上下文的密码凭据。
-                if (inband.size() < 32) { out.ret = kIOReturnBadArgument; return true; }
-                const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
-                uint32_t scope = 0;
-                memcpy(&scope, inband.data() + 28, 4);
-                bool all_zero = true;
-                for (size_t i = 0; i < sep::kCredentialIdSize; ++i) all_zero = all_zero && id[i] == 0;
-                if (!(all_zero && scope == 2)) {
-                  std::vector<uint8_t> exists;
-                  if (sep_transact(sep::kEndpointScrd, sep::kScrdExists, id, sep::kCredentialIdSize,
-                                   exists) != sep::kOk) {
-                    out.ret = kIOReturnNotFound;
-                    return true;
-                  }
-                  std::vector<uint8_t> req(sep::kCredentialIdSize + 4), scrd_out;
-                  memcpy(req.data(), id, sep::kCredentialIdSize);
-                  const uint32_t clear_type = 0;
-                  memcpy(req.data() + sep::kCredentialIdSize, &clear_type, 4);
-                  sep_transact(sep::kEndpointScrd, sep::kScrdClearData, req.data(), req.size(),
-                               scrd_out);
-                }
-                inband_out = 0;
-                break;
+              inband_out = 0;
+              break;
+            }
+            case 0x05: case 0x06: case 0x09:
+              inband_out = 0;
+              break;
+            case 0x16:  // a Mac's coreauthd sends it around a password, and reads nothing back
+              if (!identity::mac()) { out.ret = kIOReturnUnsupported; return true; }
+              inband_out = 0;
+              break;
+            case 0x12: case 0x25: {
+              bool non_zero = false;
+              if (!acm::external_form_request(inband.data(), inband.size(), non_zero)) {
+                out.ret = kIOReturnBadArgument;
+                return true;
               }
-              case 0x05: case 0x06: {
-                // ACMContextAddCredentialWithScope (0x05) / RemoveCredential (0x06)。
-                // 27.2/27.3 的密码凭据是序列化 ACMCredential（见上方布局），不是
-                // [ctx][type][len][data] 扁平结构；按真实布局解出口令明文。
-                if (inband[4] == 0x05) {
-                  const int r = acm_store_serialized_credential();
-                  logf("ikernel: ACM add credential: %zu bytes -> %s", inband.size(),
-                       r > 0 ? "stored" : (r == 0 ? "non-passphrase" : "no passcode field"));
-                }
-                inband_out = 0;
-                break;
+              const uint32_t need = static_cast<uint8_t>(inband[4]) == 0x25 ? 9u : 5u;
+              if (inband_out < need) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = need;
+              obytes.assign(inband_out, 0);
+              const uint32_t valid = non_zero ? 1u : 0u;
+              memcpy(obytes.data(), &valid, 4);
+              if (need == 9u && non_zero) {
+                const uint32_t tracking = 1u;
+                memcpy(obytes.data() + 5, &tracking, 4);
               }
-              case 0x0f: {
-                // ACMContextReplacePassphraseCredentialsWithScope (0x0f)：27.2/27.3 改密/
-                // 开密码流程用它替换口令凭据，payload 与 0x05 相同（_SerializeReplacePassphraseCredential
-                // 直接跳转 _SerializeAddCredential）。此前该命令落到 unsupported，keybagd
-                // 在写入新 ACM 凭据阶段就失败；这里按同一布局取出新口令。
-                const int r = acm_store_serialized_credential();
-                logf("ikernel: ACM replace passphrase: %zu bytes -> %s", inband.size(),
-                     r > 0 ? "stored" : (r == 0 ? "non-passphrase" : "no passcode field"));
-                inband_out = 0;
-                break;
-              }
-              case 0x09: {
-                // RemoveCredentialsByType(handle, type, scope)：保留上下文，只清掉凭据。
-                // The software SEP vault is not persisted across boots; like reference/upstream,
-                // clearing credentials for an unknown or expired handle is a successful no-op.
-                if (inband.size() >= 32) {
-                  uint32_t type = 0;
-                  memcpy(&type, inband.data() + 24, 4);
-                  const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
-                  std::vector<uint8_t> scrd_out;
-                  if (sep_transact(sep::kEndpointScrd, sep::kScrdExists, id, sep::kCredentialIdSize,
-                                   scrd_out) == sep::kOk) {
-                    std::vector<uint8_t> req(sep::kCredentialIdSize + 4);
-                    memcpy(req.data(), id, sep::kCredentialIdSize);
-                    memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-                    sep_transact(sep::kEndpointScrd, sep::kScrdClearData, req.data(), req.size(),
-                                 scrd_out);
-                  }
-                }
-                inband_out = 0;
-                break;
-              }
-              case 0x13: {
-                // ContextGetExternalForm(handle)：外部形式就是标识符本身。旧上下文在重启后
-                // 可能不在软件凭证库里，仍应保持参考/上游的成功语义。
-                if (inband.size() >= 24) {
-                  shm::Hold hold(g_acm->lock);
-                  g_acm->contexts.export_id(inband.data(), inband.size(), proc::self_pid());
-                }
-                inband_out = 0;
-                break;
-              }
-              case 0x12: case 0x25: {
-                bool non_zero;
-                if (!acm::external_form_request(inband.data(), inband.size(), non_zero)) {
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                const uint32_t need = inband[4] == 0x25 ? 9 : 5;
-                if (inband_out < need) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = need;
-                obytes.assign(need, 0);
-                if (!non_zero) break;
-                // 参考/上游对任意非零外部句柄返回 valid=1/tracking=1；上下文句柄会存进
-                // keychain 跨重启保留，而软件凭证库每次启动重建，不能因此拒绝旧句柄。
-                obytes[0] = 1;
-                if (need == 9) obytes[5] = 1;
-                break;
-              }
-              case 0x28: {
-                // ACMContextSetData: 8-byte header + 16-byte context + type(u32) + len(u32) + data.
-                if (inband.size() < 32) { out.ret = kIOReturnBadArgument; return true; }
-                uint32_t type = 0, len = 0;
-                memcpy(&type, inband.data() + 24, 4);
-                memcpy(&len, inband.data() + 28, 4);
-                type &= 0xffffu;  // 低 16 位 dataType；与 ContextGetData 的解析保持一致
-                if (type == 0 || len > sep::kCredentialMaxBytes || inband.size() < 32 + len) {
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                if ((type == 5 || type == 7) && !len && inband.size() != 32) {
-                  shm::Hold hold(g_acm->lock);
-                  auto result = g_acm->contexts.set_empty(inband.data(), inband.size(), proc::self_pid());
-                  if (result == acm::DataReply::kMissing) {
-                    // Reference/upstream does not implement 0x28 and returns Unsupported;
-                    // an old context lost across boots must not turn into a fatal NotFound/BadArgument.
-                    out.ret = kIOReturnUnsupported;
-                    return true;
-                  }
-                  if (result != acm::DataReply::kOk) { out.ret = kIOReturnBadArgument; return true; }
-                }
-                std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + len);
-                memcpy(req.data(), inband.data() + 8, sep::kCredentialIdSize);
-                memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-                if (len) memcpy(req.data() + sep::kCredentialIdSize + 4, inband.data() + 32, len);
-                std::vector<uint8_t> scrd_out;
-                if (sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(),
-                                 scrd_out) != sep::kOk) {
-                  out.ret = kIOReturnUnsupported;
-                  return true;
-                }
-                inband_out = 0;
-                break;
-              }
-              case 0x19: {
-                if (acm::absent_env_variable(inband.data(), inband.size())) {
-                  out.ret = kIOReturnNotFound;
-                  return true;
-                }
-                // GetEnvVar(varId)：varId 在 +8。var 69 为 26 字节 ACMPoolInfo，
-                // 其余返回已存值或 4 字节 0（保持既有容错行为）。
+              break;
+            }
+            case 0x28: case 0x29: {
+              const bool write = inband[4] == 0x28;
+              if (identity::mac()) {
+                if (write) { out.ret = kIOReturnUnsupported; return true; }
                 if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
-                if (inband.size() >= 12) {
-                  uint32_t var_id = 0;
-                  memcpy(&var_id, inband.data() + 8, 4);
-                  if (var_id == 69) {
-                    if (inband_out >= 26) {
-                      uint8_t info[26] = {};
-                      uint16_t active = 0;
-                      {
-                        std::vector<uint8_t> scrd_out;
-                        if (sep_transact(sep::kEndpointScrd, sep::kScrdCount, nullptr, 0,
-                                         scrd_out) == sep::kOk &&
-                            scrd_out.size() == 4)
-                          active = static_cast<uint16_t>(scrd_out[0] | (scrd_out[1] << 8));
-                      }
-                      const uint16_t max_total = 256, max_disp = 192;
-                      memcpy(info + 0, &max_total, 2);
-                      memcpy(info + 2, &max_disp, 2);
-                      memcpy(info + 4, &active, 2);
-                      memcpy(info + 6, &active, 2);
-                      inband_out = 26;
-                      obytes.assign(info, info + 26);
-                      break;
-                    }
-                    // 参考/上游不实现 ACMPoolInfo，对其他形状一律成功返回 4 字节 0；
-                    // 调用方只给 4–25 字节缓冲时不能返回 NoSpace，否则登录/凭证查询会中断。
-                    inband_out = 4;
-                    obytes.assign(4, 0);
-                    break;
-                  }
-                  std::vector<uint8_t> val;
-                  bool found = false;
-                  {
-                    std::vector<uint8_t> req(4);
-                    memcpy(req.data(), &var_id, 4);
-                    found = sep_transact(sep::kEndpointScrd, sep::kScrdEnvGet, req.data(),
-                                         req.size(), val) == sep::kOk;
-                  }
-                  const size_t n = val.size();
-                  if (found && n && inband_out >= n) {
-                    inband_out = static_cast<uint32_t>(n);
-                    obytes.assign(val.begin(), val.end());
-                    break;
-                  }
-                }
                 inband_out = 4;
                 obytes.assign(4, 0);
                 break;
               }
-              case 0x2c: {
-                // SetEnvVar(varId, value)：varId 在 +8，值从 +12 起。
-                if (inband.size() < 12) { out.ret = kIOReturnBadArgument; return true; }
-                uint32_t var_id = 0;
-                memcpy(&var_id, inband.data() + 8, 4);
-                const uint8_t* val = reinterpret_cast<const uint8_t*>(inband.data() + 12);
-                const size_t len = inband.size() - 12;
-                std::vector<uint8_t> req(4 + len), scrd_out;
-                memcpy(req.data(), &var_id, 4);
-                if (len) memcpy(req.data() + 4, val, len);
-                if (sep_transact(sep::kEndpointScrd, sep::kScrdEnvSet, req.data(), req.size(),
-                                 scrd_out) != sep::kOk) {
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                inband_out = 0;
-                break;
+              acm::DataReply result;
+              {
+                shm::Hold hold(g_acm->lock);
+                const int32_t pid = proc::self_pid();
+                result = write ? g_acm->contexts.set_empty(inband.data(), inband.size(), pid)
+                               : g_acm->contexts.read(inband.data(), inband.size(), obytes.data(),
+                                                      inband_out, aks::default_random, pid);
               }
-              case 0x29: {
-                // ACMContextGetData: return stored credential bytes when this context has any;
-                // otherwise keep the historical 4 zero bytes. byte 28 为 getSizeOnly 标志。
-                bool found = false;
-                uint8_t data[sep::kCredentialMaxBytes];
-                size_t n = 0;
-                uint32_t raw_type = 0, type = 0;
-                bool size_only = false;
-                const uint8_t* id = nullptr;
-                if (inband.size() >= 24) {
-                  id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
-                  if (inband.size() >= 28) memcpy(&raw_type, inband.data() + 24, 4);
-                  type = raw_type & 0xffffu;  // 低 16 位 dataType，高 16 位属性号
-                  if (inband.size() >= 29) size_only = inband[28] != 0;
-                  if (raw_type == 13) {
-                    acm::DataReply result;
-                    {
-                      shm::Hold hold(g_acm->lock);
-                      result = g_acm->contexts.read(inband.data(), inband.size(), obytes.data(),
-                                                    inband_out, aks::default_random, proc::self_pid());
-                    }
-                    if (result == acm::DataReply::kOk) {
-                      method_reply(obytes.data(), inband_out, oscal);
-                      aks::crypto::secure_zero(obytes.data(), inband_out);
-                      return true;
-                    } else if (result == acm::DataReply::kMissing) {
-                      // 参考/上游对未知/重启后丢失的上下文返回 4 字节零并成功；
-                      // 不能把未持久化的软件凭证库缺失当成硬错误。
-                      found = false;
-                    } else {
-                      if (result == acm::DataReply::kNoSpace) out.ret = kIOReturnNoSpace;
-                      else if (result == acm::DataReply::kRandomError) out.ret = kIOReturnNoResources;
-                      else out.ret = kIOReturnBadArgument;
-                      return true;
-                    }
+              switch (result) {
+                case acm::DataReply::kInvalid: out.ret = kIOReturnBadArgument; return true;
+                case acm::DataReply::kMissing: out.ret = kIOReturnNotFound; return true;
+                case acm::DataReply::kNoSpace: out.ret = kIOReturnNoSpace; return true;
+                case acm::DataReply::kRandomError: out.ret = kIOReturnNoResources; return true;
+                case acm::DataReply::kOk:
+                  if (write) {
+                    inband_out = 0;
+                    break;
                   }
-                  if ((raw_type >> 16) != 0) {
-                    // 属性查询保持 fail-closed：返回 0 长度。
-                    found = false;
-                  } else {
-                    if (type) {
-                      std::vector<uint8_t> req(sep::kCredentialIdSize + 4);
-                      memcpy(req.data(), id, sep::kCredentialIdSize);
-                      memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-                      std::vector<uint8_t> scrd_out;
-                      if (sep_transact(sep::kEndpointScrd, sep::kScrdGet, req.data(), req.size(),
-                                       scrd_out) == sep::kOk &&
-                          scrd_out.size() <= sizeof data) {
-                        n = scrd_out.size();
-                        if (n) memcpy(data, scrd_out.data(), n);
-                        found = true;
-                      }
-                    }
-                    if (!found) {
-                      std::vector<uint8_t> scrd_out;
-                      if (sep_transact(sep::kEndpointScrd, sep::kScrdPasscodeGet, id,
-                                       sep::kCredentialIdSize, scrd_out) == sep::kOk &&
-                          scrd_out.size() <= sizeof data) {
-                        n = scrd_out.size();
-                        if (n) memcpy(data, scrd_out.data(), n);
-                        found = true;
-                      }
-                    }
-                  }
-                }
-                if (found) {
-                  if (size_only) {
-                    if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
-                    const uint32_t len = static_cast<uint32_t>(n);
-                    inband_out = 4;
-                    obytes.assign(4, 0);
-                    memcpy(obytes.data(), &len, 4);
-                  } else if (inband_out < n) {
-                    out.ret = kIOReturnNoSpace;
-                    return true;
-                  } else {
-                    inband_out = static_cast<uint32_t>(n);
-                    obytes.assign(data, data + n);
-                  }
-                } else {
+                  method_reply(obytes.data(), inband_out, oscal);
+                  aks::crypto::secure_zero(obytes.data(), inband_out);
+                  return true;
+                case acm::DataReply::kOther:
+                  if (write) { out.ret = kIOReturnUnsupported; return true; }
                   if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
                   inband_out = 4;
                   obytes.assign(4, 0);
-                }
-                break;
+                  break;
               }
-              case 0x03: {
-                if (!acm::device_owner_policy(inband.data(), inband.size())) {
-                  out.ret = kIOReturnUnsupported;
-                  return true;
-                }
-                bool verified = false;
-                const uint64_t now = sep_now_seconds();
-                if (inband.size() >= 8 + sep::kCredentialIdSize) {
-                  std::vector<uint8_t> req(sep::kCredentialIdSize + 8), scrd_out;
-                  memcpy(req.data(), inband.data() + 8, sep::kCredentialIdSize);
-                  memcpy(req.data() + sep::kCredentialIdSize, &now, 8);
-                  if (sep_transact(sep::kEndpointScrd, sep::kScrdIsVerified, req.data(), req.size(),
-                                   scrd_out) == sep::kOk &&
-                      scrd_out.size() == 1)
-                    verified = scrd_out[0] != 0;
-                }
-                // 上下文密码未验证时，软件 SEP 的指纹校验态可满足 DeviceOwnerAuthentication
-                // （带密码回退）与 DeviceOwnerAuthenticationWithBiometrics 两种策略；...WithWatch 不行。
-                if (!verified && acm::biometry_policy(inband.data(), inband.size()))
-                  verified = sep_scrd_biometry_verified(now);
-                if (verified) {
-                  // 上下文里的密码或指纹已由 SEP 验证且在复用窗口内：策略满足、无附加要求。
-                  if (inband_out < sizeof acm::kSatisfiedPolicy) { out.ret = kIOReturnNoSpace; return true; }
-                  inband_out = sizeof acm::kSatisfiedPolicy;
-                  obytes.assign(inband_out, 0);
-                  memcpy(obytes.data(), acm::kSatisfiedPolicy, inband_out);
-                } else {
-                  if (inband_out < sizeof acm::kUnsatisfiedPasscode) { out.ret = kIOReturnNoSpace; return true; }
-                  inband_out = sizeof acm::kUnsatisfiedPasscode;
-                  obytes.assign(inband_out, 0);
-                  memcpy(obytes.data(), acm::kUnsatisfiedPasscode, inband_out);
-                }
-                break;
+              break;
+            }
+            case 0x19:
+              if (acm::absent_env_variable(inband.data(), inband.size())) {
+                out.ret = kIOReturnNotFound;
+                return true;
               }
-              case 0x0b: case 0x20: {
-                const uint8_t cmd = static_cast<uint8_t>(inband[4]);
-                const auto verdict = acm::verify_acl_constraint(inband.data(), inband.size(), cmd == 0x20);
-                if (verdict == acm::AclVerdict::kInvalid) {
-                  ILOG(kMissing, "ACM command %#x: invalid ACL request (%zu bytes)", cmd, inband.size());
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                const uint32_t* words = acm::kUnsatisfiedPasscode;
-                uint32_t bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedPasscode);
-                if (verdict == acm::AclVerdict::kSatisfied) {
-                  words = acm::kSatisfiedEmpty;
-                  bytes = static_cast<uint32_t>(sizeof acm::kSatisfiedEmpty);
-                } else if (verdict == acm::AclVerdict::kUnsatisfiedDenied) {
-                  words = acm::kUnsatisfiedEmpty;
-                  bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedEmpty);
-                }
-                if (inband_out < bytes) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = bytes;
-                obytes.assign(inband_out, 0);
-                memcpy(obytes.data(), words, inband_out);
-                break;
-              }
-              case 0x33: {
-                // SEPControl (acm.h): a length (u32) and that many bytes, all zero.
-                uint32_t length = 0;
-                if (!acm::sep_control(inband.data(), inband.size(), length)) {
-                  out.ret = kIOReturnBadArgument;
-                  return true;
-                }
-                if (inband_out < 4 + length) { out.ret = kIOReturnNoSpace; return true; }
-                inband_out = 4 + length;
-                obytes.assign(inband_out, 0);
-                memcpy(obytes.data(), &length, 4);
-                break;
-              }
-              default:
+              if (inband_out < 4) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = 4;
+              obytes.assign(4, 0);
+              break;
+            case 0x03: {
+              if (!acm::device_owner_policy(inband.data(), inband.size())) {
                 out.ret = kIOReturnUnsupported;
                 return true;
+              }
+              if (inband_out < sizeof acm::kUnsatisfiedPasscode) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = sizeof acm::kUnsatisfiedPasscode;
+              obytes.assign(inband_out, 0);
+              memcpy(obytes.data(), acm::kUnsatisfiedPasscode, inband_out);
+              break;
             }
-          } else {
-            out.ret = kIOReturnUnsupported;
-            return true;
+            case 0x0b: case 0x20: {
+              const uint8_t cmd = static_cast<uint8_t>(inband[4]);
+              const auto verdict = acm::verify_acl_constraint(inband.data(), inband.size(), cmd == 0x20);
+              if (verdict == acm::AclVerdict::kInvalid) {
+                ILOG(kMissing, "ACM command %#x: invalid ACL request (%zu bytes)", cmd, inband.size());
+                out.ret = kIOReturnBadArgument;
+                return true;
+              }
+              const uint32_t* words = acm::kUnsatisfiedPasscode;
+              uint32_t bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedPasscode);
+              if (verdict == acm::AclVerdict::kSatisfied) {
+                words = acm::kSatisfiedEmpty;
+                bytes = static_cast<uint32_t>(sizeof acm::kSatisfiedEmpty);
+              } else if (verdict == acm::AclVerdict::kUnsatisfiedDenied) {
+                words = acm::kUnsatisfiedEmpty;
+                bytes = static_cast<uint32_t>(sizeof acm::kUnsatisfiedEmpty);
+              }
+              if (inband_out < bytes) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = bytes;
+              obytes.assign(inband_out, 0);
+              memcpy(obytes.data(), words, inband_out);
+              break;
+            }
+            case 0x33: {
+              // SEPControl (acm.h): a length (u32) and that many bytes, all zero.
+              uint32_t length = 0;
+              if (!acm::sep_control(inband.data(), inband.size(), length)) {
+                out.ret = kIOReturnBadArgument;
+                return true;
+              }
+              // Report only the shape of the request. Never dump the parameters
+              // or buffer, which can contain credential material.
+              ILOG(kMissing, "ACM SEPControl: %zu bytes in, %u data bytes out", inband.size(), length);
+              if (inband_out < 4 + length) { out.ret = kIOReturnNoSpace; return true; }
+              inband_out = 4 + length;
+              obytes.assign(inband_out, 0);
+              memcpy(obytes.data(), &length, 4);
+              break;
+            }
+            default:
+              out.ret = kIOReturnUnsupported;
+              return true;
           }
+        } else {
+          out.ret = kIOReturnUnsupported;
+          return true;
         }
-      } else if (cls == "AppleSEPManager") {
-        // 软件 SEP（AppleSEPManagerUserClient）。iOS 27 的精确 selector 表属于未公开
-        // 逆向数据，这里不臆造编号：把每个调用的“形状”（selector、标量/结构输入输出
-        // 尺寸）记入 missing 日志，便于用真机日志逐个收敛；返回保持与原通配零填充一致，
-        // 不改变任何既有 guest 行为。输出结构显式清零，避免复用缓冲残留上一次的内容。
-        ILOG(kMissing,
-             "AppleSEPManager selector %u: scalars %zu/%u, struct %zu/%u, ool %llu",
-             selector, scalars.size(), scalar_out, inband.size(), inband_out,
-             (unsigned long long)ool_out);
-        obytes.assign(inband_out, 0);
-        std::fill(oscal.begin(), oscal.end(), 0);
       } else if (cls == "AppleMobileFileIntegrity") {
         // Observed on iOS 27.2.1 (24B156) during an enterprise profile
         // restart: AMFIArmSecurityBootMode (11) and AMFICompleteSecurityBootMode
@@ -10486,108 +8903,10 @@ void set_serial(const char* serial) {
   if (g_loaded.load(std::memory_order_acquire)) configure_platform();
 }
 
-int32_t sep_transact(uint8_t endpoint, uint8_t op, const uint8_t* in, size_t in_len,
-                     std::vector<uint8_t>& out) {
-  out.clear();
-  shm::Hold hold(g_sep->lock);
-  sep::Enclave& sep = sep_enclave();
-  const uint64_t before = sep.state_generation();
-  const int32_t r = sep.transact(endpoint, op, in, in_len, out);
-  if (sep.state_generation() != before) sep_enclave_save_locked();
-  return r;
-}
-
-// ---- 指纹（/dev/annibale-fp 虚拟驱动）与软件 SEP / keybag 的接缝 ----------------------------
-
-int32_t bio_sep_enroll(const uint8_t tmpl[16]) {
-  if (!tmpl) return sep::kBadArgument;
-  std::vector<uint8_t> out;
-  return sep_transact(sep::kEndpointSbio, sep::kSbioEnroll, tmpl, 16, out);
-}
-
-int32_t bio_sep_verify(const uint8_t tmpl[16]) {
-  if (!tmpl) return sep::kBadArgument;
-  // 模板 id（16）+ now（8）+ ttl（8）：sbio 校验成功后把生物识别验证态标记 30 秒，
-  // 与 K90 驱动 FP_BIO_UNLOCK_TTL_SEC 一致；ACM 的 DeviceOwnerAuthenticationWithBiometrics
-  // 策略和 ACM 0x03 命令据此在窗口内满足。
-  uint8_t req[32];
-  memcpy(req, tmpl, 16);
-  const uint64_t now = sep_now_seconds(), ttl = 30;
-  memcpy(req + 16, &now, 8);
-  memcpy(req + 24, &ttl, 8);
-  std::vector<uint8_t> out;
-  return sep_transact(sep::kEndpointSbio, sep::kSbioVerify, req, sizeof req, out);
-}
-
-int32_t bio_sep_delete(const uint8_t tmpl[16]) {
-  std::vector<uint8_t> out;
-  return sep_transact(sep::kEndpointSbio, sep::kSbioDelete, tmpl, tmpl ? 16 : 0, out);
-}
-
-uint32_t bio_sep_enrolled() {
-  std::vector<uint8_t> out;
-  if (sep_transact(sep::kEndpointSbio, sep::kSbioGetState, nullptr, 0, out) != sep::kOk ||
-      out.size() < 4)
-    return 0;
-  uint32_t n = 0;
-  memcpy(&n, out.data(), 4);
-  return n;
-}
-
-void aks_notify_lock_state() {
-  // 与 XNU 的 IOService::messageClients(kMiniAKSLockStateEvent) 相同的兴趣通知负载：
-  // OSNotificationHeader64(12, 160, refs) + 消息 0xe3ffd00d + 空参数。只投递本进程登记的
-  // AppleKeyStore IOGeneralInterest 客户端；跨进程的唤醒由 ensure_keybag_watcher 负责。
-  struct __attribute__((packed)) {
-    uint32_t content_size;
-    uint32_t notification_type;
-    uint64_t refs[8];
-    uint32_t message;
-    uint64_t argument;
-  } body{};
-  static_assert(sizeof(body) == 84);
-  body.content_size = sizeof body.message + sizeof body.argument;
-  body.notification_type = 160;  // kIOServiceMessageNotificationType (kernel/battery.cpp)
-  body.message = 0xe3ffd00du;  // kMiniAKSLockStateEvent
-  std::lock_guard<std::mutex> hold(g_iter_lock);
-  std::erase_if(g_interest, [&](Interest& c) {
-    if (c.node < 0 || c.node >= static_cast<int>(g_nodes.size())) return true;
-    const std::string& cls = g_nodes[c.node].cls;
-    if (cls != "AppleKeyStore" && !conforms(g_nodes[c.node], "AppleKeyStore")) return false;
-    if (!ipc::io_interest_alive(c.notifier)) return true;
-    memcpy(body.refs, c.header.refs, sizeof body.refs);
-    ipc::io_interest_notify(c.notifier, 53, &body, sizeof body);
-    return false;
-  });
-}
-
-
-bool aks_arm_bio_unlock(uint32_t ttl_seconds) {
-  bool armed = false;
-  {
-    shm::Hold hold(g_sep->keybag_lock);
-    armed = sep_keybag().arm_bio_unlock(sep_now_seconds(), ttl_seconds) == sep::kOk;
-  }
-  if (armed) aks_publish_lock_state();
-  return armed;
-}
-
-void aks_drop_bio_unlock() {
-  bool was_armed = false;
-  {
-    shm::Hold hold(g_sep->keybag_lock);
-    was_armed = sep_keybag().bio_armed();
-    sep_keybag().drop_bio_unlock();
-  }
-  if (was_armed) aks_publish_lock_state();
-}
-
 void init() {
   g_acm = shm::make<AcmState>();
   g_latest_motion = shm::make<LatestMotion>();
   g_latest_compass_motion = shm::make<LatestCompassMotion>();
-  // 在任何 guest 进程 fork 之前分配：所有进程继承同一份软件 SEP 状态。
-  g_sep = shm::make<SepShared>();
   // On visionOS backboardd serves input while wakeboardd swaps the display.
   if (identity::vision()) {
     g_shared_front = new (shm::alloc(sizeof(std::atomic<uint32_t>))) std::atomic<uint32_t>(0);

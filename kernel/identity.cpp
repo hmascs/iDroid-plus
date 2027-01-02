@@ -105,8 +105,7 @@ bool configure_device_model(const char* model) {
 
 bool model_overridden() { return g_model_overridden; }
 
-bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, bool dynamic_island,
-                             bool touch_id) {
+bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, bool dynamic_island) {
   if (!root || !ios()) return false;
   std::string d(root);
   while (d.size() > 1 && d.back() == '/') d.pop_back();
@@ -137,18 +136,13 @@ bool sync_mobilegestalt_mode(const char* root, unsigned width, unsigned height, 
     return false;
   }
 
-  char flags[48];
-  // " touch-id2" invalidates caches written by earlier Touch ID builds, which still had
-  // Face ID's pearl node and so answered PearlIDCapability. The marker is only a cache key;
-  // the kernel now also hides pearl nodes whenever --touch-id is active.
-  snprintf(flags, sizeof flags, "%s%s", dynamic_island ? " island" : "",
-           touch_id ? " touch-id2" : "");
   char mode[96];
   if (!model_overridden()) {
-    snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(), flags);
+    snprintf(mode, sizeof mode, "%ux%u@%u%s\n", width, height, display_scale(),
+             dynamic_island ? " island" : "");
   } else {
-    snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v2\n", width, height, display_scale(), flags,
-             get().machine);
+    snprintf(mode, sizeof mode, "%ux%u@%u%s|%s|v2\n", width, height, display_scale(),
+             dynamic_island ? " island" : "", get().machine);
   }
   if (!had_marker || strcmp(last, mode) != 0) {
     if (unlink(cache.c_str()) == 0 || errno == ENOENT) {

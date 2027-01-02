@@ -4,36 +4,11 @@
 // /System/Library/Caches/idroid/registry.bin, built by tools/fwprep/registry.go), matching,
 // properties in binary and XML form, iterators and user-client connections.
 #pragma once
-#include <cstddef>
-#include <cstdint>
-#include <vector>
 #include <string>
 
 #include "mig.h"
 
 namespace idroid::iokit {
-
-// 软件 SEP 邮箱事务：把 (endpoint, op, in) 交给 Enclave 处理，响应写入 out。
-// 状态发生变化（ART 推进 / sars 代次推进 / xART 写入删除）时自动落盘到 guest 数据卷。
-int32_t sep_transact(uint8_t endpoint, uint8_t op, const uint8_t* in, size_t in_len,
-                     std::vector<uint8_t>& out);
-
-// 指纹（Mesa）与软件 SEP / 软件 keybag 的接缝，供 kernel/bsd.cpp 的 /dev/annibale-fp
-// 虚拟驱动使用。所有函数自行加锁，可在任意 guest 线程调用。
-//   bio_sep_enroll  录入 16 字节模板 id（模板 id 即 BiometricKitIdentity 的 UUID）。
-//   bio_sep_verify  校验模板并把生物识别验证态标记 now+30s（ACM 的生物识别策略据此满足）。
-//   bio_sep_delete  删除一枚模板；tmpl 为空时清空全部。
-//   bio_sep_enrolled 返回 SEP 当前已录入的模板枚数（用于和身份目录对账）。
-int32_t bio_sep_enroll(const uint8_t tmpl[16]);
-int32_t bio_sep_verify(const uint8_t tmpl[16]);
-int32_t bio_sep_delete(const uint8_t tmpl[16]);
-uint32_t bio_sep_enrolled();
-
-// 指纹解锁令牌（BioUnlocked, sls=7）：匹配通过且 for_unlock 时布置，TTL 秒后失效；
-// 布置/撤销时向注册了 AppleKeyStore IOGeneralInterest 的进程广播锁状态事件。
-bool aks_arm_bio_unlock(uint32_t ttl_seconds);
-void aks_drop_bio_unlock();
-void aks_notify_lock_state();
 
 // Allocates the shared input queue before guest processes fork.
 void init_input();
@@ -61,10 +36,6 @@ extern bool g_adaptive_phase;
 extern bool g_dynamic_island;
 // Includes the firmware's native island even without --dynamic-island.
 bool has_dynamic_island();
-// --touch-id: publish /arm-io/mesa so MobileGestalt's touch-id answer (HasMesa) is yes and
-// BiometricKit/LocalAuthentication offer Touch ID. The fingerprint itself is the host's
-// (Android BiometricLink); see iokit.cpp load() and docs/touch-id.md.
-extern bool g_touch_id;
 
 // Answers an IOKit MIG request (ids 2800..2899) sent to the main port or to an IOKit
 // object. Returns false if the routine is not one handled here.
