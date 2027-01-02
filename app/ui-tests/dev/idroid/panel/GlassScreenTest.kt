@@ -169,12 +169,19 @@ class GlassScreenTest {
         try {
             bundled.forEach { assertTrue(it.createNewFile()) }
             Gpu.DriverMode.TURNIP.save(app)
+            Gpu.TurnipMode.UBWC.save(app)
             val intent = Intent(app, SettingsActivity::class.java).putExtra("page", "DISPLAY")
             Robolectric.buildActivity(SettingsActivity::class.java, intent).setup().use { controller ->
                 val activity = controller.get()
                 val display = DisplayPage(activity)
                 val hint = activity.getString(R.string.graphics_white_screen_help)
                 val group = display.sections().single { it.footer?.contains(hint) == true }
+                val safe = activity.getString(R.string.graphics_safe_action)
+                val action = group.items.filterIsInstance<dev.idroid.panel.ui.RowItem>().single { it.title == safe }
+                checkNotNull(action.onClick).invoke()
+                assertEquals(Gpu.TurnipMode.SAFE, Gpu.TurnipMode.current(activity))
+                assertEquals(Gpu.DriverMode.TURNIP, Gpu.DriverMode.current(activity))
+                assertTrue(display.sections().flatMap { it.items }.none { it.title == safe })
                 val driver = group.items.filterIsInstance<dev.idroid.panel.ui.ChoiceItem>().single { it.title == activity.getString(R.string.settings_gpu_driver) }
                 val system = driver.options().indexOfFirst { it.label == activity.getString(R.string.settings_gpu_driver_system) }
                 assertTrue(system >= 0)
@@ -182,9 +189,10 @@ class GlassScreenTest {
                 settle()
                 assertEquals(Gpu.DriverMode.SYSTEM, Gpu.DriverMode.current(activity))
                 assertTrue(display.sections().none { it.footer?.contains(hint) == true })
-                assertEquals(mode, Gpu.TurnipMode.current(activity))
+                assertEquals(Gpu.TurnipMode.SAFE, Gpu.TurnipMode.current(activity))
             }
         } finally {
+            mode.save(app)
             previous.save(app)
             bundled.forEach { it.delete() }
         }

@@ -14,10 +14,18 @@ final class StoreProbe {
     static final int SKIPPED = 0, DNS = -1, TLS = -2, TIMEOUT = -3, FAILED = -4;
 
     static int check() {
+        return check("https://apps.apple.com/");
+    }
+
+    static int accountPage() {
+        return check("https://account.apple.com/");
+    }
+
+    private static int check(String address) {
         try {
             // The launcher has no cookie store. Decline if a library has installed one.
             if (CookieHandler.getDefault() != null) return SKIPPED;
-            return head((HttpURLConnection) new URL("https://apps.apple.com/").openConnection());
+            return head((HttpURLConnection) new URL(address).openConnection());
         } catch (IOException | RuntimeException e) {
             return FAILED;
         }

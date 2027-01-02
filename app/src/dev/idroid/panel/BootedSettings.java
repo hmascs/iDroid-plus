@@ -30,6 +30,10 @@ final class BootedSettings {
             // The iPhone 14's own size stays as it is (PhoneDisplay).
             if (!Device.olderIOS(c) && width != PhoneDisplay.IPHONE_14) now.put("immersive", "" + display.getBoolean(PhoneDisplay.IMMERSIVE, false));
             if (!Device.olderIOS(c)) now.put("island", panel.getString(Kernel.DYNAMIC_ISLAND, "off"));
+            if (BiometricLink.supported(c)) {
+                now.put("touch_id", !BiometricLink.enabled(c) ? "off"
+                        : BiometricLink.nativePluginEnabled(c) ? "mesa" : "enabled");
+            }
             now.put("lock", "" + panel.getBoolean(LockScreen.LOCK_PREF, false));
             // iOS has the microphone at once, but its camera only as the boot describes it (GuestFiles).
             now.put("camera", !panel.getBoolean(CameraLink.ENABLED, true) ? "off" : MicLink.enabled(c) ? "sound" : "silent");
@@ -50,6 +54,7 @@ final class BootedSettings {
         now.put("serial", String.valueOf(Kernel.serial(c)));  // the user's own: the first boot makes the default
         if (device != Device.VISION) now.put("refresh", Gpu.RefreshMode.current(c).name());
         now.put("driver", Gpu.DriverMode.current(c).name());
+        if (device.ios()) now.put("renderbox", String.valueOf(Gpu.renderBoxGpuEnabled(c)));
         now.put("turnip", Gpu.TurnipMode.current(c).name());
         now.put("cpu", "" + Gpu.cpuChosen(c));
         return now;

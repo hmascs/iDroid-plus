@@ -43,6 +43,7 @@ import dev.idroid.panel.ui.Section
 import dev.idroid.panel.ui.Sign
 import dev.idroid.panel.ui.Signs
 import dev.idroid.panel.ui.Slider
+import dev.idroid.panel.ui.RowItem
 import dev.idroid.panel.ui.SwitchItem
 import dev.idroid.panel.ui.Text
 import dev.idroid.panel.ui.Type
@@ -356,8 +357,18 @@ internal class DisplayPage(a: SettingsActivity) : SettingsPage(a) {
                 add(ChoiceItem(
                     text(R.string.settings_turnip_mode), text(turnip.label),
                     { Gpu.TurnipMode.entries.map { Option(text(it.label)) } }, turnip.ordinal,
-                    keywords = "vulkan gpu ubwc sysmem 显卡 渲染 安全模式",
+                    keywords = "vulkan gpu ubwc sysmem flicker 显卡 渲染 安全模式 闪屏 闪烁",
                 ) { Gpu.TurnipMode.entries[it].save(a); a.changed() })
+                if (Gpu.DriverMode.current(a) == Gpu.DriverMode.TURNIP &&
+                    (turnip == Gpu.TurnipMode.UBWC || turnip == Gpu.TurnipMode.UBWC_HINT)) {
+                    add(RowItem(
+                        text(R.string.graphics_safe_action), text(R.string.graphics_safe_restart),
+                        action = true, keywords = "turnip flicker 闪屏 闪烁",
+                    ) {
+                        Gpu.TurnipMode.SAFE.save(a)
+                        a.changed()
+                    })
+                }
             }
         }
         add(Section(

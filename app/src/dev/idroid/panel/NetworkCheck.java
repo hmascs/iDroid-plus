@@ -108,39 +108,47 @@ final class NetworkCheck {
         current.start(a.getApplicationContext(), store);
     }
 
+    private static int awaitProbe(FutureTask<Integer> probe, long deadline) {
+        try {
+            return probe.get(Math.max(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            return StoreProbe.TIMEOUT;
+        } catch (ExecutionException | InterruptedException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            return StoreProbe.FAILED;
+        } finally {
+            probe.cancel(true);
+        }
+    }
+
     private void start(Context app, boolean store) {
         BootStats boot = Kernel.stats;
         new Thread(() -> {
             FutureTask<Integer> site = new FutureTask<>(StoreProbe::check);
             long deadline = SystemClock.elapsedRealtime() + 11000;
-            if (store) new Thread(site, "public Store check").start();
+            FutureTask<Integer> account = new FutureTask<>(StoreProbe::accountPage);
+            if (store) {
+                new Thread(site, "public Store check").start();
+                new Thread(account, "public account page check").start();
+            }
             String result;
             try {
                 result = check(app, device);
             } catch (IOException | ErrnoException | RuntimeException e) {
                 result = "?";
             }
-            int code = StoreProbe.SKIPPED;
-            if (store) {
-                try {
-                    code = site.get(Math.max(0, deadline - SystemClock.elapsedRealtime()), TimeUnit.MILLISECONDS);
-                } catch (TimeoutException e) {
-                    code = StoreProbe.TIMEOUT;
-                } catch (ExecutionException | InterruptedException e) {
-                    if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-                    code = StoreProbe.FAILED;
-                } finally {
-                    site.cancel(true);
-                }
-            }
+            int code = store ? awaitProbe(site, deadline) : StoreProbe.SKIPPED;
+            int accountCode = store ? awaitProbe(account, deadline) : StoreProbe.SKIPPED;
             String codes = NetworkReport.safeCodes(result);
             // Keep just one explicitly requested result per guest model. A
             // reattached guest may have no BootStats in this launcher process.
             preferences(app, device).edit().putLong("time", System.currentTimeMillis())
                     .putLong("boot", boot == null ? -1 : boot.start)
-                    .putString("guest", codes).putInt("store", code).apply();
+                    .putString("guest", codes).putInt("store", code)
+                    .putInt("accountPage", accountCode).apply();
             String message = report(app, device.system, codes) + (store ? "\n\n"
-                    + app.getString(R.string.net_store_report, storeStatus(app, code)) : "");
+                    + app.getString(R.string.net_store_report, storeStatus(app, code)) + "\n"
+                    + app.getString(R.string.net_account_page, storeStatus(app, accountCode)) : "");
             new Handler(Looper.getMainLooper()).post(() -> finish(host(app) + message));
         }, "guest network check").start();
     }
@@ -158,7 +166,8 @@ final class NetworkCheck {
         return "Last manual check (" + (same ? "this boot" : "earlier or unconfirmed boot")
                 + ", " + new java.util.Date(when) + ")\n"
                 + "Guest example.com " + NetworkReport.summary(saved.getString("guest", "?")) + "\n"
-                + "Android apps.apple.com " + StoreProbe.summary(saved.getInt("store", 0)) + "\n";
+                + "Android apps.apple.com " + StoreProbe.summary(saved.getInt("store", 0)) + "\n"
+                + "Android account.apple.com " + StoreProbe.summary(saved.getInt("accountPage", 0)) + "\n";
     }
 
     private static String storeStatus(Context c, int code) {

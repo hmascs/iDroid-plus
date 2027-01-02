@@ -172,3 +172,11 @@
 - 验证了交接的七个功能与测试提交均为 2755 祖先，最新 118fb62c3 增加诊断。日志显示 SM8750 使用 Turnip UBWC。
 - 下一步为修复设置状态、提供可撤销的安全模式入口和用户主动触发的公开站点诊断。
 - 重叠提醒为锁屏和商店任务的系统组件由对应分支负责。本次范围是安卓面板。
+
+## 2027-01-02 · 2756 面板改动
+
+- 目标与状态为修正指纹和图形设置的重启提示，支持闪屏对照和账号站点检查，已完成源码修改。
+- 已改文件为 HardwarePage.kt、BootedSettings.java、DisplayPage.kt、NetworkCheck.java、StoreProbe.java、network-check.xml、plus_ui.xml、GlassScreenTest.kt 和本页。
+- 验证为 NetworkReportTest、StoreProbeTest、日志归档和 19 项翻译测试通过。
+- 下一步为检查 Turnip 模式切换并打包，真机仍需复测。
+- 重叠提醒：仅调整安卓设置和手动诊断。系统级密码、指纹和账号错误的实际根因待验证。
