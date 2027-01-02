@@ -1197,7 +1197,8 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t keybag_handle,
                               std::vector<uint8_t>& out, RandomFn rng = default_random,
                               bool passcode_set = false, bool passcode_unlocked = true,
                               RefKeyRegistry* registry = nullptr, uint32_t akpu_epoch = 0,
-                              std::string* unsupported_op = nullptr) {
+                              std::string* unsupported_op = nullptr,
+                              std::string* request_op = nullptr) {
   out.clear();
   const DerView req{req_in, in_len};
   if (!dict_validate(req)) return kReturnBadArgument;
@@ -1205,6 +1206,8 @@ inline int32_t ref_key_method(const sep::RootKeys& root, int32_t keybag_handle,
   DerView op_der, op_str;
   if (!dict_find(req, "o", op_der) || !read_exact_tlv(op_der, kTagUtf8, op_str))
     return kReturnBadArgument;
+  if (request_op)
+    request_op->assign(reinterpret_cast<const char*>(op_str.data), op_str.len);
 
   // Key signing-key selection (akd "osko"): sko=1 (system key operate), skt=1/2
   // (sym / EC key type) is satisfied by the software key store with an empty reply.

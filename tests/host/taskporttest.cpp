@@ -145,6 +145,7 @@ AuditIdentity audit_identity_of_pid(int32_t) { return {}; }
 bool entitlement(const char*, const char*, char*, size_t) { return false; }
 const char* mach_name(int) { return "?"; }
 uint32_t received_persona(uint32_t sent) { return sent; }
+bool persona_adopt_any() { return false; }
 void task_counters(int, uint8_t (&)[96], bool) {}
 }
 namespace proc {

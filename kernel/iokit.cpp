@@ -9518,15 +9518,21 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
         std::vector<uint8_t> resp;
-        std::string unsupported_op;
+        std::string unsupported_op, request_op;
         bool passcode_set = false, passcode_unlocked = true;
         sep_keybag_access(passcode_set, passcode_unlocked);
         SepKeyRegistry key_registry;
         int32_t r = aks::ref_key_method(sep_device_root(), static_cast<int32_t>(scalars[0]),
                                         reinterpret_cast<const uint8_t*>(inband.data()), inband.size(),
                                         resp, sep_random_bridge, passcode_set, passcode_unlocked,
-                                        &key_registry, sep_akpu_epoch(), &unsupported_op);
+                                        &key_registry, sep_akpu_epoch(), &unsupported_op,
+                                        &request_op);
         if (r) {
+          // Log failures at normal level so a shipped build can say whether a keychain
+          // class is unavailable (NotFound/PolicyError) without turning on --log missing.
+          // Only the operation name, status and input length: never key material.
+          logf("ikernel: AppleKeyStore ref_key %s -> %#x (in %zu)",
+               aks::printable_op(request_op).c_str(), r, inband.size());
           // Which operation a client asked for and this model does not implement: the name,
           // never the key material, so a refusal for an unimplemented operation says which.
           if (!unsupported_op.empty())
