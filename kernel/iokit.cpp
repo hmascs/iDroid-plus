@@ -9067,6 +9067,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         const uint64_t options = scalars.size() >= 12 ? scalars[11] : 0;
         const bool old_is_acm = (options & 1u) != 0;  // bit0: oldSecret 是 16B ACM 句柄/memento
         const bool new_is_acm = (options & 4u) != 0;  // bit2: newSecret 是 16B ACM 句柄（profiled/keybagd）
+        // 密码设置路径的固定诊断（不记录密码字节），用于确认 27.2/27.3 实际 ABI 与返回值。
+        logf("ikernel: AKS change_secret scalars=%zu handle=%llu old=%llu/%llu new=%llu/%llu options=%#llx",
+             scalars.size(), (unsigned long long)scalars[0], (unsigned long long)scalars[3],
+             (unsigned long long)scalars[4], (unsigned long long)scalars[5],
+             (unsigned long long)scalars[6], (unsigned long long)options);
         auto read_guest_secret = [&](uint64_t ptr, uint64_t len,
                                      std::vector<uint8_t>& secret) -> int32_t {
           secret.clear();
@@ -9124,6 +9129,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             if (rr) { out.ret = rr; return true; }
             if (!new_resolved) {
               // fail closed：绝不能把 16B 随机 ACM 句柄字节当作新密码哈希。
+              logf("ikernel: AKS change_secret: new ACM handle not found in credential vault -> NotPermitted");
               out.ret = aks::kReturnNotPermitted;
               return true;
             }
@@ -9143,6 +9149,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // 必须把新状态落盘，否则重启即可清掉这次失败与退避。
           sep_keybag_save_locked();
         }
+        logf("ikernel: AKS change_secret -> %#x (had=%d oldLen=%zu newLen=%zu)",
+             out.ret, had_passcode ? 1 : 0, old_pwd.size(), new_pwd.size());
         if (out.ret == sep::kOk) {
           std::vector<uint8_t> scrd_out;
           sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
@@ -9411,6 +9419,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (inband_out < n) { out.ret = kIOReturnNoSpace; return true; }
         inband_out = static_cast<uint32_t>(n);
         memcpy(obytes.data(), cfg, n);
+        logf("ikernel: AKS get_configuration -> %zu bytes", n);
       } else if (cls == "AppleKeyStore" && selector == 43) {
         // aks_ref_key_* multiplexer: scalar[0] is the keybag handle, input struct is a DER
         // dictionary with operation "o", output struct (often 32 KiB OOL) is DER-encoded.
@@ -9992,9 +10001,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                       memcpy(req.data(), id, sep::kCredentialIdSize);
                       memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
                       memcpy(req.data() + sep::kCredentialIdSize + 4, inband.data() + 28, len);
-                      sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(), scrd_out);
+                      stored = sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(),
+                                            scrd_out) == sep::kOk;
                     }
                   }
+                  logf("ikernel: ACM add credential: %zu bytes -> %s", inband.size(),
+                       stored ? "stored" : "no passcode field");
                 }
                 inband_out = 0;
                 break;
