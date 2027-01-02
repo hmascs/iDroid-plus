@@ -10069,9 +10069,58 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 inband_out = 0;
                 break;
               }
-              case 0x05: case 0x06:
+              case 0x05: case 0x06: {
+                // ACMContextAddCredentialWithScope (0x05) / Remove... (0x06).
+                // Passcode setup on iOS 27.3 can add the new passcode credential inline
+                // instead of ContextSetData; the old no-op dropped it, so AppleKeyStore
+                // change-secret (selector 15, options bit2) could not resolve the ACM
+                // handle and returned NotPermitted. Parse [header][ctx16][type][len][data]
+                // (also tolerate an extra scope/u32 word before len) and store it in the
+                // software credential vault.
+                if (inband[4] == 0x05 && inband.size() >= 32) {
+                  const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
+                  auto try_store = [&](size_t off, size_t gap) -> bool {
+                    if (off + gap + 4 > inband.size()) return false;
+                    uint32_t type = 0, len = 0;
+                    memcpy(&type, inband.data() + off, 4);
+                    memcpy(&len, inband.data() + off + gap, 4);
+                    type &= 0xffffu;
+                    if (type != sep::kCredTypePasscode && type != sep::kCredTypePasscodeExtractable &&
+                        type != sep::kCredTypePasscodeAlt)
+                      return false;
+                    if (len == 0 || len > sep::kCredentialMaxBytes || off + gap + 4 + len > inband.size())
+                      return false;
+                    std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + len), scrd_out;
+                    memcpy(req.data(), id, sep::kCredentialIdSize);
+                    memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
+                    memcpy(req.data() + sep::kCredentialIdSize + 4, inband.data() + off + gap + 4, len);
+                    return sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(),
+                                        scrd_out) == sep::kOk;
+                  };
+                  bool stored = try_store(24, 4) || try_store(24, 8);
+                  for (size_t off = 24; !stored && off + 12 <= inband.size() && off < 64; off += 4)
+                    stored = try_store(off, 4) || try_store(off, 8);
+                  if (!stored) {
+                    // Some callers omit the length and append the credential raw after type.
+                    uint32_t type = 0;
+                    memcpy(&type, inband.data() + 24, 4);
+                    type &= 0xffffu;
+                    const size_t len = inband.size() - 28;
+                    if ((type == sep::kCredTypePasscode ||
+                         type == sep::kCredTypePasscodeExtractable ||
+                         type == sep::kCredTypePasscodeAlt) &&
+                        len > 0 && len <= sep::kCredentialMaxBytes) {
+                      std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + len), scrd_out;
+                      memcpy(req.data(), id, sep::kCredentialIdSize);
+                      memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
+                      memcpy(req.data() + sep::kCredentialIdSize + 4, inband.data() + 28, len);
+                      sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(), scrd_out);
+                    }
+                  }
+                }
                 inband_out = 0;
                 break;
+              }
               case 0x09: {
                 // RemoveCredentialsByType(handle, type, scope)：保留上下文，只清掉凭据。
                 // The software SEP vault is not persisted across boots; like reference/upstream,
