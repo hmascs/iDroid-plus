@@ -3,6 +3,9 @@
 package dev.idroid.panel
 
 import dev.idroid.panel.ui.Section
+import dev.idroid.panel.ui.ChoiceItem
+import dev.idroid.panel.ui.Option
+import dev.idroid.panel.ui.SwitchItem
 
 /** Bringing apps, texts and files into the system. */
 internal class AppsPage(a: SettingsActivity) : SettingsPage(a) {
@@ -44,5 +47,37 @@ internal class AppsPage(a: SettingsActivity) : SettingsPage(a) {
             header = text(R.string.settings_apps_files),
             footer = words(R.string.folder_detail),
         ))
+        if (device == Device.PHONE && !Device.olderIOS(a)) {
+            val presets = DeviceModels.all()
+            val chosen = DeviceModels.selected(a)
+            add(Section(
+                listOf(
+                    SwitchItem(
+                        text(R.string.siri_ai_switch),
+                        DeviceModels.siriAIEnabled(a),
+                        "siri ai apple intelligence 智能 强开 开关 资格",
+                    ) { on ->
+                        DeviceModels.setSiriAIEnabled(a, on)
+                        a.changed()
+                        a.promptSiriAIRestart()
+                    },
+                    ChoiceItem(
+                        text(R.string.siri_ai_region),
+                        DeviceModels.label(a, chosen),
+                        { presets.map { Option(DeviceModels.label(a, it)) } },
+                        presets.indexOf(chosen),
+                        note = text(R.string.siri_ai_region_note),
+                        keywords = "siri ai region 销售地区 销售型号 地区 预设 国行 海外",
+                    ) { i ->
+                        val changed = presets[i] != chosen
+                        DeviceModels.choose(a, presets[i])
+                        a.changed()
+                        if (changed) a.promptSiriAIRestart()
+                    },
+                ),
+                header = text(R.string.siri_ai_section),
+                footer = text(R.string.siri_ai_footer),
+            ))
+        }
     }
 }

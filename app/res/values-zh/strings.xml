@@ -312,6 +312,13 @@
     <string name="device_profile_air_hk">港版 iPhone Air · 海外版 Siri AI</string>
     <string name="device_profile_air_us">美版 iPhone Air · 海外版 Siri AI</string>
     <string name="device_profile_air_jp">日版 iPhone Air · 海外版 Siri AI</string>
+    <string name="siri_ai_section">Siri AI</string>
+    <string name="siri_ai_switch">强开 Siri AI</string>
+    <string name="siri_ai_region">销售地区预设</string>
+    <string name="siri_ai_region_note">下次启动生效。国行预设会报告国行 CH/A 销售型号并启用国内版 Siri AI 路径。</string>
+    <string name="siri_ai_restart_title">重启以应用 Siri AI？</string>
+    <string name="siri_ai_restart_detail">重启后会立即把新的 Siri AI 开关应用到当前系统，应用和数据都会保留。</string>
+    <string name="siri_ai_footer">• 强开 Siri AI：启动前写入 Apple 智能 / Siri AI 资格与功能开关（FeatureFlags、eligibility、Siri 偏好），下次启动生效。\n• 销售地区预设：国行 CH/A 预设走国内版 Siri AI；港版、美版、日版预设走海外版。\n• 说明与限制：仅 iOS 27 iPhone；只在 App 端修改客体偏好与缓存，不越狱、不逃逸沙盒、不改系统文件；是否可用仍取决于 Apple 服务端与机型资格，首次使用需联网下载模型；关闭开关会清理 App 写入的预置项。</string>
     <string name="settings_download_connections">固件下载连接数</string>
     <string name="firmware_connections_hint">下载很慢或经常中断时，改成 1 个连接。</string>
     <string name="settings_download_connections_one">1 个连接</string>

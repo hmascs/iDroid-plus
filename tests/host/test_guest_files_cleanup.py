@@ -149,7 +149,10 @@ PANEL_STUBS = {
     """,
     "Setup": "public static long freeStorage(android.content.Context c) { return 0; }",
     "BiometricLink": "public static boolean enabled(android.content.Context c) { return false; }",
-    "DeviceModels": 'public static String selectedId(android.content.Context c) { return "iPhone14,7"; }',
+    "DeviceModels": """
+        public static String selectedId(android.content.Context c) { return "iPhone14,7"; }
+        public static boolean siriAIEnabled(android.content.Context c) { return true; }
+    """,
 }
 
 DRIVER = """package dev.idroid.panel;

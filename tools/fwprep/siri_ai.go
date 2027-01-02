@@ -68,6 +68,99 @@ func enableSiriAI(root string, p deviceProfile) error {
 	return errors.Join(errs...)
 }
 
+// The preferences, FeatureFlags and eligibility files enableSiriAI writes. Turning
+// the Siri AI switch off removes exactly these, so the presets are not left behind
+// on the next boot.
+var siriAIPrefKeys = []string{
+	"Enable Offline Mode For Apple Intelligence",
+	"AFIsLinwoodUserSettingOn",
+	"appleIntelligenceFallbackEnabled",
+	"Session Language",
+	"SiriLanguageCode",
+	"SiriRegionIdentifier",
+	"SiriScriptCode",
+	"siriAIOverride",
+	"siriAIInChinaMainland",
+}
+
+var siriAIFlagKeys = []string{
+	"Campo", "Linwood", "LinwoodChinaMainland", "linwood_override",
+	"assistant_engine", "assisted_linwood",
+}
+
+// disableSiriAI undoes what enableSiriAI seeds when the Siri AI switch is off. Only
+// keys and files this file owns are removed; the system recreates its own defaults.
+func disableSiriAI(root string) error {
+	if !isIOS27Root(root) || !phoneRoot(root) {
+		return nil
+	}
+	var errs []error
+	if err := removePlistKeys(filepath.Join(root, assistantBackedupPrefs), siriAIPrefKeys); err != nil {
+		errs = append(errs, err)
+	}
+	for _, name := range []string{"IntelligenceFlow.plist", "Siri.plist"} {
+		if err := removePlistKeys(filepath.Join(root, siriPrefsDomain, name), siriAIFlagKeys); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	base := filepath.Join(root, "private/var/containers/Data/System")
+	matches, _ := filepath.Glob(filepath.Join(base, "*", mcmMetadataFile))
+	for _, metaPath := range matches {
+		raw, err := os.ReadFile(metaPath)
+		if err != nil {
+			continue
+		}
+		var meta map[string]any
+		if _, err := plist.Unmarshal(raw, &meta); err != nil {
+			continue
+		}
+		if id, _ := meta["MCMMetadataIdentifier"].(string); id != "com.apple.eligibilityd" {
+			continue
+		}
+		if err := os.Remove(filepath.Join(filepath.Dir(metaPath), eligibilityOverrides)); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	for _, rel := range []string{
+		"private/var/db/os_eligibility/eligibility.plist",
+		"private/var/db/eligibilityd/eligibility.plist",
+	} {
+		if err := os.Remove(filepath.Join(root, rel)); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func removePlistKeys(path string, keys []string) error {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if _, err := plist.Unmarshal(raw, &doc); err != nil {
+		return fmt.Errorf("%s: %v", path, err)
+	}
+	changed := false
+	for _, k := range keys {
+		if _, ok := doc[k]; ok {
+			delete(doc, k)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	out, err := plist.Marshal(doc, plist.BinaryFormat)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, out)
+}
+
 // siriLanguage follows the device's own language when it is a language Siri AI supports.
 // Seeding a different Siri language leaves Siri AI unavailable until the model download
 // matches the device language, which never finishes offline. China presets still fall

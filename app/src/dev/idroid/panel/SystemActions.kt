@@ -115,6 +115,28 @@ internal fun SettingsActivity.promptDeviceProfileRestart() {
         }.show()
 }
 
+/** Offers to restart the running iPhone so the Siri AI switch applies now. */
+internal fun SettingsActivity.promptSiriAIRestart() {
+    val app = applicationContext
+    val restart = Device.current(app) == Device.PHONE && Kernel.running(app) && Device.PHONE.installed(app)
+    if (!restart || busy() || systemBusy || DownloadService.running()) {
+        say(R.string.settings_device_profile_saved)
+        return
+    }
+    Dialogs.builder(this).setTitle(R.string.siri_ai_restart_title)
+        .setMessage(R.string.siri_ai_restart_detail)
+        .setNegativeButton(R.string.settings_device_profile_later, null)
+        .setPositiveButton(R.string.settings_device_profile_restart_action) { _, _ ->
+            if (busy() || systemBusy || DownloadService.running()) return@setPositiveButton
+            work("apply Siri AI", Dialogs.builder(this).setTitle(R.string.siri_ai_restart_title),
+                { Kernel.restartSystem(app, Device.PHONE) },
+            ) { result ->
+                result.onSuccess { reopen(Intent(app, MainActivity::class.java)) }
+                    .onFailure { say(R.string.settings_device_profile_restart_failed) }
+            }
+        }.show()
+}
+
 /** Switches between installed systems of the same iPhone model (PhoneSystems), on the main page. */
 internal fun SettingsActivity.switchSystem(system: PhoneSystems.Entry) {
     if (system.active || busy() || systemBusy) return

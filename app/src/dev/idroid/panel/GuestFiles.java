@@ -675,6 +675,8 @@ final class GuestFiles {
             if (Device.current(c) == Device.PHONE) {
                 command.add("-device-profile");
                 command.add(DeviceModels.selectedId(c));
+                command.add("-siri-ai");
+                command.add(DeviceModels.siriAIEnabled(c) ? "yes" : "no");
             }
             if (Device.current(c) == Device.PHONE && !Device.olderIOS(c) && Device.WATCH.installed(c))
                 command.add("-watch-companion");

@@ -313,6 +313,13 @@
     <string name="device_profile_air_hk">Hong Kong iPhone Air · Siri AI (global)</string>
     <string name="device_profile_air_us">US iPhone Air · Siri AI (global)</string>
     <string name="device_profile_air_jp">Japan iPhone Air · Siri AI (global)</string>
+    <string name="siri_ai_section">Siri AI</string>
+    <string name="siri_ai_switch">Force-enable Siri AI</string>
+    <string name="siri_ai_region">Sales region preset</string>
+    <string name="siri_ai_region_note">Applies on the next boot. China presets report a mainland CH/A sales model and enable the mainland Siri AI path.</string>
+    <string name="siri_ai_restart_title">Restart to apply Siri AI?</string>
+    <string name="siri_ai_restart_detail">Restarting applies the new Siri AI switch to the current system. Your apps and data are kept.</string>
+    <string name="siri_ai_footer">• Force-enable Siri AI: before boot, seeds Apple Intelligence / Siri AI eligibility and feature flags (FeatureFlags, eligibility, Siri preferences); applies on the next boot.\n• Sales region preset: China CH/A presets use the mainland Siri AI path; Hong Kong, US and Japan presets use the global path.\n• Notes and limits: iOS 27 iPhone only; the app only edits guest preferences and caches before boot (no jailbreak, no sandbox escape, no system-file changes); availability still depends on Apple servers and model eligibility, and the model needs a network download on first use; turning the switch off removes the presets the app wrote.</string>
     <string name="settings_download_connections">Download connections</string>
     <string name="firmware_connections_hint">Use one connection where the download is slow or keeps breaking off.</string>
     <string name="settings_download_connections_one">1 connection</string>

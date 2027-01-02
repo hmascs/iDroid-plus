@@ -14,6 +14,7 @@ final class DeviceModels {
 
     private static final String PREFS = "panel";
     private static final String KEY = "device_profile";
+    private static final String SIRI_AI = "siri_ai";
     static final String DEFAULT_ID = "air-cn";
 
     static final class Preset {
@@ -75,5 +76,14 @@ final class DeviceModels {
 
     static void choose(Context c, Preset p) {
         prefs(c).edit().putString(KEY, p.id).apply();
+    }
+
+    /** Whether the App asks fwprep to force-enable Siri AI / Apple Intelligence. */
+    static boolean siriAIEnabled(Context c) {
+        return prefs(c).getBoolean(SIRI_AI, true);
+    }
+
+    static void setSiriAIEnabled(Context c, boolean on) {
+        prefs(c).edit().putBoolean(SIRI_AI, on).apply();
     }
 }

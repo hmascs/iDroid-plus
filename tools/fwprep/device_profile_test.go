@@ -291,3 +291,101 @@ func TestEnableSiriAISeedsFreshEligibilityContainer(t *testing.T) {
 		t.Errorf("global Siri LinwoodChinaMainland = %#v, want Enabled false", siri["LinwoodChinaMainland"])
 	}
 }
+
+// Turning the Siri AI switch off must take back what enableSiriAI seeded: the switch
+// otherwise leaves a previously forced Siri AI state in place.
+func TestDisableSiriAIRemovesSeededState(t *testing.T) {
+	root := t.TempDir()
+	writeDeviceProfileVersion(t, root, "27.3.1", "24C101")
+	identityDir := filepath.Join(root, registryDir)
+	if err := os.MkdirAll(identityDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(identityDir, identityFile), []byte("machine=iPhone18,4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	container := filepath.Join(root, "private/var/containers/Data/System/11111111-2222-3333-4444-555555555555")
+	if err := os.MkdirAll(container, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlist(filepath.Join(container, mcmMetadataFile), map[string]any{
+		"MCMMetadataIdentifier": "com.apple.eligibilityd",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	airCN, _ := findDeviceProfile("air-cn")
+	if err := enableSiriAI(root, airCN); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(container, eligibilityOverrides)); err != nil {
+		t.Fatalf("precondition: override missing after enable: %v", err)
+	}
+	if err := disableSiriAI(root); err != nil {
+		t.Fatal(err)
+	}
+	prefs := readTestPlist(t, filepath.Join(root, assistantBackedupPrefs))
+	for _, key := range siriAIPrefKeys {
+		if _, ok := prefs[key]; ok {
+			t.Errorf("assistant pref %q survived disable", key)
+		}
+	}
+	for _, name := range []string{"IntelligenceFlow.plist", "Siri.plist"} {
+		doc := readTestPlist(t, filepath.Join(root, siriPrefsDomain, name))
+		for _, key := range siriAIFlagKeys {
+			if _, ok := doc[key]; ok {
+				t.Errorf("%s key %q survived disable", name, key)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(container, eligibilityOverrides)); !os.IsNotExist(err) {
+		t.Errorf("override still present after disable (err=%v)", err)
+	}
+	for _, rel := range []string{
+		"private/var/db/os_eligibility/eligibility.plist",
+		"private/var/db/eligibilityd/eligibility.plist",
+	} {
+		if _, err := os.Stat(filepath.Join(root, rel)); !os.IsNotExist(err) {
+			t.Errorf("%s still present after disable (err=%v)", rel, err)
+		}
+	}
+}
+
+// The App's Siri AI switch reaches fwprep as -siri-ai yes|no. It must not seed
+// anything when off, and must take back an earlier seed.
+func TestJobCmdSiriAISwitch(t *testing.T) {
+	root := t.TempDir()
+	writeDeviceProfileVersion(t, root, "27.3.1", "24C101")
+	identityDir := filepath.Join(root, registryDir)
+	if err := os.MkdirAll(identityDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(identityDir, identityFile), []byte("machine=iPhone18,4\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	airCN, _ := findDeviceProfile("air-cn")
+	if err := writeDeviceProfile(root, airCN); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobCmd([]string{"-root", root, "-siri-ai", "no"}); err != nil {
+		t.Fatalf("jobCmd -siri-ai no: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, assistantBackedupPrefs)); !os.IsNotExist(err) {
+		t.Errorf("assistant prefs written with -siri-ai no (err=%v)", err)
+	}
+	if err := jobCmd([]string{"-root", root, "-siri-ai", "yes"}); err != nil {
+		t.Fatalf("jobCmd -siri-ai yes: %v", err)
+	}
+	prefs := readTestPlist(t, filepath.Join(root, assistantBackedupPrefs))
+	if prefs["siriAIOverride"] != true {
+		t.Errorf("siriAIOverride with -siri-ai yes = %#v, want true", prefs["siriAIOverride"])
+	}
+	if err := jobCmd([]string{"-root", root, "-siri-ai", "no"}); err != nil {
+		t.Fatalf("jobCmd -siri-ai no again: %v", err)
+	}
+	prefs = readTestPlist(t, filepath.Join(root, assistantBackedupPrefs))
+	for _, key := range siriAIPrefKeys {
+		if _, ok := prefs[key]; ok {
+			t.Errorf("assistant pref %q survived jobCmd -siri-ai no", key)
+		}
+	}
+}
