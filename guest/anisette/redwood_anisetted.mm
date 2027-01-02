@@ -81,6 +81,12 @@ extern char **environ;
  * Configurator 2.17 UA and hard-coded auth.itunes.apple.com finish endpoint are
  * gone: the finish URL now comes from the init.itunes.apple.com bag. */
 #define RW_ANI_STORE_USER_AGENT  "Music/6.0 Android/14 model/Pixel 8 build/1447 (dt:66)"
+/* Store AMD provisioning uses the Apple Music android_music control identity
+ * from apple-auth StoreProtocol::android_music (akd/1.0 + MacBookPro18,3
+ * macOS 13.1), not the GSA Mac OS X 26.6 profile-identity headers. */
+#define RW_ANI_STORE_PROV_USER_AGENT "akd/1.0"
+#define RW_ANI_STORE_PROV_CLIENT_INFO "<MacBookPro18,3> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+#define RW_ANI_STORE_PROV_APP_NAME   "akd"
 #define RW_ANI_STORE_BAG_URL     "https://init.itunes.apple.com/bag.xml?ix=6"
 #define RW_ANI_DEFAULT_RINFO     "17106176"
 
@@ -2486,12 +2492,14 @@ struct AnisetteState {
 		}
 	}
 
-	static long rw_ani_response_ec(NSDictionary *pl) {
+	static bool rw_ani_response_ec(NSDictionary *pl, long *ec_out) {
+		if (ec_out != NULL) *ec_out = 0L;
 		id resp = [pl isKindOfClass:[NSDictionary class]] ? pl[@"Response"] : nil;
 		id status = [resp isKindOfClass:[NSDictionary class]] ? resp[@"Status"] : nil;
 		id ec = [status isKindOfClass:[NSDictionary class]] ? status[@"ec"] : nil;
-		if ([ec isKindOfClass:[NSNumber class]]) return [ec longValue];
-		return -1L;
+		if (![ec isKindOfClass:[NSNumber class]]) return false;
+		if (ec_out != NULL) *ec_out = [ec longValue];
+		return true;
 	}
 
 	bool provision_locked(bool force_reset) {
@@ -2552,8 +2560,8 @@ struct AnisetteState {
 			return false;
 		}
 		NSDictionary *spimPl = [NSPropertyListSerialization propertyListWithData:spimResp options:0 format:NULL error:nil];
-		long startEc = rw_ani_response_ec(spimPl);
-		if (startEc != 0) {
+		long startEc = 0L;
+		if (rw_ani_response_ec(spimPl, &startEc) && startEc != 0L) {
 			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] midStartProvisioning rejected ec=%ld st=%ld\n", startEc, st);
 			return false;
@@ -2586,8 +2594,8 @@ struct AnisetteState {
 				return false;
 			}
 			NSDictionary *endPl = [NSPropertyListSerialization propertyListWithData:endResp options:0 format:NULL error:nil];
-			long finishEc = rw_ani_response_ec(endPl);
-			if (finishEc != 0) {
+			long finishEc = 0L;
+			if (rw_ani_response_ec(endPl, &finishEc) && finishEc != 0L) {
 				(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 				fprintf(stderr, "[redwood_anisetted] midFinishProvisioning rejected ec=%ld st=%ld\n", finishEc, st);
 				return false;
@@ -2706,14 +2714,14 @@ struct AnisetteState {
 			return false;
 		}
 
-		/* 2. GSA lookup + midStartProvisioning (control headers use the akd form). */
+		/* 2. GSA lookup + midStartProvisioning (Android Music control headers). */
 		NSMutableDictionary *hdrs = [@{
-			@"User-Agent": @RW_ANI_PROV_USER_AGENT,
+			@"User-Agent": @RW_ANI_STORE_PROV_USER_AGENT,
 			@"Content-Type": @"application/x-www-form-urlencoded",
 			@"X-Mme-Device-Id": rw_safe_nsstr(device_id.c_str(), @""),
 			@"X-Apple-I-MD-LU": rw_safe_nsstr(local_user_hash.c_str(), @""),
-			@"X-MMe-Client-Info": @RW_ANI_PROV_CLIENT_INFO,
-			@"X-Apple-Client-App-Name": @RW_ANI_PROV_APP_NAME,
+			@"X-MMe-Client-Info": @RW_ANI_STORE_PROV_CLIENT_INFO,
+			@"X-Apple-Client-App-Name": @RW_ANI_STORE_PROV_APP_NAME,
 			@"X-Apple-I-Client-Time": rw_safe_nsstr(iso_utc_now().c_str(), @""),
 			@"X-Apple-I-TimeZone": @"UTC",
 			@"X-Apple-Locale": @"en_US",
@@ -2745,8 +2753,8 @@ struct AnisetteState {
 			return false;
 		}
 		NSDictionary *spimPl = [NSPropertyListSerialization propertyListWithData:spimResp options:0 format:NULL error:nil];
-		long startEc = rw_ani_response_ec(spimPl);
-		if (startEc != 0) {
+		long startEc = 0L;
+		if (rw_ani_response_ec(spimPl, &startEc) && startEc != 0L) {
 			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] store midStartProvisioning rejected ec=%ld st=%ld\n", startEc, st);
 			return false;
