@@ -75,6 +75,7 @@ public class Context {
     public AssetManager getAssets() { return new AssetManager(); }
     public <T> T getSystemService(Class<T> c) { return null; }
     public String getString(int id) { return ""; }
+    public java.io.File getExternalFilesDir(String type) { return null; }
     public void startActivity(Intent i) {}
 }
 """,
@@ -159,7 +160,7 @@ enum Device {
     static Device current(Context c) { return PHONE; }
     static String installedVersion(File home) { return home == null ? null : home.getName(); }
     boolean ios() { return true; }
-    File home(Context c) { return new File("."); }
+    File home(Context c) { return new File(System.getProperty("logshare.home", ".")); }
 }
 """,
     "dev/idroid/panel/ExitReport.java": """
@@ -469,11 +470,56 @@ public class LogShareCleanupTest {
         }
     }
 
+    private static void testGuestStorePathThroughSymlinkedHome() throws Exception {
+        java.nio.file.Path real = java.nio.file.Files.createTempDirectory("store-real");
+        java.nio.file.Path parent = java.nio.file.Files.createTempDirectory("store-link");
+        java.nio.file.Path link = parent.resolve("link");
+        java.nio.file.Files.createSymbolicLink(link, real);
+        java.nio.file.Path root = real.resolve("root");
+        String[] files = {
+                "usr/libexec/idroid-anisetted",
+                "usr/libexec/idroid-storehooks.dylib",
+                "usr/libexec/idroid-fphooks.dylib",
+                "usr/libexec/idroid-fpdec",
+                "usr/libexec/idroid-ldid",
+                "private/var/idroid/sapd/anisette_url.txt",
+        };
+        for (String rel : files) {
+            java.nio.file.Path f = root.resolve(rel);
+            java.nio.file.Files.createDirectories(f.getParent());
+            java.nio.file.Files.write(f, "x".getBytes(StandardCharsets.UTF_8));
+        }
+        String old = System.getProperty("logshare.home");
+        System.setProperty("logshare.home", link.toString());
+        try {
+            java.io.File archive = LogShare.collect(new android.content.Context());
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(archive)) {
+                ZipEntry entry = zip.getEntry("guest-store-path.txt");
+                check(entry != null, "guest-store-path entry");
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                try (InputStream in = zip.getInputStream(entry)) {
+                    byte[] buf = new byte[4096];
+                    int n;
+                    while ((n = in.read(buf)) > 0) bytes.write(buf, 0, n);
+                }
+                String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                for (String rel : files) {
+                    check(!text.contains("- " + rel + ": missing"), "report missed " + rel);
+                    check(text.contains("- " + rel + ": 1 bytes"), "report sizes " + rel + " in " + text);
+                }
+            }
+        } finally {
+            if (old == null) System.clearProperty("logshare.home");
+            else System.setProperty("logshare.home", old);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         check("27.2.1".equals(LogShare.guestVersion(new java.io.File("27.2.1"))), "guest version");
         check("unknown".equals(LogShare.guestVersion(null)), "no firmware");
         check("unknown".equals(LogShare.guestVersion(new java.io.File("27.2.1\\nextra"))), "invalid version");
         testKernelArchive();
+        testGuestStorePathThroughSymlinkedHome();
         testNormalExit();
         testZipWriteFailureEscalates();
         testInterruptedCallerRestoresFlag();
