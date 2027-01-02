@@ -563,16 +563,7 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   or opening an `.ipa` with iDroid ("Install in iOS") unpacks the `.app` into an inbox in
   the root; `idroid-daemon` (embedding `guest/installer/idroid-installd.m`)
   creates its containers, moves it in, and triggers an app database rebuild so it appears on
-  the last Home Screen page. An unencrypted app runs as is. For an App Store–encrypted
-  app, `idroid-installd` looks for a user-supplied FairPlay credential in `SC_Info/`,
-  keeps a root-only copy under `/private/var/mobile/Library/iDroidFairPlay`, decrypts the
-  Mach-O files offline with `guest/fpdec`, and re-signs them because their bytes changed.
-  Without a matching credential the app is refused. Also bundled is an experimental
-  App Store path ported from the same reference project: a loopback Anisette job,
-  kernel-injected Store/install dylibs, and a FairPlay CLI plus signing helper.
-  Credential extraction is not implemented, and the path has not been validated on
-  iOS 27.2.1 with a real Apple ID. See [fairplay.md](fairplay.md) and
-  [fairplay_appstore.md](fairplay_appstore.md).
+  the last Home Screen page. Only unencrypted apps run (App Store downloads are encrypted).
 
 ### Bluetooth discovery, pairing and GATT
 
@@ -1026,11 +1017,8 @@ and malformed names. A standalone guest does not run the system daemons.
 | `guest/daemon/` | unified root guest daemon (`idroid-daemon`) for iOS, iPadOS, and tvOS: HTTP/WebSocket RPC API, Irisin RootHide/Rootless bootstrap management, and embedded DNS/location/cellular/installer bridges (`scripts/build-daemon.sh`) |
 | `guest/hooks/` | `launchdhook-idroid.dylib` and `SystemHook-idroid.dylib` for PID 1 / process-tree hook injection, RootHide loader links, and `kern.idroid.tweaks`-gated tweak loading (`scripts/build-hooks.sh`) |
 | `guest/dns/` | IPv4 DNS bridge (`idroid-dns-mac` standalone on macOS, embedded in `idroid-daemon` on iOS/tvOS; `scripts/build-dns.sh`) |
-| `guest/anisette/` | optional local Anisette daemon and its Apple-auth/MbedTLS notices (`scripts/build-anisette.sh`) |
 | `guest/gamepad/` | GameController HID feedback plugin (haptics, lights, sensors) (`scripts/build-gamepad.sh`) |
 | `guest/installer/` | IPA installer daemon inside iOS (`scripts/build-installer.sh`) |
-| `guest/fpdec/` | offline FairPlay decryptor library/CLI (MPL-2.0) |
-| `guest/storehooks/` | optional App Store and install-injection dylibs (`scripts/build-storehooks.sh`) |
 | `guest/carplay/` | [Wireless CarPlay](../guest/carplay/README.md) `ftvc` display encoder helpers (built into `H264H7.videoencoder` by `scripts/build-airplay.sh`) |
 | `guest/camera/` | Camera2 capture provider for the D27 guest (`scripts/build-camera.sh`) |
 | `guest/clipboard/` | on-demand plain-text clipboard helper between Android and iOS |

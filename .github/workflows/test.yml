@@ -278,9 +278,6 @@ jobs:
             app/src/dev/idroid/panel/ExitSummary.java tests/android/ExitSummaryTest.java \
             app/src/dev/idroid/panel/LogTail.java tests/host/LogTailTest.java \
             app/src/dev/idroid/panel/HapticDetector.java tests/android/HapticDetectorTest.java \
-            app/src/dev/idroid/panel/StoreProbe.java tests/android/StoreProbeTest.java \
-            app/src/dev/idroid/panel/StoreFiles.java tests/host/StoreFilesTest.java \
-            app/src/dev/idroid/panel/StoreLog.java tests/android/StoreLogTest.java \
             app/src/dev/idroid/panel/RichTapWorker.java tests/android/RichTapWorkerTest.java \
             app/src/dev/idroid/panel/NetworkReport.java tests/android/NetworkReportTest.java \
             app/src/dev/idroid/panel/UpdateSite.java app/src/dev/idroid/panel/UpdateFeed.java \
@@ -302,7 +299,6 @@ jobs:
                      InstallJobsTest IpaPathContainmentTest MotionAxesTest LocationProvidersTest BundleAssetsTest FirmwareRangeTest PanelOutboxTest PanelOutputTest \
                      VolumeKeysTest VolumeSyncTest RimTouchTest TouchSlotsTest VisionPointerTest OrientationLockSyncTest IosFileTreeTest SendToAndroidStateTest FirmwareStagingTest \
                      AppCrashesTest \
-                     StoreProbeTest StoreFilesTest StoreLogTest \
                      CameraSelectionTest CameraLensGeometryTest CameraFlashTest \
                      PenStateTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest CameraMeteringTest ExitSummaryTest HapticDetectorTest RichTapWorkerTest NetworkReportTest \

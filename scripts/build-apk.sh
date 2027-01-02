@@ -121,23 +121,6 @@ if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"
   cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
 fi
-# App Store SAP/Mescal signer (scripts/build-sapd.sh): packaged beside libgpuhost.so as libsapd.so.
-if [ -f build/android/sapd ]; then
-  "$STRIP" -o "$O/lib/arm64-v8a/libsapd.so" build/android/sapd
-  mkdir -p "$O/assets"
-  cat tools/sapd/NOTICES.txt >> "$O/assets/NOTICES.txt"
-  SAPD_ASSETS="build/sapd-home/Library/Caches/ipatool/sap/apple-assets-v2"
-  if [ -f "$SAPD_ASSETS/CommerceKit" ] && [ -f "$SAPD_ASSETS/CommerceCore" ] && \
-     [ -f "$SAPD_ASSETS/CoreFP" ] && [ -f "$SAPD_ASSETS/CoreFP.icxs" ]; then
-    mkdir -p "$O/assets/sapd"
-    cp "$SAPD_ASSETS/CommerceKit" "$SAPD_ASSETS/CommerceCore" \
-       "$SAPD_ASSETS/CoreFP" "$SAPD_ASSETS/CoreFP.icxs" "$O/assets/sapd/"
-  else
-    echo "build-apk.sh: no prefetched sapd Apple assets; sapd will download them at runtime"
-  fi
-else
-  echo "build-apk.sh: no build/android/sapd: App Store Mescal/SAP signing unavailable"
-fi
 if [ -f app/libs/LICENSES.txt ]; then
   mkdir -p "$O/assets"
   cat app/libs/LICENSES.txt >> "$O/assets/NOTICES.txt"
@@ -187,10 +170,7 @@ for daemon in build/guest-daemon/idroid-daemon \
               build/camera/idroid-camera-zoom.dylib \
               build/guest-installer/idroid-map-snapshot.dylib build/guest-installer/idroid-sensors.dylib \
               build/guest-installer/idroid-airdrop.dylib \
-              build/guest-installer/idroid-status-bar.dylib \
-              build/guest-anisette/idroid-anisetted \
-              build/guest-storehooks/idroid-storehooks.dylib build/guest-storehooks/idroid-fphooks.dylib \
-              build/guest-fpdec/idroid-fpdec build/guest-fpdec/idroid-ldid; do
+              build/guest-installer/idroid-status-bar.dylib; do
   if [ -f "$daemon" ]; then
     cp "$daemon" "$O/assets/daemons/"
   else

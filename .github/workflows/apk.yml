@@ -71,8 +71,7 @@ jobs:
             scripts/build-audio.sh scripts/build-gamepad.sh scripts/build-installer.sh scripts/build-dns.sh \
             scripts/build-location.sh scripts/build-hooks.sh scripts/build-daemon.sh scripts/build-stopwatch.sh \
             scripts/test-ftvc.sh tests/host/FtvcEncoderTest.m tests/host/ftvctimingtest.c \
-            scripts/build-anisette.sh scripts/build-anisette-deps.sh scripts/build-storehooks.sh \
-            scripts/build-fpdec.sh scripts/build-touchid.sh patches/apple-auth-store-v1-md.patch \
+            scripts/build-touchid.sh \
             scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
           echo "key=ios-xcode-${XCODE_VERSION}-$(printf '%s\n' "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -121,16 +120,6 @@ jobs:
             build/guest-daemon/idroid-daemon-tvos
           key: daemon-xcode-${{ env.XCODE_VERSION }}-${{ hashFiles('guest/daemon/**', 'guest/cellular/**', 'guest/dns/**', 'guest/installer/**', 'guest/location/**', 'scripts/build-daemon.sh') }}
 
-      # apple-auth and MbedTLS for the local Anisette daemon; kept between runs so a change
-      # to other guest sources does not compile them again.
-      - uses: actions/cache@v6
-        id: anisette-deps
-        with:
-          path: |
-            build/anisette-deps/arm64e
-            build/anisette-deps/src
-          key: anisette-deps-${{ hashFiles('scripts/build-anisette-deps.sh', 'patches/apple-auth-store-v1-md.patch') }}
-
       - name: Guest hooks, unified daemon, camera provider, mirroring encoder, speaker driver, and helpers
         run: |
           scripts/build-camera.sh
@@ -142,9 +131,6 @@ jobs:
           scripts/build-location.sh
           scripts/build-hooks.sh
           scripts/build-daemon.sh
-          scripts/build-anisette.sh
-          scripts/build-storehooks.sh
-          scripts/build-fpdec.sh
           scripts/build-touchid.sh
       - name: CarPlay display encoder tests
         run: scripts/test-ftvc.sh
@@ -160,7 +146,7 @@ jobs:
           mkdir -p build/ios
           tar -cf build/ios/ios.tar -C build camera guest-airplay guest-audio guest-audio-mac guest-gamepad guest-installer guest-dns \
             guest-location guest-hooks guest-daemon guest-stopwatch \
-            guest-anisette guest-storehooks guest-fpdec guest-touchid \
+            guest-touchid \
             gpu/bundle/reims-graphics.bundle gpu/bundle-watch/reims-graphics.bundle \
             gpu/bundle-mac/reims-graphics.bundle
           ls -l build/ios
@@ -302,27 +288,6 @@ jobs:
         run: |
           tar -xf build/ios/ios.tar -C build
           tar -tf build/ios/ios.tar | cut -d/ -f1-3 | sort -u
-
-      - uses: actions/cache@v6
-        with:
-          path: |
-            work/unicorn-2.1.4.tar.gz
-            build/unicorn/android
-            build/unicorn/host
-            build/host/sapd
-            build/sapd-home
-            tools/sapd/target
-          key: sapd-linux-${{ hashFiles('scripts/build-sapd.sh', 'tools/sapd/Cargo.lock', 'tools/sapd/patches/**', 'tools/sapd/build.rs', 'tools/sapd/src/**', '.github/workflows/apk.yml') }}
-          restore-keys: sapd-linux-
-      - name: App Store SAP signer (sapd)
-        run: |
-          rustup target add aarch64-linux-android
-          JOBS=$(nproc) scripts/build-sapd.sh android
-          # Fetch the four pinned Apple SAP files on the runner so the phone does not have to
-          # reach swcdn.apple.com at first use; build-apk.sh bundles them under assets/sapd.
-          JOBS=$(nproc) scripts/build-sapd.sh host
-          build/host/sapd assets fetch build/sapd-home || \
-            echo "build-apk.sh: sapd Apple asset prefetch failed; phone will download at runtime"
 
       - name: GPU library
         if: steps.gpu-dist.outputs.cache-hit != 'true'
