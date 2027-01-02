@@ -2,7 +2,8 @@
 
 These files are copied verbatim from **tiann/iauth v0.9.0** (commit
 `52fdb79`, GPL-3.0-or-later) as the upstream baseline for the gradual
-Apple ID port into iDroid+ (`t09phr`). The upstream SPDX headers are kept.
+Apple ID port into iDroid+ (`t09phr`, plus `t0b4od` for the NAC daemon).
+The upstream SPDX headers are kept.
 
 | File | Upstream purpose |
 | --- | --- |
@@ -11,12 +12,11 @@ Apple ID port into iDroid+ (`t09phr`). The upstream SPDX headers are kept.
 | `idroid_anisetted.mm` | Local Anisette / KBSYNC / SAP-200 daemon (127.0.0.1:6969). |
 | `idroid_fairplayd.mm` | Offline FairPlay IPA decryption daemon (127.0.0.1:6968). |
 | `idroid_importer.m` | iAuth authorization importer app (`AppleAuthImporter.app`). |
+| `idroid_nacd.mm` | On-device Absinthe/NAC daemon (127.0.0.1:19836, `POST /absinthe-sign`): Unicorn ARM64 runs AppleAccount 26A434, extracted on demand from Apple's pinned restore IPSW and SHA-256 verified. |
 | `function_hooks.h`, `jbroot.h`, `daemon_setup.h`, `local_request_guard.h` | Shared headers used by the sources above. |
 
 Not included in this first batch (tracked separately):
 
-- `idroid_nacd.mm` (127.0.0.1:19836, POST `/absinthe-sign`), on-device
-  AppleAccount qualification and the NAC client interface: `t0b4od`.
 - `selftest.m`, DEBIAN packaging, `pkg/` launchd plists, build/fetch
   scripts, dependency pins and the `apple-auth-per-dsid.patch`: `td4g72`
   (build integration).
