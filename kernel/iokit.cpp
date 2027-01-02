@@ -9071,8 +9071,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           return true;
         }
         // 单用户设备上 per-user 句柄与设备键袋是同一份，因此不拒绝这类句柄。
+        // 27.2.1 __MKBKeyBagChangeSystemSecretOpts 把选项字典编码在 options：
+        //   bit0 = UseMementoBlob，bit1 = OverrideMemento（二者只是旧 secret 的载体提示），
+        //   bit2 = WithACM / newSecret 是 16B ACM 上下文句柄（_MKBKeyBagChangeSystemSecretWithACM）。
+        // 旧版误把 bit0 当 old ACM，会在初始设置或使用 memento 时把非空旧载荷判成
+        // NotPermitted；旧 secret 是否为 ACM 句柄应只按 scrd 是否命中决定。
         const uint64_t options = scalars.size() >= 12 ? scalars[11] : 0;
-        const bool old_is_acm = (options & 1u) != 0;  // bit0: oldSecret 是 16B ACM 句柄/memento
+        const bool old_use_memento = (options & 1u) != 0;
+        const bool old_override_memento = (options & 2u) != 0;
         const bool new_is_acm = (options & 4u) != 0;  // bit2: newSecret 是 16B ACM 句柄（profiled/keybagd）
         // 密码设置路径的固定诊断（不记录密码字节），用于确认 27.2/27.3 实际 ABI 与返回值。
         logf("ikernel: AKS change_secret scalars=%zu handle=%llu old=%llu/%llu new=%llu/%llu options=%#llx",
@@ -9107,26 +9113,29 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         }
         std::vector<uint8_t> old_pwd, new_pwd;
         int32_t rr = 0;
-        if (scalars[4]) {
+        if (!had_passcode) {
+          // 首次设置密码时软件 keybag 没有旧校验器，旧载荷（空、memento 或占位句柄）
+          // 一律忽略，避免 set_passcode(!passcode_set_, old_len>0) 返回 kAuthFailed。
+          old_pwd.clear();
+        } else if (scalars[4]) {
           bool old_resolved = false;
-          // bit0 明确表示 old 是 ACM 句柄；若只有 bit2（keybagd Change/Turn Off Passcode
-          // 同时送两个 ACM 句柄）且 old 长度为 16，也先探测 ACM 密码，失败再按原始字节。
-          const bool probe_old_acm = old_is_acm || (new_is_acm && scalars[4] == sep::kCredentialIdSize);
-          if (probe_old_acm) {
+          // 已有密码时旧 secret 可能是 16B ACM 句柄（ChangePassword/TurnOff 同时送旧、新
+          // 句柄）或 memento blob；只按 scrd 是否命中判定 ACM，未命中则按原始旧密码读，
+          // 让 set_passcode 走正常的旧密码校验（错误则计退避，而不是误判 NotPermitted）。
+          if (scalars[4] == sep::kCredentialIdSize) {
             rr = read_acm_secret(scalars[3], scalars[4], old_pwd, old_resolved);
             if (rr) { out.ret = rr; return true; }
-            if (!old_resolved) {
-              if (old_is_acm) {
-                if (had_passcode) { out.ret = aks::kReturnNotPermitted; return true; }
-                old_pwd.clear();  // 无密码设备的无效旧句柄按空旧密码处理
-              } else {
-                rr = read_guest_secret(scalars[3], scalars[4], old_pwd);
-                if (rr) { out.ret = rr; return true; }
-              }
-            }
-          } else {
+          }
+          if (!old_resolved && !old_pwd.size()) {
             rr = read_guest_secret(scalars[3], scalars[4], old_pwd);
             if (rr) { out.ret = rr; return true; }
+          } else if (old_resolved && old_use_memento) {
+            // 仅记录选项提示，密码字节绝不写入日志。
+            logf("ikernel: AKS change_secret old ACM handle used with memento option=%#llx",
+                 (unsigned long long)options);
+          } else if (!old_resolved && (old_use_memento || old_override_memento)) {
+            logf("ikernel: AKS change_secret memento option=%#llx but old secret is raw len=%llu",
+                 (unsigned long long)options, (unsigned long long)scalars[4]);
           }
         }
         if (scalars[6]) {
@@ -9183,11 +9192,13 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // kAKSChangeSecretEpilogue：27.2/27.3 的 _aks_change_secret_epilogue_with_opts
         // 发 4 个标量 [handle, newPtr, newLen, isACM] 且不请求任何输出；selector 15
         // 已原子提交新密码校验器，收尾步骤直接成功。
-        if (async || inband_out != 0) {
+        if (async || inband_out != 0 || scalars.size() != 4) {
           out.ret = kIOReturnBadArgument;
           return true;
         }
-        logf("ikernel: AKS change_secret_epilogue scalars=%zu", scalars.size());
+        logf("ikernel: AKS change_secret_epilogue handle=%llu new=%llu/%llu isACM=%llu",
+             (unsigned long long)scalars[0], (unsigned long long)scalars[1],
+             (unsigned long long)scalars[2], (unsigned long long)scalars[3]);
         scalar_out = 0;
         out.ret = 0;
         return true;

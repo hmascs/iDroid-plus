@@ -185,3 +185,24 @@
 - `0x28` 的 `_LibSer_StorageSetData_Serialize` 布局经核对确为
   `[ctx16][type u32][dataLen u32][data][parameters...]`，原实现正确，保持不变。
 - 主机测试 `scripts/test-host.sh build` 已编译通过（EXIT=0）。
+
+## 2027-01-02 27.2/27.3 selector 15 options 位语义纠正（UseMementoBlob/OverrideMemento/ACM）
+
+- 反汇编 27.2.1 `_MKBKeyBagChangeSystemSecretOpts` / `__MKBKeyBagChangeSystemSecretOpts`：
+  选项字典只有两个键——`OverrideMemento` 与 `UseMementoBlob`，内层编码为
+  `bit0 = UseMementoBlob`、`bit1 = OverrideMemento`；`_MKBKeyBagChangeSystemSecretWithACM`
+  与 `WithACM` 包装层固定 `orr #4`，所以 **bit2 才表示 newSecret 是 16 字节 ACM 上下文句柄**。
+  bit0 与“旧 secret 是否为 ACM 句柄”无关；旧实现把 bit0 当 old ACM，导致：
+  1) 首次设密码时若 keybagd 传 `UseMementoBlob` 且带 16 字节非空占位/memento 旧载荷，
+     `read_acm_secret` 在 scrd 查不到就返回 `kReturnNotPermitted`；
+  2) 已有密码时同样可能把 memento 载荷误判成 NotPermitted，而不是按旧密码校验。
+- 修复（`kernel/iokit.cpp` selector 15）：
+  - 选项常量改为 `old_use_memento = options & 1`、`old_override_memento = options & 2`、
+    `new_is_acm = options & 4`；
+  - `!had_passcode`（首次设置）无条件忽略旧载荷，`old_pwd` 保持空，避免
+    `set_passcode(!passcode_set_, old_len>0)` 返回 `kAuthFailed`；
+  - 已有密码时旧 secret 仅在长度为 16 且 scrd 命中时按 ACM 解析，未命中则回退原始字节作为
+    旧密码交给 `set_passcode` 校验；memento 选项只写诊断日志（不记录密码字节）。
+- 主机测试（`tests/host/iokittest.cpp` 跨进程 ACM vault 用例）：在删除密码后新增
+  `options=1|4 (UseMementoBlob+ACM)` + 16B 非空旧占位载荷 + 子进程 ACM 句柄的首次设置断言
+  （selector 15 返回 0、selector 7 显示已设密码），随后再次用 ACM 句柄删密并确认回到 6。

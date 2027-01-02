@@ -4032,6 +4032,28 @@ static void test_acm_vault_across_processes() {
       aks, 15, {1, 0, 0, handle_addr, 16, 0, 0, 0, 0, 0, 0, 4}, nullptr, 0, 0).ret;
   expect("ACM vault: parent deletes passcode using child's handle", del, 0);
   expect("ACM vault: keybag back to no passcode", bits(), 6u);
+
+  // 27.2.1 __MKBKeyBagChangeSystemSecretOpts 把选项字典编码为
+  // bit0=UseMementoBlob / bit1=OverrideMemento / bit2=WithACM；bit0 不是“旧 secret 是
+  // ACM 句柄”。首次设置密码时即使带 memento 选项和 16B 非空旧占位载荷，也必须忽略旧
+  // 载荷并写入新密码；旧实现把 bit0 当 old ACM，会在 scrd 查不到时返回 NotPermitted。
+  void* dummy = alloc_guest_ool(32);
+  if (dummy) {
+    static const uint8_t placeholder[16] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+                                            0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xf0, 0x01};
+    memcpy(dummy, placeholder, sizeof placeholder);
+    const int32_t set_memento = call_method(
+        aks, 15,
+        {1, 0, 0, reinterpret_cast<uint64_t>(dummy), 16, handle_addr, 16, 0, 0, 0, 0, 5},
+        nullptr, 0, 0).ret;
+    expect("ACM vault: initial set ignores memento/placeholder old secret", set_memento, 0);
+    expect("ACM vault: keybag has passcode after memento-option setup", bits(), 4u);
+    const int32_t del_memento = call_method(
+        aks, 15, {1, 0, 0, handle_addr, 16, 0, 0, 0, 0, 0, 0, 4}, nullptr, 0, 0).ret;
+    expect("ACM vault: delete passcode after memento-option setup", del_memento, 0);
+    expect("ACM vault: keybag no passcode after cleanup", bits(), 6u);
+    munmap(dummy, 32);
+  }
   munmap(mem, 64);
 }
 
