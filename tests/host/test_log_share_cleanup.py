@@ -363,6 +363,23 @@ public class LogShareCleanupTest {
         if (!ok) throw new AssertionError(what);
     }
 
+    private static void testKernelArchive() throws Exception {
+        android.content.Context context = new android.content.Context();
+        String[] names = {"ikernel.log", "sapd.log", "gpu-host.log", "ikernel.previous.log"};
+        for (String name : names) {
+            java.nio.file.Files.write(java.nio.file.Paths.get(name), name.getBytes(StandardCharsets.UTF_8));
+        }
+        for (java.io.File archive : new java.io.File[] {
+                LogShare.collect(context), LogShare.collectForLocalSnapshot(context)}) {
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(archive)) {
+                for (String name : names) {
+                    check(zip.stream().filter(entry -> name.equals(entry.getName())).count() == 1, name);
+                    check(zip.getEntry(name).getSize() == name.length(), "size of " + name);
+                }
+            }
+        }
+    }
+
     private static void testNormalExit() throws Exception {
         byte[] log = "01-01 09:00:00.001 line1\\n".getBytes(StandardCharsets.UTF_8);
         FakeProcess p = new FakeProcess(log, false, false);
@@ -456,6 +473,7 @@ public class LogShareCleanupTest {
         check("27.2.1".equals(LogShare.guestVersion(new java.io.File("27.2.1"))), "guest version");
         check("unknown".equals(LogShare.guestVersion(null)), "no firmware");
         check("unknown".equals(LogShare.guestVersion(new java.io.File("27.2.1\\nextra"))), "invalid version");
+        testKernelArchive();
         testNormalExit();
         testZipWriteFailureEscalates();
         testInterruptedCallerRestoresFlag();
@@ -493,7 +511,7 @@ class LogShareCleanupTest(unittest.TestCase):
             self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
             run = subprocess.run(
                 [java, "-cp", str(classes), "dev.idroid.panel.LogShareCleanupTest"],
-                text=True, capture_output=True, timeout=15,
+                text=True, capture_output=True, timeout=15, cwd=base,
             )
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("LogShareCleanupTest: ok", run.stdout)

@@ -42,7 +42,8 @@ final class LogShare {
     private static final long LOGCAT_REAP_MS = 2000L;
     private static final int CRASH_REPORTS = 30;
     static final String LOST_GPU = "gpu-host.lost.log";
-    private static final String[] LOGS = {"ikernel.log", "sapd.log", "gpu-host.log", LOST_GPU,
+    // The kernel log is streamed separately to also produce the store report.
+    private static final String[] OTHER_LOGS = {"sapd.log", "gpu-host.log", LOST_GPU,
             "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log"};
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
     // Metadata only. Earlier builds can leave sign-in payloads in the guest.
@@ -100,7 +101,7 @@ final class LogShare {
             String checks = full && guest.ios() ? NetworkCheck.lastReport(c, guest) : "";
             if (full) text(out, "network-probe.txt", networkProbe(c) + checks);
             String latest = tail(out, "ikernel.log", new File(home, "ikernel.log"), LOG_TAIL);
-            for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
+            for (String name : OTHER_LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
             String previous = tail(out, PREVIOUS, new File(home, PREVIOUS), PREVIOUS_BYTES);
             logcat(out);
