@@ -974,12 +974,13 @@ static void sep_keybag_save_locked() {
   sep_store_write_atomic(store, buf, sizeof buf);
 }
 
-// 经 SEP mailbox 的 scrd 端点读取密码类凭据（类型 5/7/13，均为密码载体）。
+// 经 SEP mailbox 的 scrd 端点读取密码类凭据（27.2/27.3 口令凭据 2/13，以及 SetData 载体 5/7）。
 static bool sep_scrd_get_passcode(const uint8_t id[sep::kCredentialIdSize],
                                   std::vector<uint8_t>& out) {
-  static constexpr uint32_t kTypes[3] = {sep::kCredTypePasscode,
-                                         sep::kCredTypePasscodeExtractable,
-                                         sep::kCredTypePasscodeAlt};
+  static constexpr uint32_t kTypes[4] = {sep::kCredTypePassphraseEntered,
+                                         sep::kCredTypePassphraseExtractable,
+                                         sep::kCredTypePasscode,
+                                         sep::kCredTypePasscodeExtractable};
   for (uint32_t type : kTypes) {
     std::vector<uint8_t> req(sep::kCredentialIdSize + 4);
     memcpy(req.data(), id, sep::kCredentialIdSize);
@@ -8888,9 +8889,15 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         // has been unlocked since boot 4. A phone without a passcode: its keybag is open
         // from boot on (what waits for "first unlock" goes ahead); with a passcode the bits
         // follow the Keybag state machine (locked/initial before first unlock, 4 once open).
+        // Bit 22（0x400000）是 27.2/27.3 MobileKeyBag 的 _KBisxARTBasedKeyBag 判定位：
+        // 真机 iPhone 的 keybag 由 SEP/xART 托管，该位必须为 1。缺失时 keybagd 会走
+        // 非 xART 的 _KBChangeSystemNonSeSecret 旧路径，要求 selector 15 返回不同于
+        // 原句柄的临时句柄，并在同一调用里再走 selector 5；我们的单 keybag 模型返回
+        // 原句柄（0），会被它当作无效结果直接失败，设置里“打开密码”因此没有反应。
+        constexpr uint64_t kAksLockStateXArt = 1ull << 22;
         {
           shm::Hold hold(g_sep->keybag_lock);
-          oscal[0] = sep_keybag().lock_state(sep_now_seconds());
+          oscal[0] = sep_keybag().lock_state(sep_now_seconds()) | kAksLockStateXArt;
         }
       } else if (cls == "AppleKeyStore" && selector == 0) {
         // aks_keybag_init / 打开握手：成功、无输出（与公开的 AppleKeyStore 兼容层一致）。
@@ -9135,6 +9142,11 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         const uint64_t options = scalars.size() >= 12 ? scalars[11] : 0;
         const bool old_is_acm = (options & 1u) != 0;  // bit0: oldSecret 是 16B ACM 句柄/memento
         const bool new_is_acm = (options & 4u) != 0;  // bit2: newSecret 是 16B ACM 句柄（profiled/keybagd）
+        // 密码设置路径的固定诊断（不记录密码字节），用于确认 27.2/27.3 实际 ABI 与返回值。
+        logf("ikernel: AKS change_secret scalars=%zu handle=%llu old=%llu/%llu new=%llu/%llu options=%#llx",
+             scalars.size(), (unsigned long long)scalars[0], (unsigned long long)scalars[3],
+             (unsigned long long)scalars[4], (unsigned long long)scalars[5],
+             (unsigned long long)scalars[6], (unsigned long long)options);
         auto read_guest_secret = [&](uint64_t ptr, uint64_t len,
                                      std::vector<uint8_t>& secret) -> int32_t {
           secret.clear();
@@ -9192,6 +9204,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             if (rr) { out.ret = rr; return true; }
             if (!new_resolved) {
               // fail closed：绝不能把 16B 随机 ACM 句柄字节当作新密码哈希。
+              logf("ikernel: AKS change_secret: new ACM handle not found in credential vault -> NotPermitted");
               out.ret = aks::kReturnNotPermitted;
               return true;
             }
@@ -9211,6 +9224,8 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // 必须把新状态落盘，否则重启即可清掉这次失败与退避。
           sep_keybag_save_locked();
         }
+        logf("ikernel: AKS change_secret -> %#x (had=%d oldLen=%zu newLen=%zu)",
+             out.ret, had_passcode ? 1 : 0, old_pwd.size(), new_pwd.size());
         if (out.ret == sep::kOk) {
           std::vector<uint8_t> scrd_out;
           sep_transact(sep::kEndpointScrd, sep::kScrdClearVerified, nullptr, 0, scrd_out);
@@ -9233,11 +9248,14 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         inband_out = 0;
         if (out.ret) return true;
       } else if (cls == "AppleKeyStore" && selector == 105) {
-        // kAKSChangeSecretEpilogue：selector 15 已原子提交新密码校验器，收尾步骤直接成功。
+        // kAKSChangeSecretEpilogue：27.2/27.3 的 _aks_change_secret_epilogue_with_opts
+        // 发 4 个标量 [handle, newPtr, newLen, isACM] 且不请求任何输出；selector 15
+        // 已原子提交新密码校验器，收尾步骤直接成功。
         if (async || inband_out != 0) {
           out.ret = kIOReturnBadArgument;
           return true;
         }
+        logf("ikernel: AKS change_secret_epilogue scalars=%zu", scalars.size());
         scalar_out = 0;
         out.ret = 0;
         return true;
@@ -9537,6 +9555,7 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
         if (inband_out < n) { out.ret = kIOReturnNoSpace; return true; }
         inband_out = static_cast<uint32_t>(n);
         memcpy(obytes.data(), cfg, n);
+        logf("ikernel: AKS get_configuration -> %zu bytes", n);
       } else if (cls == "AppleKeyStore" && selector == 43) {
         // aks_ref_key_* multiplexer: scalar[0] is the keybag handle, input struct is a DER
         // dictionary with operation "o", output struct (often 32 KiB OOL) is DER-encoded.
@@ -9955,6 +9974,51 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             //   identifier itself, which the library copies once the call succeeds;
             //   0x03 ContextVerifyPolicy(id, policy, ...) -> whether it is satisfied (u32)
             //   and the requirement that would satisfy it (acm.h).
+            // 0x05 AddCredentialWithScope / 0x0f ReplacePassphraseCredentialsWithScope 的
+            // payload 由 _SerializeAddCredential 生成（27.2/27.3 LocalAuthenticationCore）：
+            //   +8  ctx id[16]
+            //   +24 credential: type u32(+0), version u32(+4), ..., dataLen u32(+28)
+            //   +56 data[dataLen]（type 2: purpose u32 + len u32 + 128B 口令；
+            //                      type 13: len u32 + 128B 口令）
+            //   +56+dataLen scope u32
+            // 旧实现把它当成紧挨着的 [type][len][data]，会把 version=1 当长度或把整个
+            // 136 字节结构当成密码，导致 selector 15 取到错误密码。这里严格按真实布局
+            // 解出口令明文并存入软件凭据库。
+            auto acm_store_serialized_credential = [&]() -> int {
+              if (inband.size() < 60) return -1;
+              const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
+              uint32_t type = 0, data_len = 0;
+              memcpy(&type, inband.data() + 24, 4);
+              memcpy(&data_len, inband.data() + 52, 4);
+              if (type != sep::kCredTypePassphraseEntered &&
+                  type != sep::kCredTypePassphraseExtractable)
+                return 0;  // 非口令凭据（生物识别/签名/通用凭据等），无需存入密码库
+              if (data_len < 8 || data_len > inband.size() - 56 || data_len > 0x200) return -1;
+              const uint8_t* cred_data = reinterpret_cast<const uint8_t*>(inband.data() + 56);
+              size_t len_off = 0, pwd_off = 0;
+              if (type == sep::kCredTypePassphraseEntered) {
+                // ACMCredentialDataPassphraseEntered: purpose u32, passLen u32, 128 字节口令
+                if (data_len < 8) return -1;
+                len_off = 4;
+                pwd_off = 8;
+              } else {
+                // ACMCredentialDataPassphraseExtractable: passLen u32, 128 字节口令
+                len_off = 0;
+                pwd_off = 4;
+              }
+              uint32_t pass_len = 0;
+              memcpy(&pass_len, cred_data + len_off, 4);
+              if (pass_len == 0 || pass_len > sep::kCredentialMaxBytes ||
+                  pwd_off + pass_len > data_len)
+                return -1;
+              std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + pass_len), scrd_out;
+              memcpy(req.data(), id, sep::kCredentialIdSize);
+              memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
+              memcpy(req.data() + sep::kCredentialIdSize + 4, cred_data + pwd_off, pass_len);
+              const bool ok = sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(),
+                                           req.size(), scrd_out) == sep::kOk;
+              return ok ? 1 : -1;
+            };
             switch (static_cast<uint8_t>(inband[4])) {
               case 0x01: {
                 // ACMContextCreateLegacy：16 字节句柄 + 1 字节标志（17 字节）。
@@ -10000,7 +10064,10 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 memcpy(&type, inband.data() + 24, 4);
                 const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
                 std::vector<uint8_t> scrd_out;
-                if (type == 1 || type == 2) {
+                // 真实 ACM 凭据类型：1=PasscodeValidated、10=PasscodeValidated2 对应
+                // 验证态；2=PassphraseEntered、13=PassphraseExtractable 是密码凭据本身，
+                // 必须查软件凭据库是否存在（旧代码把 2 当成验证态，会误报不存在）。
+                if (type == 1 || type == 10) {
                   std::vector<uint8_t> req(sep::kCredentialIdSize + 8);
                   memcpy(req.data(), id, sep::kCredentialIdSize);
                   const uint64_t now = sep_now_seconds();
@@ -10070,54 +10137,25 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
                 break;
               }
               case 0x05: case 0x06: {
-                // ACMContextAddCredentialWithScope (0x05) / Remove... (0x06).
-                // Passcode setup on iOS 27.3 can add the new passcode credential inline
-                // instead of ContextSetData; the old no-op dropped it, so AppleKeyStore
-                // change-secret (selector 15, options bit2) could not resolve the ACM
-                // handle and returned NotPermitted. Parse [header][ctx16][type][len][data]
-                // (also tolerate an extra scope/u32 word before len) and store it in the
-                // software credential vault.
-                if (inband[4] == 0x05 && inband.size() >= 32) {
-                  const uint8_t* id = reinterpret_cast<const uint8_t*>(inband.data() + 8);
-                  auto try_store = [&](size_t off, size_t gap) -> bool {
-                    if (off + gap + 4 > inband.size()) return false;
-                    uint32_t type = 0, len = 0;
-                    memcpy(&type, inband.data() + off, 4);
-                    memcpy(&len, inband.data() + off + gap, 4);
-                    type &= 0xffffu;
-                    if (type != sep::kCredTypePasscode && type != sep::kCredTypePasscodeExtractable &&
-                        type != sep::kCredTypePasscodeAlt)
-                      return false;
-                    if (len == 0 || len > sep::kCredentialMaxBytes || off + gap + 4 + len > inband.size())
-                      return false;
-                    std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + len), scrd_out;
-                    memcpy(req.data(), id, sep::kCredentialIdSize);
-                    memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-                    memcpy(req.data() + sep::kCredentialIdSize + 4, inband.data() + off + gap + 4, len);
-                    return sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(),
-                                        scrd_out) == sep::kOk;
-                  };
-                  bool stored = try_store(24, 4) || try_store(24, 8);
-                  for (size_t off = 24; !stored && off + 12 <= inband.size() && off < 64; off += 4)
-                    stored = try_store(off, 4) || try_store(off, 8);
-                  if (!stored) {
-                    // Some callers omit the length and append the credential raw after type.
-                    uint32_t type = 0;
-                    memcpy(&type, inband.data() + 24, 4);
-                    type &= 0xffffu;
-                    const size_t len = inband.size() - 28;
-                    if ((type == sep::kCredTypePasscode ||
-                         type == sep::kCredTypePasscodeExtractable ||
-                         type == sep::kCredTypePasscodeAlt) &&
-                        len > 0 && len <= sep::kCredentialMaxBytes) {
-                      std::vector<uint8_t> req(sep::kCredentialIdSize + 4 + len), scrd_out;
-                      memcpy(req.data(), id, sep::kCredentialIdSize);
-                      memcpy(req.data() + sep::kCredentialIdSize, &type, 4);
-                      memcpy(req.data() + sep::kCredentialIdSize + 4, inband.data() + 28, len);
-                      sep_transact(sep::kEndpointScrd, sep::kScrdSet, req.data(), req.size(), scrd_out);
-                    }
-                  }
+                // ACMContextAddCredentialWithScope (0x05) / RemoveCredential (0x06)。
+                // 27.2/27.3 的密码凭据是序列化 ACMCredential（见上方布局），不是
+                // [ctx][type][len][data] 扁平结构；按真实布局解出口令明文。
+                if (inband[4] == 0x05) {
+                  const int r = acm_store_serialized_credential();
+                  logf("ikernel: ACM add credential: %zu bytes -> %s", inband.size(),
+                       r > 0 ? "stored" : (r == 0 ? "non-passphrase" : "no passcode field"));
                 }
+                inband_out = 0;
+                break;
+              }
+              case 0x0f: {
+                // ACMContextReplacePassphraseCredentialsWithScope (0x0f)：27.2/27.3 改密/
+                // 开密码流程用它替换口令凭据，payload 与 0x05 相同（_SerializeReplacePassphraseCredential
+                // 直接跳转 _SerializeAddCredential）。此前该命令落到 unsupported，keybagd
+                // 在写入新 ACM 凭据阶段就失败；这里按同一布局取出新口令。
+                const int r = acm_store_serialized_credential();
+                logf("ikernel: ACM replace passphrase: %zu bytes -> %s", inband.size(),
+                     r > 0 ? "stored" : (r == 0 ? "non-passphrase" : "no passcode field"));
                 inband_out = 0;
                 break;
               }

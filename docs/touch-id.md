@@ -31,7 +31,7 @@
   - ACM 设备所有者策略 `DeviceOwnerAuthentication` / `...WithBiometrics` 可由 SEP 指纹验证态满足；`...WithWatch` 不由指纹满足。
   - keybag `BioUnlocked`（`sls=7`、`ss |= 0x10`、`lock_state` bit4）：`aks_arm_bio_unlock(ttl=30s)` 要求已设密码、本次启动后解锁过、当前锁定、无退避且失败次数未满；空密码 `unlock` 在有效期内消费一次并清除；锁屏、改密、删密、记录失败、恢复都会清除。
   - `iokit.cpp` 在锁屏/解锁/改密成功时向注册了 `IOGeneralInterest` 的 `AppleKeyStore` 节点发送 `kMiniAKSLockStateEvent`（`0xe3ffd00d`）通知。
-  - `AppleKeyStore` selector 31（`aks_get_configuration`）返回 libDER 配置字典（`bd=60, cap=0, cf=0, cmpg=0, cpg=0, epp=0, etp=0, gp=0, mua=10, ms=0`），修复 `MKBGetDeviceConfigurations` 为 nil 时设置里点「打开密码」没有反应的问题。
+  - `AppleKeyStore` selector 31（`aks_get_configuration`）返回 libDER 配置字典，字段与 27.2/27.3 `_aks_get_configuration` 请求的 15 个短键完全一致：整数 `gp=0, bd=60, mua=10, epp=0, etp=0, cf=0, ri=0, rf=0, rti=0, cmpg=0, cpg=0`，布尔 `ms=false, mbe=false`（DER BOOLEAN），两个 16 字节 OCTET STRING `uuuid/guuid`；不再夹带未请求的 `cap`。修复 `MKBGetDeviceConfigurations` 为 nil/字段缺失时设置里点「打开密码」没有反应的问题。
 - **`/dev/annibale-fp` 虚拟驱动**（`kernel/bsd.cpp` + `kernel/biometric.h`）：
   - 仅当 `--touch-id`、phone、且打开者 `g_exe_path` 为 `/usr/libexec/biometrickitd` 或 `/System/Library/CoreServices/biometrickitd` 时存在（其余 ENODEV/EACCES），实现 K90 的全部 12 个 ioctl：`GET_STATUS/PROBE/TOKEN_TEST/LIST/ENROLL_BEGIN/ENROLL_STEP/MATCH/CANCEL/DELETE/DISPLAY_STATE/DROP_UNLOCK/WAIT_FINGER`。
   - 身份目录持久化到 `<root>/private/var/db/idroid/bio-identities.bin`（`IDBIO001` v1 + CRC32，tmp+rename）；启动时与 SEP 的模板枚数对账，不一致清空重录。
@@ -140,3 +140,48 @@
   （x86_64 环境仍无法运行 arm64 二进制，未真机验证；仅推送源码，不推送 APK）。该逻辑只依赖
   keybag/selector 语义，27.2.1 与 27.3.1 上一轮已核对一致的 MobileKeyBag/AppleKeyStore 调用约定
   共用同一实现。
+
+
+## 2027-01-02 27.2/27.3 MobileKeyBag 的 xART keybag 判定位（selector 7 bit22）与配置字典完整字段
+
+- 反汇编 27.2.1 `MobileKeyBag._KBChangeSystemNonSeSecret` 与 `_KBisxARTBasedKeyBag`：
+  `_KBisxARTBasedKeyBag(handle)` 调 `aks_get_lock_state`（AppleKeyStore selector 7，`scalar_out[0]` 为 32 位状态），
+  读取其中第 3 字节 bit6（即状态位 **bit22，0x400000**）判断 keybag 是否由 SEP/xART 托管。真机 iPhone 为 1。
+- 此前 selector 7 只返回低位状态（1/2/4/16），bit22 恒为 0，于是 27.2 keybagd 把设备当成“非 xART”并进入旧
+  `_KBChangeSystemNonSeSecret` 分支：该分支在 selector 15 后检查返回的临时句柄必须 **!= 原 handle 且 != -1**；
+  我们的 selector 15 对单 keybag 模型回显原 handle（0），会直接命中错误分支返回失败；而且旧分支还会额外调用
+  selector 5。该失败不会进入后续 epilogue，设置里点「打开密码」/提交新密码就表现为无反应或失败。
+- 修复：selector 7 在所有版本返回 `lock_state | (1<<22)`（真机 iPhone 同样置位；低位 1/2/4 与 BioUnlocked bit4 不变）。
+  置位后 `_KBChangeSystemNonSeSecret` 走 xART 分支：只调用 selector 15 + selector 105（epilogue，4 个标量
+  `[handle, newSecretPtr, newSecretLen, isACM]`，无输出），不再要求临时句柄不同于原句柄，也不再强制 selector 5。
+- 同时按 27.2/27.3 `_aks_get_configuration` 反汇编补齐 selector 31 配置字典（见上）：它通过
+  `_der_dict_iterate` 只匹配 `gp/bd/mua/epp/etp/cf/uuuid/guuid/ri/rf/rti/ms/mbe/cmpg/cpg` 15 个短键；
+  UUID 字段必须 DER OCTET STRING（tag 0x04，16 字节），`ms/mbe` 必须 DER BOOLEAN（tag 0x01），其余为 DER INTEGER。
+  未请求的键虽可能被忽略，但去掉 `cap` 避免依赖未定义行为。
+- 主机测试更新：selector 7 无密码状态断言 `6 | (1<<22)`，跨进程/BioUnlocked 状态辅助掩码保留低位与 0x10；
+  selector 31 断言 15 个短键完整、布尔/ OCTET STRING 编码正确且不含 `cap`。
+
+## 2027-01-02 27.2/27.3 ACM 口令凭据的真实序列化布局、0x0f 替换命令与类型 2 判定
+
+- 反汇编 27.2.1 LocalAuthenticationCore（`_ACMContextAddCredentialWithScope` /
+  `_SerializeAddCredential` / `_ACMContextReplacePassphraseCredentialsWithScope` /
+  `_Util_AllocCredential` / `_LibCall_ACMCredentialSetProperty`）：
+  - ACMCredential 类型：`2 = ACMCredentialDataPassphraseEntered`（data 136 字节：
+    `purpose u32 + length u32 + 128 字节口令`），
+    `13 = ACMCredentialDataPassphraseExtractable`（data 132 字节：`length u32 + 128 字节口令`）。
+    类型 `1/10` 分别是 PasscodeValidated / PasscodeValidated2，类型 `5` 是 data 长度 0 的通用
+    ACMCredential，类型 `7` 是 UserOutputDisplayed——5/7 都不是口令凭据本身；仅
+    `ContextSetData(0x28)` 的 type 参数与凭据类型无关（profiled 仍可用 5/7 当密码载体）。
+  - 命令 0x05 / 0x0f 的 payload 布局是
+    `[ctx id 16B][credential header 32B][data dataLen][scope u32]`，credential header 为
+    `type(+0) u32, version(+4) u32, ... , dataLen(+28) u32`，data 从 payload +32 开始；
+    旧实现按紧邻的 `[ctx][type][len][data]` 解析，会把 header +4 的 version=1 当成长度或把
+    整个 136 字节结构当作密码。host 测试也用了这种错误简化布局，已一并改成真实布局。
+  - 命令 `0x0f ACMContextReplacePassphraseCredentialsWithScope`（`_SerializeReplacePassphraseCredential`
+    直接跳转 `_SerializeAddCredential`）此前未处理，会落到 unsupported，导致 27.2/27.3 用
+    replace 命令写新 ACM 凭据的流程在 selector 15 前就失败；现已按同一布局解析并保存。
+  - 命令 `0x04 ContainsCredentialTypeEx`：仅类型 1/10 映射到“验证态”，类型 2/13 必须查软件凭据库；
+    旧实现把类型 2 当验证态，会误报不存在。新增 host 断言覆盖该路径。
+- `0x28` 的 `_LibSer_StorageSetData_Serialize` 布局经核对确为
+  `[ctx16][type u32][dataLen u32][data][parameters...]`，原实现正确，保持不变。
+- 主机测试 `scripts/test-host.sh build` 已编译通过（EXIT=0）。

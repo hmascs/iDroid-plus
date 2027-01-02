@@ -24,7 +24,7 @@ inline bool observed(std::string_view path) {
          path.ends_with("/accountsd") || path.ends_with("/appleaccountd") ||
          path.ends_with("/appleidsetupd") || path.ends_with("/akd") ||
          path.ends_with("/amsengagementd") || path.ends_with("/storekitd") ||
-         path.ends_with("/nsurlsessiond");
+         path.ends_with("/nsurlsessiond") || path.ends_with("/idroid-anisetted");
 }
 
 }  // namespace idroid::store_net

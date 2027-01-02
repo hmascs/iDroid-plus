@@ -76,8 +76,12 @@ extern char **environ;
 #define RW_ANI_PROV_CLIENT_INFO  "<MacBookPro13,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
 #define RW_ANI_PROV_USER_AGENT   "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
 #define RW_ANI_PROV_APP_NAME     "Setup"
-#define RW_ANI_STORE_USER_AGENT  "Configurator/2.17 (Macintosh; OS X 15.2; 24C101) AppleWebKit/0620.1.16.11.6"
-#define RW_ANI_STORE_FINISH_URL  "https://auth.itunes.apple.com/auth/v1/otp/1.5/finish"
+/* Apple Music/Android is the Store AMD client accepted by the current iTunes
+ * AMD finish service (apple-auth StoreProtocol::android_music).  The old
+ * Configurator 2.17 UA and hard-coded auth.itunes.apple.com finish endpoint are
+ * gone: the finish URL now comes from the init.itunes.apple.com bag. */
+#define RW_ANI_STORE_USER_AGENT  "Music/6.0 Android/14 model/Pixel 8 build/1447 (dt:66)"
+#define RW_ANI_STORE_BAG_URL     "https://init.itunes.apple.com/bag.xml?ix=6"
 #define RW_ANI_DEFAULT_RINFO     "17106176"
 
 /* BEGIN RW_V55_ANISETTE_HTTP_LOGIC */
@@ -2446,28 +2450,48 @@ struct AnisetteState {
 				store_profile.reset();
 			}
 		}
-		/* Legacy metadata from builds before the Mac-shape X-Apple-I-MD-LU fix may carry a
-		 * 64-char hex local_user_hash. If no ADI profile was provisioned with it, rotate the
-		 * identity now so the next provisioning uses Base64(device_id) and cannot stay
-		 * permanently rejected by GSA. Never touch an identity that still has a valid profile. */
-		if (!profile) {
-			std::string want_lu = apple_auth::base64(apple_auth::ByteView(
-			    reinterpret_cast<const uint8_t *>(device_id.data()), device_id.size()));
-			if (device_id.size() != 36u || local_user_hash != want_lu) {
-				fprintf(stderr, "[redwood_anisetted] rotating legacy metadata without ADI profile\n");
-				device_id.clear();
-				local_user_hash.clear();
-				store_guid.clear();
-				hw.fill(0);
-				routing_info = RW_ANI_DEFAULT_RINFO;
-				if (store_profile) {
-					store_profile.reset();
-					unlink(store_prof_path().c_str());
-				}
-				ensure_identity_locked();
-				(void)save_meta_locked();
+		/* Legacy metadata from builds before the Mac-shape X-Apple-I-MD-LU fix carries a
+		 * 64-char hex local_user_hash (or an old device_id) with an ADI profile that was
+		 * provisioned under that identity. Keeping the old profile guarantees GSA keeps
+		 * rejecting the anisette headers after an APK upgrade, so drop every profile tied
+		 * to the old hardware/identity and let the next request provision fresh with
+		 * Base64(device_id). This runs once: the rewritten state.json already carries the
+		 * new shape. */
+		std::string want_lu = apple_auth::base64(apple_auth::ByteView(
+		    reinterpret_cast<const uint8_t *>(device_id.data()), device_id.size()));
+		if (device_id.size() != 36u || local_user_hash != want_lu) {
+			fprintf(stderr, "[redwood_anisetted] rotating legacy identity (lu_len=%zu) and clearing ADI profiles\n",
+			    local_user_hash.size());
+			profile.reset();
+			unlink(prof_path().c_str());
+			store_profile.reset();
+			unlink(store_prof_path().c_str());
+			for (const auto &kv : md_profiles) {
+				unlink(md_prof_path(kv.first).c_str());
 			}
+			md_profiles.clear();
+			for (size_t i = 0u; i < RW_ANI_MAX_PROV_SESSIONS; i++) {
+				prov_sessions[i].reset();
+				prov_meta[i].active = false;
+				prov_meta[i].session_id = 0u;
+				prov_meta[i].dsid = 0ULL;
+			}
+			device_id.clear();
+			local_user_hash.clear();
+			store_guid.clear();
+			hw.fill(0);
+			routing_info = RW_ANI_DEFAULT_RINFO;
+			ensure_identity_locked();
+			(void)save_meta_locked();
 		}
+	}
+
+	static long rw_ani_response_ec(NSDictionary *pl) {
+		id resp = [pl isKindOfClass:[NSDictionary class]] ? pl[@"Response"] : nil;
+		id status = [resp isKindOfClass:[NSDictionary class]] ? resp[@"Status"] : nil;
+		id ec = [status isKindOfClass:[NSDictionary class]] ? status[@"ec"] : nil;
+		if ([ec isKindOfClass:[NSNumber class]]) return [ec longValue];
+		return -1L;
 	}
 
 	bool provision_locked(bool force_reset) {
@@ -2528,6 +2552,12 @@ struct AnisetteState {
 			return false;
 		}
 		NSDictionary *spimPl = [NSPropertyListSerialization propertyListWithData:spimResp options:0 format:NULL error:nil];
+		long startEc = rw_ani_response_ec(spimPl);
+		if (startEc != 0) {
+			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+			fprintf(stderr, "[redwood_anisetted] midStartProvisioning rejected ec=%ld st=%ld\n", startEc, st);
+			return false;
+		}
 		NSDictionary *spimRespDict = [spimPl isKindOfClass:[NSDictionary class]] ? spimPl[@"Response"] : nil;
 		NSString *spimB64 = [spimRespDict isKindOfClass:[NSDictionary class]] ? spimRespDict[@"spim"] : nil;
 		NSData *spim = [spimB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:spimB64 options:0] : nil;
@@ -2556,6 +2586,12 @@ struct AnisetteState {
 				return false;
 			}
 			NSDictionary *endPl = [NSPropertyListSerialization propertyListWithData:endResp options:0 format:NULL error:nil];
+			long finishEc = rw_ani_response_ec(endPl);
+			if (finishEc != 0) {
+				(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+				fprintf(stderr, "[redwood_anisetted] midFinishProvisioning rejected ec=%ld st=%ld\n", finishEc, st);
+				return false;
+			}
 			NSDictionary *er = [endPl isKindOfClass:[NSDictionary class]] ? endPl[@"Response"] : nil;
 			NSString *ptmB64 = [er isKindOfClass:[NSDictionary class]] ? er[@"ptm"] : nil;
 			NSString *tkB64 = [er isKindOfClass:[NSDictionary class]] ? er[@"tk"] : nil;
@@ -2641,6 +2677,36 @@ struct AnisetteState {
 		(void)chmod(state_dir.c_str(), 0700);
 		ensure_identity_locked();
 
+		/* 1. Store URL bag: gives the current amd-finish-provisioning endpoint.
+		 * The old hard-coded auth.itunes.apple.com/v1/otp/1.5/finish path is no
+		 * longer used by current Store AMD provisioning. */
+		long st = 0;
+		NSDictionary *storeBagHdrs = @{
+			@"User-Agent": @RW_ANI_STORE_USER_AGENT,
+			@"Content-Type": @"application/x-apple-plist",
+			@"Accept-Language": @"en-US",
+		};
+		NSData *itunesBagData = https_apple_ipv4(@"GET", @RW_ANI_STORE_BAG_URL, storeBagHdrs, nil, &st);
+		if (st != 200 || !itunesBagData.length) {
+			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+			fprintf(stderr, "[redwood_anisetted] store iTunes bag failed http=%ld\n", st);
+			return false;
+		}
+		id bagObj = [NSPropertyListSerialization propertyListWithData:itunesBagData options:0 format:NULL error:nil];
+		if (![bagObj isKindOfClass:[NSDictionary class]]) {
+			bagObj = [NSJSONSerialization JSONObjectWithData:itunesBagData options:0 error:nil];
+		}
+		NSDictionary *bagRoot = [bagObj isKindOfClass:[NSDictionary class]] ? bagObj : nil;
+		NSDictionary *itunesBag = [bagRoot[@"urlBag"] isKindOfClass:[NSDictionary class]] ? bagRoot[@"urlBag"] : bagRoot;
+		NSString *finishUrl = [itunesBag isKindOfClass:[NSDictionary class]] ? itunesBag[@"amd-finish-provisioning"] : nil;
+		if (![finishUrl isKindOfClass:[NSString class]] || !finishUrl.length) {
+			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+			fprintf(stderr, "[redwood_anisetted] store iTunes bag missing amd-finish-provisioning (bytes=%lu)\n",
+			    (unsigned long)itunesBagData.length);
+			return false;
+		}
+
+		/* 2. GSA lookup + midStartProvisioning (control headers use the akd form). */
 		NSMutableDictionary *hdrs = [@{
 			@"User-Agent": @RW_ANI_PROV_USER_AGENT,
 			@"Content-Type": @"application/x-www-form-urlencoded",
@@ -2653,18 +2719,18 @@ struct AnisetteState {
 			@"X-Apple-Locale": @"en_US",
 		} mutableCopy];
 
-		long st = 0;
 		NSData *bagData = https_apple_ipv4(@"GET", @"https://gsa.apple.com/grandslam/GsService2/lookup", hdrs, nil, &st);
 		if (st != 200 || !bagData.length) {
 			int64_t dms = rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] store lookup failed http=%ld (backoff=%lldms)\n", st, (long long)dms);
 			return false;
 		}
-		NSDictionary *bagPl = [NSPropertyListSerialization propertyListWithData:bagData options:0 format:NULL error:nil];
-		NSDictionary *urls = [bagPl isKindOfClass:[NSDictionary class]] ? bagPl[@"urls"] : nil;
+		NSDictionary *gsaPl = [NSPropertyListSerialization propertyListWithData:bagData options:0 format:NULL error:nil];
+		NSDictionary *urls = [gsaPl isKindOfClass:[NSDictionary class]] ? gsaPl[@"urls"] : nil;
 		NSString *startUrl = [urls isKindOfClass:[NSDictionary class]] ? urls[@"midStartProvisioning"] : nil;
 		if (![startUrl isKindOfClass:[NSString class]] || !startUrl.length) {
 			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+			fprintf(stderr, "[redwood_anisetted] store lookup missing midStartProvisioning\n");
 			return false;
 		}
 
@@ -2679,11 +2745,18 @@ struct AnisetteState {
 			return false;
 		}
 		NSDictionary *spimPl = [NSPropertyListSerialization propertyListWithData:spimResp options:0 format:NULL error:nil];
+		long startEc = rw_ani_response_ec(spimPl);
+		if (startEc != 0) {
+			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+			fprintf(stderr, "[redwood_anisetted] store midStartProvisioning rejected ec=%ld st=%ld\n", startEc, st);
+			return false;
+		}
 		NSDictionary *spimRespDict = [spimPl isKindOfClass:[NSDictionary class]] ? spimPl[@"Response"] : nil;
 		NSString *spimB64 = [spimRespDict isKindOfClass:[NSDictionary class]] ? spimRespDict[@"spim"] : nil;
 		NSData *spim = [spimB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:spimB64 options:0] : nil;
 		if (!spim.length) {
 			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+			fprintf(stderr, "[redwood_anisetted] store missing spim\n");
 			return false;
 		}
 
@@ -2693,6 +2766,7 @@ struct AnisetteState {
 			    hw, (uint32_t)time(NULL), apple_auth::ProfileKind::store);
 			std::string cpimB64 = apple_auth::base64(ps.request());
 
+			/* 3. AMD finish: Music/Android store_agent headers, URL from the bag. */
 			NSDictionary *storeHdrs = @{
 				@"User-Agent": @RW_ANI_STORE_USER_AGENT,
 				@"Content-Type": @"application/x-apple-plist",
@@ -2705,7 +2779,8 @@ struct AnisetteState {
 			    "<key>clientData</key><string>%s</string>"
 			    "<key>guid</key><string>%s</string>"
 			    "</dict></plist>", cpimB64.c_str(), store_guid.c_str()];
-			NSData *endResp = https_apple_ipv4(@"POST", @RW_ANI_STORE_FINISH_URL, storeHdrs,
+			st = 0;
+			NSData *endResp = https_apple_ipv4(@"POST", finishUrl, storeHdrs,
 			    [endXml dataUsingEncoding:NSUTF8StringEncoding], &st);
 			if (st != 200 || !endResp.length) {
 				(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
@@ -2713,8 +2788,13 @@ struct AnisetteState {
 				return false;
 			}
 			NSDictionary *endPl = [NSPropertyListSerialization propertyListWithData:endResp options:0 format:NULL error:nil];
-			NSString *siB64 = [endPl isKindOfClass:[NSDictionary class]] ? endPl[@"settingInfo"] : nil;
-			NSString *tkB64 = [endPl isKindOfClass:[NSDictionary class]] ? endPl[@"transportKey"] : nil;
+			if (![endPl isKindOfClass:[NSDictionary class]]) {
+				(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
+				fprintf(stderr, "[redwood_anisetted] store amd-finish-provisioning returned non-plist\n");
+				return false;
+			}
+			NSString *siB64 = endPl[@"settingInfo"];
+			NSString *tkB64 = endPl[@"transportKey"];
 			NSData *si = [siB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:siB64 options:0] : nil;
 			NSData *tk = [tkB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:tkB64 options:0] : nil;
 			if (!si.length || tk.length != 16) {
