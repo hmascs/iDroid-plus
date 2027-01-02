@@ -262,8 +262,29 @@ final class LogShare {
         out.closeEntry();
     }
 
+    /** Resolves a regular file inside the guest root, following the root's own symlinks. */
+    private static File guestRegular(File canonRoot, String path) {
+        try {
+            File f = new File(canonRoot, path);
+            if (!java.nio.file.Files.isRegularFile(f.toPath())) return null;
+            File target = f.getCanonicalFile();
+            String prefix = canonRoot.getPath();
+            if (!prefix.endsWith(File.separator)) prefix += File.separator;
+            if (!target.getPath().startsWith(prefix)) return null;
+            return target;
+        } catch (IOException | SecurityException e) {
+            return null;
+        }
+    }
+
     /** App Store setup and log availability, without exporting sign-in payloads. */
     private static void guestLogs(ZipOutputStream out, File root) throws IOException {
+        File canonRoot;
+        try {
+            canonRoot = root.getCanonicalFile();
+        } catch (IOException e) {
+            canonRoot = root.getAbsoluteFile();
+        }
         String[] paths = {
             "usr/libexec/idroid-anisetted",
             "usr/libexec/idroid-storehooks.dylib",
@@ -282,17 +303,22 @@ final class LogShare {
         };
         StringBuilder s = new StringBuilder("App Store path setup\n");
         for (String[] group : new String[][] {paths, GUEST_LOGS}) for (String path : group) {
-            File f = new File(root, path);
             s.append("- ").append(path).append(": ");
-            try {
-                if (!java.nio.file.Files.isRegularFile(f.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                        || !f.getAbsoluteFile().equals(f.getCanonicalFile())) s.append("missing\n");
-                else s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
-            } catch (IOException | SecurityException e) {
-                s.append("unavailable\n");
+            File f = guestRegular(canonRoot, path);
+            if (f == null) {
+                s.append("missing\n");
+            } else {
+                s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
             }
         }
         text(out, "guest-store-path.txt", s.toString());
+        // Status-only daemon diagnostics: provisioning outcomes and GSA request alignment
+        // never include passwords, tokens or response payloads. They are what tells which
+        // step of the sign-in chain rejects the request when the UI only says unreachable.
+        File anisetteLog = guestRegular(canonRoot, "private/var/tmp/idroid-anisetted.log");
+        if (anisetteLog != null) tail(out, "guest-anisetted.log", anisetteLog, 262144L);
+        File gsaDiag = guestRegular(canonRoot, "private/var/tmp/akd_gsa_diag.log");
+        if (gsaDiag != null) tail(out, "guest-akd-gsa-diag.log", gsaDiag, 262144L);
     }
 
     /** The Android side of this app's network; the guest has its own sockets. */
