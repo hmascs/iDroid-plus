@@ -4,7 +4,7 @@
 
 ## Android 侧
 
-设置 → 硬件 →「Touch ID（指纹）」由 `BiometricLink.java` 和 `HardwarePage.kt` 实现。偏好保存在 `panel` 共享偏好中，键经 `PhoneProfiles.current(c).key("guestTouchId")` 按机型隔离，默认开启：手机启动时无需先在 iDroid 里打开开关，iOS 设置里的「触控 ID 与密码」直接可用。只有用户手动切换开关时才写入 `guestTouchIdExplicit`，以忽略旧版本在未录入指纹时自动写下的 `false`。
+设置 → 硬件 →「Touch ID（指纹）」由 `BiometricLink.java` 和 `HardwarePage.kt` 实现。偏好保存在 `panel` 共享偏好中，键经 `PhoneProfiles.current(c).key(...)` 按机型隔离，**默认关闭**：打开这个唯一的开关要先通过一次 Android 指纹验证，成功后同时写入 `guestTouchId`、`guestTouchIdExplicit` 与 `guestTouchIdMesa`，Touch ID 能力、Mesa 插件和验证提示才一起生效；关闭时三个键一起写入 `false`。旧版本曾把 `guestTouchId` 自动写成 `false` 而没写 `guestTouchIdExplicit`，这不算用户的选择；`guestTouchIdExplicit` 存在且主键为 `false` 才是明确的退出。因此旧版只开着主开关、插件未同意的设备升级后会回到关闭，需要在设置里重新验证开启一次（内核、解锁和 Android 提示是同一把开关）。
 
 `BiometricLink.status(c)` 只在 Android 11（API 30）及以上查询系统生物识别；更早的 Android（仅兼容版可运行在 API 26–29）直接返回 `UNAVAILABLE`。返回值如下：
 
@@ -17,9 +17,9 @@
 | `UNAVAILABLE` | 查询抛异常或其它错误 | 灰色不可点 |
 
 - 开启时 `HardwarePage` 调用 `BiometricLink.authenticate(a, done)`：先按需向系统请求权限，授权后弹出 Android 系统指纹验证（`BiometricPrompt`，API 30+），回调成功后写入偏好并刷新页面；取消或失败保持关闭。
-- `BiometricLink.supported(c)` 要求 `Device.current(c) == Device.PHONE` 且 Android API 30+；`enabled(c)` 为 `supported(c) && optedIn(c)`，不再依赖 Android 当前是否已录入指纹。是否录入/授权只在真正弹出 `BiometricPrompt` 时检查，`HardwarePage.shown()` 也不再自动清除选择。
+- `BiometricLink.supported(c)` 要求 `Device.current(c) == Device.PHONE` 且 Android API 30+；`enabled(c)` 要求 `supported(c)`、没有明确退出且 `guestTouchIdMesa` 同意，不再依赖 Android 当前是否已录入指纹。是否录入/授权只在真正弹出 `BiometricPrompt` 时检查，`HardwarePage.shown()` 也不自动清除选择；已开启的开关即使之后失去指纹或权限也仍可点击关闭。
 - `Kernel.java` 仅在 `BiometricLink.enabled(c)` 时给 ikernel 追加 `--touch-id`。
-- 客体侧插件受两级开关控制：`Kernel.java`/`BiometricLink.enabled(c)` 的 Touch ID 主开关控制 `--touch-id` 与 `HasMesa`；默认关闭的 `guestTouchIdMesa` 二级开关控制 `GuestFiles` 是否把 `assets/touchid/`（`libBKDM1.dylib`）装进 guest `/usr/lib` 并写 `touch-id.enabled` 标记、启用 `biometrickitd -module 1` 的 Mesa 作业。二级开关默认关闭，避免在 27.2.1 上因 K90/23G90 插件导致字体消失与 App 白屏；开启后走 Android 指纹服务 → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` 链路。
+- 客体侧只有这一把开关：开启时 `Kernel.java` 传 `--touch-id`（`/arm-io/mesa` 与隐藏 Face ID 节点），`GuestFiles` 把 `assets/touchid/`（`libBKDM1.dylib`）装进 guest `/usr/lib` 并写 `touch-id.enabled` 标记，fwprep 启用 `biometrickitd -module 1` 的 Mesa 作业；关闭时这些一起移除（并清掉旧版可能留下的插件与标记）。默认关闭，避免 27.2.1 上的 K90/23G90 插件在尚未真机确认时再触发字体消失或 App 白屏；开启后链路为 Android 指纹服务 → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib`。
 - `BiometricHost.java`：开启状态下随 `MainActivity` 的 `onStart`/`onStop` 启停，在 `<device.home>/biometric.sock`（与 `haptic.sock` 同目录，guest 侧即 `<root>/../biometric.sock`）监听。每一行请求为 `AUTH <enroll|match> <timeout-ms>\n`；收到后在 UI 线程调用 `BiometricLink.authenticateCancellable(activity, done)` 弹出系统指纹框（复用现有标题/副标题字符串，不请求权限、不改文案），回 `1\n` 或 `0\n`；验收连接 peer uid 必须等于应用自身 uid。连接断开（guest 的 `kIocCancel`）或超过 timeout（上限 30s）会 `CancellationSignal.cancel()` 并回 `0\n`。一次只服务一个 BiometricPrompt（`askLock` 串行化），回调只完成一次。
 
 ## 内核与客体侧
