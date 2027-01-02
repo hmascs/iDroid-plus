@@ -2446,6 +2446,28 @@ struct AnisetteState {
 				store_profile.reset();
 			}
 		}
+		/* Legacy metadata from builds before the Mac-shape X-Apple-I-MD-LU fix may carry a
+		 * 64-char hex local_user_hash. If no ADI profile was provisioned with it, rotate the
+		 * identity now so the next provisioning uses Base64(device_id) and cannot stay
+		 * permanently rejected by GSA. Never touch an identity that still has a valid profile. */
+		if (!profile) {
+			std::string want_lu = apple_auth::base64(apple_auth::ByteView(
+			    reinterpret_cast<const uint8_t *>(device_id.data()), device_id.size()));
+			if (device_id.size() != 36u || local_user_hash != want_lu) {
+				fprintf(stderr, "[redwood_anisetted] rotating legacy metadata without ADI profile\n");
+				device_id.clear();
+				local_user_hash.clear();
+				store_guid.clear();
+				hw.fill(0);
+				routing_info = RW_ANI_DEFAULT_RINFO;
+				if (store_profile) {
+					store_profile.reset();
+					unlink(store_prof_path().c_str());
+				}
+				ensure_identity_locked();
+				(void)save_meta_locked();
+			}
+		}
 	}
 
 	bool provision_locked(bool force_reset) {
