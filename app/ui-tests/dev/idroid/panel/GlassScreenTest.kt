@@ -59,8 +59,7 @@ class GlassScreenTest {
             val screen = it.get().window
             settle()
             val rendered = capture(screen, "settings")
-            // The margins stay white even beside the search field and the glass groups.
-            assertEquals(Color.WHITE, rendered.getPixel(1, rendered.height / 5))
+            checkLightBackdrop(rendered)
         }
     }
 
@@ -87,7 +86,7 @@ class GlassScreenTest {
         Robolectric.buildActivity(SettingsActivity::class.java).setup().use {
             settle()
             val image = capture(it.get().window, "cards")
-            assertEquals(Color.WHITE, image.getPixel(1, image.height / 24))
+            checkLightBackdrop(image)
         }
     }
 
@@ -333,6 +332,21 @@ class GlassScreenTest {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(180))
             Thread.yield()
         }
+    }
+
+    private fun checkLightBackdrop(image: Bitmap) {
+        // Sample both gutters because the highlights move and some areas stay white.
+        val samples = listOf(1, image.width - 2).flatMap { x ->
+            (2..21).map { step -> image.getPixel(x, image.height * step / 24) }
+        }
+        assertTrue("Light backdrop should keep dark text readable", samples.all {
+            Color.alpha(it) == 255 && Color.luminance(it) > .70f
+        })
+        val tinted = samples.filter {
+            val channels = listOf(Color.red(it), Color.green(it), Color.blue(it))
+            channels.max() - channels.min() >= 4
+        }
+        assertTrue("Expected a varying tint along the margins", tinted.distinct().size >= 2)
     }
 
     private fun capture(window: Window, name: String): Bitmap {

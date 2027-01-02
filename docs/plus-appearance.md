@@ -23,7 +23,7 @@
 | 下载、升级和用户数据操作状态 | [DownloadService.java](../app/src/dev/idroid/panel/DownloadService.java)、[MaintenanceActivity.kt](../app/src/dev/idroid/panel/MaintenanceActivity.kt) |
 | 启动视频的尺寸与生命周期 | [BootMovie.java](../app/src/dev/idroid/panel/BootMovie.java) |
 
-浅色主题使用纯白背景，深色主题保留用户选择。外层 `GlasmioBackdropHost` 用 `sampledColor` 采样纯色。内层用 `sampledContent` 绘制页面，`overlayContent` 绘制导航与浮层。独立窗口的弹窗按窗口坐标采样。
+浅色主题在白底上叠加柔和彩色渐变，深色主题使用低亮度色光。关闭系统动画后，彩色层保持静止。外层 `GlasmioBackdropHost` 用 `sampledColor` 采样底色。内层用 `sampledContent` 绘制页面，`overlayContent` 绘制导航与浮层。独立窗口的弹窗按窗口坐标采样。
 
 搜索词随设置窗口保存。切换分组和卡片时，页面身份跟随标签，动画方向跟随标签位置。切换布局、切到其他标签后返回、窗口重建都应保留搜索词。
 
