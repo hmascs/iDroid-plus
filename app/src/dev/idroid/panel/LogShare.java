@@ -42,22 +42,11 @@ final class LogShare {
     private static final long LOGCAT_REAP_MS = 2000L;
     private static final int CRASH_REPORTS = 30;
     static final String LOST_GPU = "gpu-host.lost.log";
-    // ikernel.log is written first below (its tail is also used by guest-store-status.txt),
-    // so it must not appear again in this loop or ZipOutputStream rejects the duplicate entry.
-    private static final String[] LOGS = {"sapd.log", "gpu-host.log", LOST_GPU,
+    // ikernel.log is written first below, so it must not appear again in this loop or
+    // ZipOutputStream rejects the duplicate entry.
+    private static final String[] LOGS = {"gpu-host.log", LOST_GPU,
             "gpu-probe.log", "fwprep.log", "fwprep-job.log", "fwprep-registry.log"};
     private static final String[] SETTINGS = {"ikernel.args", "ikernel.run", "gpu-host.args"};
-    // Metadata only. Earlier builds can leave sign-in payloads in the guest.
-    private static final String[] GUEST_LOGS = {
-        "private/var/tmp/idroid-anisetted.log",
-        "private/var/tmp/store_console.log",
-        "private/var/tmp/idroid-appstore.log",
-        "private/var/tmp/idroid-account.log",
-        "private/var/tmp/akd_gsa_diag.log",
-        "private/var/mobile/Library/Caches/com.apple.appstored/idroid-store.log",
-        "private/var/mobile/Library/Caches/com.apple.AppStore/idroid-appstore.log",
-        "private/var/log/idroid-fpdec.log",
-    };
     private static final String[] CRASH_DIRS = {
         "root/private/var/mobile/Library/Logs/CrashReporter", "root/private/var/root/Library/Logs/CrashReporter",
         "root/private/var/log/DiagnosticReports", "root/private/var/db/DiagnosticReports",
@@ -99,24 +88,12 @@ final class LogShare {
                     + "\n- Turnip preference at export: " + Gpu.TurnipMode.current(c).name()
                     + ExitReport.archiveDetail(c, guest.system)
                     + "\n\n" + listing(home));
-            String checks = full && guest.ios() ? NetworkCheck.lastReport(c, guest) : "";
-            if (full) text(out, "network-probe.txt", networkProbe(c) + checks);
-            String latest = tail(out, "ikernel.log", new File(home, "ikernel.log"), LOG_TAIL);
+            if (full) text(out, "network-probe.txt", networkProbe(c));
+            tail(out, "ikernel.log", new File(home, "ikernel.log"), LOG_TAIL);
             for (String name : LOGS) tail(out, name, new File(home, name), LOG_TAIL);
             for (String name : SETTINGS) tail(out, name, new File(home, name), LOG_TAIL);
-            String previous = tail(out, PREVIOUS, new File(home, PREVIOUS), PREVIOUS_BYTES);
+            tail(out, PREVIOUS, new File(home, PREVIOUS), PREVIOUS_BYTES);
             logcat(out);
-            if (guest.ios()) {
-                if (full) {
-                    File fwprep = new File(c.getApplicationInfo().nativeLibraryDir, "libfwprep.so");
-                    text(out, "guest-store-status.txt", checks + "\n" + StoreFiles.report(fwprep, new File(home, "root"))
-                            + "\nPort 443 traffic by process. A reply does not prove TLS, login or purchase.\n"
-                            + "TCP pending (Darwin 36) is a normal nonblocking start.\n"
-                            + "\nLatest kernel log (up to 16 MiB)\n" + latest
-                            + "\nPrevious boot (last 64 KiB)\n" + previous);
-                }
-                guestLogs(c, out, new File(home, "root"));
-            }
             if (full) for (String d : CRASH_DIRS) crashReports(out, new File(home, d));
         });
     }
@@ -202,7 +179,7 @@ final class LogShare {
             }
             if (first < buf.length) {
                 text.append("\n--- ").append(file.getName()).append(" ---\n")
-                        .append(new String(StoreLog.clean(buf, first, buf.length - first),
+                        .append(new String(buf, first, buf.length - first,
                                 java.nio.charset.StandardCharsets.UTF_8));
             }
         } catch (IOException ignored) {
@@ -290,64 +267,6 @@ final class LogShare {
         out.closeEntry();
     }
 
-    /** Resolves a regular file inside the guest root, following the root's own symlinks. */
-    private static File guestRegular(File canonRoot, String path) {
-        try {
-            File f = new File(canonRoot, path);
-            if (!java.nio.file.Files.isRegularFile(f.toPath())) return null;
-            File target = f.getCanonicalFile();
-            String prefix = canonRoot.getPath();
-            if (!prefix.endsWith(File.separator)) prefix += File.separator;
-            if (!target.getPath().startsWith(prefix)) return null;
-            return target;
-        } catch (IOException | SecurityException e) {
-            return null;
-        }
-    }
-
-    /** App Store setup and log availability, without exporting sign-in payloads. */
-    private static void guestLogs(Context context, ZipOutputStream out, File root) throws IOException {
-        File canonRoot;
-        try {
-            canonRoot = root.getCanonicalFile();
-        } catch (IOException e) {
-            canonRoot = root.getAbsoluteFile();
-        }
-        String[] paths = {
-            "usr/libexec/idroid-anisetted",
-            "usr/libexec/idroid-storehooks.dylib",
-            "usr/libexec/idroid-fphooks.dylib",
-            "usr/libexec/idroid-fpdec",
-            "usr/libexec/idroid-ldid",
-            "private/var/idroid/sapd/anisette_url.txt",
-            "private/var/idroid/sapd/nac_manual.txt",
-            "private/var/idroid/sapd/apple_account_hooks.txt",
-            "private/var/tmp/idroid-nac-request.json",
-            "private/var/tmp/idroid-nac-signature.json",
-        };
-        StringBuilder s = new StringBuilder("App Store path setup\n");
-        File external = context.getExternalFilesDir(null);
-        s.append("Store compatibility disabled by marker: ").append(external == null
-                ? "unknown" : Boolean.toString(new File(external, "disable_store_hooks.txt").isFile())).append('\n');
-        for (String[] group : new String[][] {paths, GUEST_LOGS}) for (String path : group) {
-            s.append("- ").append(path).append(": ");
-            File f = guestRegular(canonRoot, path);
-            if (f == null) {
-                s.append("missing\n");
-            } else {
-                s.append(f.length()).append(" bytes, mtime ").append(f.lastModified()).append('\n');
-            }
-        }
-        text(out, "guest-store-path.txt", s.toString());
-        // Status-only daemon diagnostics: provisioning outcomes and GSA request alignment
-        // never include passwords, tokens or response payloads. They are what tells which
-        // step of the sign-in chain rejects the request when the UI only says unreachable.
-        File anisetteLog = guestRegular(canonRoot, "private/var/tmp/idroid-anisetted.log");
-        if (anisetteLog != null) tail(out, "guest-anisetted.log", anisetteLog, 262144L);
-        File gsaDiag = guestRegular(canonRoot, "private/var/tmp/akd_gsa_diag.log");
-        if (gsaDiag != null) tail(out, "guest-akd-gsa-diag.log", gsaDiag, 262144L);
-    }
-
     /** The Android side of this app's network; the guest has its own sockets. */
     private static String networkProbe(Context c) {
         StringBuilder s = new StringBuilder("Host-side network probe (iDroid app process)\n");
@@ -389,7 +308,6 @@ final class LogShare {
     /** A file's last bytes, with a line that says what was left out. */
     static String tail(ZipOutputStream out, String name, File f, long max) throws IOException {
         if (!f.isFile()) return f.exists() ? "unreadable\n" : "missing\n";
-        StoreLog filter = ("ikernel.log".equals(name) || PREVIOUS.equals(name)) ? new StoreLog(out) : null;
         RandomAccessFile opened;
         try {
             opened = new RandomAccessFile(f, "r");
@@ -432,14 +350,10 @@ final class LogShare {
                 left -= n;
                 int i = 0;
                 while (skip && i < n) skip = buf[i++] != '\n';
-                if (i < n) {
-                    if (filter == null) out.write(buf, i, n - i);
-                    else filter.write(buf, i, n - i);
-                }
+                if (i < n) out.write(buf, i, n - i);
             }
-            String summary = filter == null || len == 0 ? "empty\n" : filter.finish();
             out.closeEntry();
-            return summary;
+            return len == 0 ? "empty\n" : "";
         } finally {
             try {
                 opened.close();
@@ -478,7 +392,7 @@ final class LogShare {
             }
             tmp = File.createTempFile("previous-boot-", ".tmp", home);
             try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(StoreLog.clean(data, offset, data.length - offset));
+                out.write(data, offset, data.length - offset);
             }
             // Copying the tail on restart should not date the old failure to this boot.
             if (time > 0) tmp.setLastModified(time);

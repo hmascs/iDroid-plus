@@ -366,7 +366,7 @@ public class LogShareCleanupTest {
 
     private static void testKernelArchive() throws Exception {
         android.content.Context context = new android.content.Context();
-        String[] names = {"ikernel.log", "sapd.log", "gpu-host.log", "ikernel.previous.log"};
+        String[] names = {"ikernel.log", "gpu-host.log", "ikernel.previous.log"};
         for (String name : names) {
             java.nio.file.Files.write(java.nio.file.Paths.get(name), name.getBytes(StandardCharsets.UTF_8));
         }
@@ -470,56 +470,11 @@ public class LogShareCleanupTest {
         }
     }
 
-    private static void testGuestStorePathThroughSymlinkedHome() throws Exception {
-        java.nio.file.Path real = java.nio.file.Files.createTempDirectory("store-real");
-        java.nio.file.Path parent = java.nio.file.Files.createTempDirectory("store-link");
-        java.nio.file.Path link = parent.resolve("link");
-        java.nio.file.Files.createSymbolicLink(link, real);
-        java.nio.file.Path root = real.resolve("root");
-        String[] files = {
-                "usr/libexec/idroid-anisetted",
-                "usr/libexec/idroid-storehooks.dylib",
-                "usr/libexec/idroid-fphooks.dylib",
-                "usr/libexec/idroid-fpdec",
-                "usr/libexec/idroid-ldid",
-                "private/var/idroid/sapd/anisette_url.txt",
-        };
-        for (String rel : files) {
-            java.nio.file.Path f = root.resolve(rel);
-            java.nio.file.Files.createDirectories(f.getParent());
-            java.nio.file.Files.write(f, "x".getBytes(StandardCharsets.UTF_8));
-        }
-        String old = System.getProperty("logshare.home");
-        System.setProperty("logshare.home", link.toString());
-        try {
-            java.io.File archive = LogShare.collect(new android.content.Context());
-            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(archive)) {
-                ZipEntry entry = zip.getEntry("guest-store-path.txt");
-                check(entry != null, "guest-store-path entry");
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                try (InputStream in = zip.getInputStream(entry)) {
-                    byte[] buf = new byte[4096];
-                    int n;
-                    while ((n = in.read(buf)) > 0) bytes.write(buf, 0, n);
-                }
-                String text = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
-                for (String rel : files) {
-                    check(!text.contains("- " + rel + ": missing"), "report missed " + rel);
-                    check(text.contains("- " + rel + ": 1 bytes"), "report sizes " + rel + " in " + text);
-                }
-            }
-        } finally {
-            if (old == null) System.clearProperty("logshare.home");
-            else System.setProperty("logshare.home", old);
-        }
-    }
-
     public static void main(String[] args) throws Exception {
         check("27.2.1".equals(LogShare.guestVersion(new java.io.File("27.2.1"))), "guest version");
         check("unknown".equals(LogShare.guestVersion(null)), "no firmware");
         check("unknown".equals(LogShare.guestVersion(new java.io.File("27.2.1\\nextra"))), "invalid version");
         testKernelArchive();
-        testGuestStorePathThroughSymlinkedHome();
         testNormalExit();
         testZipWriteFailureEscalates();
         testInterruptedCallerRestoresFlag();
@@ -547,8 +502,7 @@ class LogShareCleanupTest(unittest.TestCase):
                 path.write_text(code, encoding="utf-8")
             driver = src / "dev/idroid/panel/LogShareCleanupTest.java"
             driver.write_text(DRIVER, encoding="utf-8")
-            java_files = [str(LOG_SHARE), str(LOG_SHARE.with_name("StoreLog.java")),
-                          str(LOG_SHARE.with_name("StoreFiles.java"))] + [str(p) for p in sorted(src.rglob("*.java"))]
+            java_files = [str(LOG_SHARE)] + [str(p) for p in sorted(src.rglob("*.java"))]
             comp = subprocess.run(
                 [javac, "--release", "8", "-encoding", "UTF-8", "-Xlint:all", "-Xlint:-options",
                  "-d", str(classes), *java_files],

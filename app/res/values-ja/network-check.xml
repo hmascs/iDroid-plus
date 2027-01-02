@@ -24,8 +24,4 @@
     <string name="net_context">VPN · %1$s\nプライベートDNS · %2$s</string>
     <string name="net_enabled">オン</string>
     <string name="net_disabled">オフ</string>
-    <string name="net_store">App Store</string>
-    <string name="net_store_consent">「App Store」を選ぶと、Android から https://apps.apple.com/ と https://account.apple.com/ にも HTTPS HEAD リクエストを送信します。Apple には公開 IP アドレスが表示されます。公開ページのみを確認し、サインインは行いません。</string>
-    <string name="net_store_report">Android · apps.apple.com\nHTTPS · %1$s</string>
-    <string name="net_store_dns">DNS 名前解決に失敗しました</string>
 </resources>

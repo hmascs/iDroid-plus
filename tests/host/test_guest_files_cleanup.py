@@ -150,10 +150,6 @@ PANEL_STUBS = {
     "Setup": "public static long freeStorage(android.content.Context c) { return 0; }",
     "BiometricLink": "public static boolean enabled(android.content.Context c) { return false; }",
     "DeviceModels": 'public static String selectedId(android.content.Context c) { return "iPhone14,7"; }',
-    "StoreFiles": """
-        public static int RETIRED = 0;
-        public static boolean retireLegacy(java.io.File root) { RETIRED++; return true; }
-    """,
 }
 
 DRIVER = """package dev.idroid.panel;
@@ -180,73 +176,6 @@ public class Probe {
 
     static boolean pidAlive(String pid) throws Exception {
         return new ProcessBuilder("/bin/sh", "-c", "kill -0 " + pid + " 2>/dev/null").start().waitFor() == 0;
-    }
-
-    static void deleteTree(File f) {
-        File[] children = f.listFiles();
-        if (children != null) for (File child : children) deleteTree(child);
-        f.delete();
-    }
-
-    static File storeApk(File dir, String... names) throws Exception {
-        File apk = new File(dir, "fixture.apk");
-        try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(apk))) {
-            for (String name : names) {
-                zip.putNextEntry(new java.util.zip.ZipEntry("assets/daemons/" + name));
-                zip.write(("fresh-" + name).getBytes("UTF-8"));
-                zip.closeEntry();
-            }
-        }
-        return apk;
-    }
-
-    static void appStoreLogin(File root, File apk) throws Exception {
-        android.content.Context c = new android.content.Context();
-        c.APP_INFO.sourceDir = apk.getAbsolutePath();
-        java.lang.reflect.Method m = GuestFiles.class.getDeclaredMethod(
-                "appStoreLogin", android.content.Context.class, File.class);
-        m.setAccessible(true);
-        m.invoke(null, c, root);
-    }
-
-    static void testStoreLoginPartialExtraction() throws Exception {
-        String[] names = {"idroid-anisetted", "idroid-storehooks.dylib", "idroid-fphooks.dylib",
-                "idroid-fpdec", "idroid-ldid"};
-        File dir = Files.createTempDirectory("store-login").toFile();
-        try {
-            File root = new File(dir, "root");
-            File libexec = new File(root, "usr/libexec");
-            check(libexec.mkdirs(), "cannot make libexec");
-            // An interrupted earlier install left four binaries in the guest and no markers.
-            for (int i = 1; i < names.length; i++) {
-                Files.write(new File(libexec, names[i]).toPath(), ("stale-" + names[i]).getBytes("UTF-8"));
-            }
-            File apk = storeApk(dir, names);
-            StoreFiles.RETIRED = 0;
-            appStoreLogin(root, apk);
-            check(StoreFiles.RETIRED == 0, "complete APK was retired after partial extraction");
-            for (String name : names) {
-                File f = new File(libexec, name);
-                check(f.isFile(), "still missing " + name);
-                check(new String(Files.readAllBytes(f.toPath()), "UTF-8").equals("fresh-" + name),
-                        "not refreshed " + name);
-            }
-            check(new File(root, "private/var/idroid/sapd/anisette_url.txt").isFile(), "anisette marker missing");
-            check(new File(root, "private/var/idroid/sapd/apple_account_hooks.txt").isFile(), "account marker missing");
-
-            // A genuinely incomplete APK must still retire the path.
-            File partialDir = Files.createDirectories(dir.toPath().resolve("partial")).toFile();
-            File partialApk = storeApk(partialDir, names[0], names[1], names[2], names[3]);
-            File partialRoot = new File(partialDir, "root");
-            check(new File(partialRoot, "usr/libexec").mkdirs(), "cannot make partial libexec");
-            StoreFiles.RETIRED = 0;
-            appStoreLogin(partialRoot, partialApk);
-            check(StoreFiles.RETIRED == 1, "incomplete APK did not retire the store path");
-            check(!new File(partialRoot, "private/var/idroid/sapd/anisette_url.txt").exists(),
-                    "incomplete APK wrote the anisette marker");
-        } finally {
-            deleteTree(dir);
-        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -303,9 +232,6 @@ public class Probe {
         check(!intProc.isAlive(), "interrupted Process still alive");
         check(!pidAlive(intPid), "interrupted child still alive: pid=" + intPid);
         check(Log.WARNINGS.isEmpty(), "unexpected timeout warning on interrupt: " + Log.WARNINGS);
-
-        Log.WARNINGS.clear();
-        testStoreLoginPartialExtraction();
 
         System.out.println("GuestFiles awaitHelper OK");
     }

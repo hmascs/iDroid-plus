@@ -1759,7 +1759,6 @@ public class MainActivity extends androidx.activity.ComponentActivity {
         android.util.Log.i("iDroidBrightness", "activity pause");
         resumed = false;
         if (bootMovie != null) bootMovie.foreground(false);
-        NacManual.stop();
         if (visionKeyboard != null) visionKeyboard.close();
         bluetooth.focus(false);
         returnKey.cancel();
@@ -2391,7 +2390,6 @@ public class MainActivity extends androidx.activity.ComponentActivity {
     protected void onDestroy() {
         dismissBootMovie();
         bootRoot = null;
-        NacManual.stop();
         stopMaintenance();
         // A replacement activity owns the guest now: a settling lock or deferred
         // link stop from this one must not lock its guest or retire its link.
