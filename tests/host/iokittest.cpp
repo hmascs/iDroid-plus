@@ -4043,7 +4043,7 @@ static void test_acm_vault_across_processes() {
     // 是猜测布局，会掩盖把 version=1 当长度的解析错误。
     std::string set = cmd(0x05);
     set.append(reinterpret_cast<const char*>(ctx), 16);
-    std::string cred(32, '\0');
+    std::string cred;  // header + data are appended by put32; do not pre-size
     put32(cred, idroid::sep::kCredTypePassphraseEntered);
     put32(cred, 1);           // credential version/flags（旧解析会误当长度）
     put32(cred, 0);
@@ -4105,7 +4105,7 @@ static void test_acm_vault_across_processes() {
     auto st = call_method(aks, 7, {}, nullptr, 0, 0, 1);
     uint64_t v = ~0ull;
     if (st.ret == 0 && st.payload.size() >= 16) memcpy(&v, st.payload.data() + 8, 8);
-    return v;
+    return v & (7u | 0x10u);  // passcode/bio state bits; bit22 is the xART keybag flag
   };
   expect("ACM vault: keybag shows passcode set", bits(), 4u);
 
