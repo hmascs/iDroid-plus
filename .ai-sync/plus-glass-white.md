@@ -188,3 +188,14 @@
 - 验证为 Turnip 安全模式切换、Release 构建、16 KiB 对齐、签名和 162 个运行组件核对均通过。APK 已复制到 Download。
 - 下一步为设备验证触控、指纹、闪屏和登录结果。锁屏密码与登录故障仍待定位。
 - 风险与重叠提醒为内核沿用 2755，118fb62c3 的新增诊断仍在独立分支。远端缺少 Git 写入认证。
+
+## 2027-01-02 · 2757 密码、Touch ID 与 Apple ID 修复
+
+- 目标与状态：在 2756 基础上合入 origin/main `a8fd6b9b`，修复锁屏密码设置/解锁、Touch ID 和 Apple ID 登录；2757 已本地构建并核验，等真机四项回归。分支 `local/plus-2757`，HEAD `e56fe844`。
+- 已改文件：本页、`ENGINEERING.md`、`docs/touch-id.md`、`BiometricLink.java`、`HardwarePage.kt`、`BootedSettings.java`、`GuestFiles.java`、`LogShare.java`、`kernel/iokit.cpp`、`kernel/aks.h`、`tests/host/{iokittest,taskporttest,threadinfotest,test_guest_files_cleanup.py,test_log_share_cleanup.py}`、`app/ui-tests/dev/idroid/panel/BiometricLinkTest.kt`、`app/res/values{,-zh}/{biometric,plus_ui}.xml`。
+- 提交：`ad9682fa`（AKS OOL/回复、Touch ID 单开关 opt-in、商店组件缺失重拷、LogShare）、`db104ce8`（合并 origin/main）、`4c4a0b73`/`8ccc3b55`（测试）、`1706774e`（ACM/xART 测试）、`08b912f4`（指纹文档）、`e56fe844`（ref_key 失败日志与 taskport/threadinfo 测试桩）。
+- 验证：`BiometricLinkTest`（Java 21）通过；iokittest 的 AKS OOL、selector 9/12/15/42/31、BioUnlocked、xART、ACM 与 taskporttest 全过，剩余 8 条日志捕获失败是 proot `dup2(fd,1000)` 环境限制；akstest/acmtest/septest/biometrictest 全过；2757 构建 EXIT=0，签名 V3 `72:D7:27:…`、`zipalign -P 16`、包内新内核/五件商店组件/libsapd/touchid 均核对。
+- 2757 包：`/mnt/data/iDroid-plus-0.15.2-Glass-2757.apk`（148,507,280 B，sha256 `80fab3e477d7b401cc9c542beb51bedb01371daec3a034addf8ccb0e74c32766`），已复制 `/sdcard/Download/DSH-Go/`；version `0.15.2-Glass-2757` (2757)，revision `e56fe844`。
+- 结论：2756 的 guest-store-path 五项 missing 是旧 LogShare 的 `/data/user/0`→`/data/data` canonical 误报，组件实际在包内与客体；-25291 为 securityd 把 AKS class 12（akpu）在无密码/锁定/BioUnlocked 的失败映射为 `errSecNotAvailable`，密码/keybag 修复到位后应消失；「无法联系服务器」候选为 2756 缺 `a87600c9`（sapd 预热 503 重试）与 `a2139f60`（Store AMD control identity），2757 已含。
+- 下一步：话梅装 2757 做四项回归并导出日志（`guest-anisetted.log`/`guest-akd-gsa-diag.log`；`ikernel.log` 搜 `AppleKeyStore ref_key`）；失败继续定位。
+- 风险与重叠提醒：Touch ID 默认关闭（开启需一次 Android 指纹验证；旧版只开主开关需重新确认），开启时联动 `--touch-id`、`/arm-io/mesa`、`libBKDM1` 与 `biometrickitd.mesa`；插件在 27.2.1 有白屏历史故保守默认。2757 用 `feae14c1` 的新 guest 组件，不是 2756 的 11:13 旧件。远端仍缺 Git 写入认证，未推送；APK 仅本地交付。

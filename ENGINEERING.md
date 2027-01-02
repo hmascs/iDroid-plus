@@ -1,6 +1,6 @@
 # iDroid+ 工程笔记
 
-最后更新于 2026-12-31。每次接手先读本页，完成一次合并、构建、验证或发现阻塞时同步修改。用提交号和检查结果记录进度，避免把计划写成已完成。
+最后更新于 2027-01-02。每次接手先读本页，完成一次合并、构建、验证或发现阻塞时同步修改。用提交号和检查结果记录进度，避免把计划写成已完成。
 
 ## 交付目标
 
@@ -162,3 +162,13 @@ ARM64 内核、固件工具和 Android 前端已编译。32 次逻辑镜头切�
 - 指纹：去掉 Mesa 插件默认关闭的第二个开关，Touch ID 主开关直接决定 `--touch-id`、`libBKDM1.dylib` 部署和 `biometrickitd -module 1` 作业，链路为 Android `BiometricPrompt` → `biometric.sock` → `/dev/annibale-fp` → `libBKDM1.dylib` → keybag `BioUnlocked`。
 - 27.3.1 对齐：移除维护页/欢迎页/版本对话框的未对齐警告与降级提示；对照 27.2.1 补齐 27.3.1 的 FileProviderDaemon `shouldDisconnectWithStartupError` 补丁（`0x1DA759954`，sum 同 24B156），其余补丁逐项对应，PosterBoard 缺失 contentsURL 的 3 条在 27.3 系统已修复不再需要；缓存补丁版本升 `phone-17-plus1`。
 - 验证：新增 env-gated 真缓存审计测试 `tools/fwprep/cache_audit_test.go`；24B156 iPhone14,7 缓存 55/55 通过、24C101 iPhone14,7 缓存 52/52 通过，相机 7 组 inventory 变体双向全过；`tools/fwprep` 全量 `go test` 通过。尚无真机验证与 APK 构建。
+
+### 2027-01-02 0.15.2-Glass-2757：锁屏密码、Touch ID 与 Apple ID 登录
+
+- [x] 从 origin/main `a8fd6b9b` 合入最新锁屏与账号修复后，在 `local/plus-2757` 上产出 `0.15.2-Glass-2757`（versionCode 2757，148,507,280 B，sha256 `80fab3e477d7b401cc9c542beb51bedb01371daec3a034addf8ccb0e74c32766`）；已复制到 `/mnt/data` 与 `/sdcard/Download/DSH-Go/` 并附 `.sha256`。
+- [x] 内核 AKS（`ad9682fa` 合入）：selector 3/31/43 等 32 KiB 输出缓冲按 OOL 回复实际长度写回（`aks_reply`）；selector 2/4/5/6/105 不再提前返回而使 libaks 收不到句柄；selector 9/12/15/42 的 ACM/BioUnlocked 校验与解锁在同一锁内消费；ref_key 失败以普通级别记录 op/status/长度（不含密钥，`e56fe844`）。
+- [x] Android Touch ID（`ad9682fa`/`08b912f4`）：改回单一开关、默认关闭；开启需一次 Android 指纹验证，同时写入 `guestTouchId`/`guestTouchIdExplicit`/`guestTouchIdMesa` 并联动 `--touch-id`、`/arm-io/mesa`、`libBKDM1.dylib` 与 `biometrickitd.mesa` 作业；旧版只开主开关的设备需重新确认一次。`BiometricLinkTest` 在 Java 21 下通过；`docs/touch-id.md` 已同步。
+- [x] 商店登录链：`GuestFiles.appStoreLogin` 在缓存安装缺件时强制重拷一次；`LogShare` 用 canonical root/`guestRegular` 判断客体文件，修正 2756 的 `/data/user/0`→`/data/data` 导致五件商店组件“missing”的误报，并导出 `guest-anisetted.log`/`guest-akd-gsa-diag.log`。2757 的 guest 组件来自 CI `feae14c1`（anisetted `a59e286f…`、storehooks `9189ba0c…`、touchid `341912d1…`），已覆盖 2756 缺少的 `a87600c9`（sapd 预热 503 重试）与 `a2139f60`（Store AMD control identity）。
+- [x] 验证：iokittest 的 AKS OOL、selector 9/12/15/42/31、BioUnlocked、xART、ACM 与 taskporttest 全过；仅余 8 条日志捕获失败，是本机 proot 禁止 `dup2(fd,1000)` 的环境限制；akstest/acmtest/septest/biometrictest 全过；2757 构建 EXIT=0，签名 V3 `72:D7:27:…:30:A7`、`zipalign -P 16`，包内 `libikernel.so` 新 AKS 标记、`libsapd.so`+`assets/sapd`、五件商店组件、`assets/touchid/libBKDM1.dylib`、`assets/gpu-vision/tiles.dylib` 均已核对。
+- [ ] 真机四项回归待做：设密→锁屏→密码解锁→读账号；开 Touch ID→重启→锁屏→指纹解锁→读账号；重启后未解锁前读账号（预期 -25291）→解锁后恢复；失败立刻导出日志并在 `ikernel.log` 搜 `AppleKeyStore ref_key`。-25291 已定位为 securityd 把 AKS class 12（akpu）在无密码/锁定/BioUnlocked 时的失败映射为 `errSecNotAvailable`，不是类密钥 selector 缺失；密码与 keybag 修复到位后应消失。
+- 远端写入仍缺认证，未推送；APK 仅本地交付。Touch ID 默认关闭是为避开 27.2.1 上 K90/23G90 插件曾引发字体消失/白屏的风险，已保留一键关闭路径。
