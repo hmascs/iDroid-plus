@@ -4885,11 +4885,13 @@ rw_sapd_sign(NSData *data)
 	if (body.length > 0) {
 		return body;
 	}
-	/* If sapd is still warming up (503) or binding during early boot, retry briefly off main thread. */
+	/* If sapd is still warming up (503) or binding during early boot, retry off main thread.
+	 * The first SAP setup handshake (certificate + fpinit exchange) can take >6 s on a
+	 * slow cellular network, so allow up to ~20 s before falling back to passthrough. */
 	if (pthread_main_np() == 0 && (status == 503 || status <= 0)) {
-		int max_tries = (status == 503) ? 8 : 2;
+		int max_tries = (status == 503) ? 20 : 2;
 		for (int i = 0; i < max_tries; i++) {
-			usleep((status == 503) ? 750000u : 300000u);
+			usleep((status == 503) ? 1000000u : 300000u);
 			status = 0;
 			body = rw_sapd_sign_once(data, &status);
 			if (body.length > 0) {
