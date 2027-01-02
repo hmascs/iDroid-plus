@@ -9457,7 +9457,8 @@ rw_ak_err_is_net_drop(NSError *err, int depth)
 	if (dom != nil &&
 	    ([dom isEqualToString:NSURLErrorDomain] ||
 	     [dom isEqualToString:@"kCFErrorDomainCFNetwork"]) &&
-	    (code == -1005L || code == -1001L)) {
+	    (code == -1005L || code == -1001L || code == -1004L || code == -1003L ||
+	     code == -1006L || code == -1009L || code == -1011L || code == -1018L)) {
 		return YES;
 	}
 	NSDictionary *ui = err.userInfo;
@@ -22348,6 +22349,7 @@ rw_install_all_objc_hooks(void)
 	}
 	if (g_is_preferences) {
 		rw_install_preferences_reach_diag();
+		install_http3_session_hooks();
 		install_anisette_hooks();
 		pthread_mutex_unlock(&g_store_hook_lock);
 		return;
