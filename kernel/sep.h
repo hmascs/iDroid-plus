@@ -674,23 +674,30 @@ inline bool art_replay_ok(const Art& seen, const Art& presented, const uint8_t e
 }
 
 // ---- 软件凭证库：AppleCredentialManager / scrd 端点的语义层模型 --------------------------------
-// 保存 ACM 上下文（16 字节句柄）及其凭据数据（类型 5 / 13 = 密码类凭据），供 AppleKeyStore
-// change-secret（selector 15 options bit2）按句柄取用，并支持验证后的有限时间策略复用。
-// 真实 SEP 的 scrd 服务不公开内部格式；这里只复刻「创建上下文 → 存凭据 → 按句柄查询 →
-// 验证后短期复用」的外部语义，不保存明文到日志、不跨设备共享、上限固定防止无界增长。
+// 保存 ACM 上下文（16 字节句柄）及其密码凭据，供 AppleKeyStore change-secret（selector 15
+// options bit2）按句柄取用，并支持验证后的有限时间策略复用。真实 SEP 的 scrd 服务不公开
+// 内部格式；这里只复刻「创建上下文 → 存凭据 → 按句柄查询 → 验证后短期复用」的外部语义，
+// 不保存明文到日志、不跨设备共享、上限固定防止无界增长。
+//
+// 27.2/27.3 的 ACMCredential 真实类型（LocalAuthenticationCore _Util_AllocCredential 字符串表）：
+//   2 = ACMCredentialDataPassphraseEntered（data 136 字节：purpose u32 + len u32 + 128B 口令）
+//  13 = ACMCredentialDataPassphraseExtractable（data 132 字节：len u32 + 128B 口令）
+//  5 = 通用 ACMCredential（data 0 字节）、7 = UserOutputDisplayed，均不是口令凭据；
+// 但 ContextSetData(0x28) 的 type 参数与凭据类型无关（profiled 仍用 type=5/7 存密码），
+// 因此保留 5/7 作为软件库内的密码载体类型。
 
 constexpr size_t kCredentialIdSize = 16;
 constexpr size_t kCredentialMaxBytes = 128;
 constexpr size_t kMaxCredentialContexts = 32;
 constexpr uint64_t kVerifiedPassphraseTtl = 300;  // 与公开 ACM 实现一致的策略复用窗口
-constexpr uint32_t kCredTypePasscode = 5;
-// 0x7：ManagedConfiguration 的 MCExtractablePasscodeContextWrapper；profiled 在设置/修改
-// 密码时通过 ACMContextSetData(type=7) 写入新密码，libaks change-secret 再按 ACM 句柄读取。
-constexpr uint32_t kCredTypePasscodeExtractable = 7;
-constexpr uint32_t kCredTypePasscodeAlt = 13;  // 0xd：libaks credential handle 的取数类型
+constexpr uint32_t kCredTypePasscode = 5;  // ContextSetData(type=5) 的密码载体
+constexpr uint32_t kCredTypePasscodeExtractable = 7;  // MCExtractablePasscodeContextWrapper
+constexpr uint32_t kCredTypePassphraseEntered = 2;     // ACMCredentialDataPassphraseEntered
+constexpr uint32_t kCredTypePassphraseExtractable = 13;  // ACMCredentialDataPassphraseExtractable
+constexpr uint32_t kCredTypePasscodeAlt = kCredTypePassphraseExtractable;
 inline bool is_passcode_cred_type(uint32_t type) {
   return type == kCredTypePasscode || type == kCredTypePasscodeExtractable ||
-         type == kCredTypePasscodeAlt;
+         type == kCredTypePassphraseEntered || type == kCredTypePassphraseExtractable;
 }
 
 struct CredentialContext {
@@ -771,11 +778,13 @@ class CredentialVault {
     return true;
   }
 
-  // 密码类凭据查询：类型 5（passcode）、7（MC extractable passcode）与 13（libaks 备选）。
+  // 密码类凭据查询：先查 27.2/27.3 ACMCredential 的口令类型 2/13，再查 5/7 旧载体。
   bool get_passcode(const uint8_t id[kCredentialIdSize], uint8_t* out, size_t out_cap,
                     size_t& out_len) const {
-    static constexpr uint32_t kTypes[] = {kCredTypePasscode, kCredTypePasscodeExtractable,
-                                          kCredTypePasscodeAlt};
+    static constexpr uint32_t kTypes[] = {kCredTypePassphraseEntered,
+                                          kCredTypePassphraseExtractable,
+                                          kCredTypePasscode,
+                                          kCredTypePasscodeExtractable};
     for (uint32_t t : kTypes) {
       if (get(id, t, out, out_cap, out_len)) return true;
     }

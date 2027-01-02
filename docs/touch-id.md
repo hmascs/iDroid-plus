@@ -160,3 +160,28 @@
   未请求的键虽可能被忽略，但去掉 `cap` 避免依赖未定义行为。
 - 主机测试更新：selector 7 无密码状态断言 `6 | (1<<22)`，跨进程/BioUnlocked 状态辅助掩码保留低位与 0x10；
   selector 31 断言 15 个短键完整、布尔/ OCTET STRING 编码正确且不含 `cap`。
+
+## 2027-01-02 27.2/27.3 ACM 口令凭据的真实序列化布局、0x0f 替换命令与类型 2 判定
+
+- 反汇编 27.2.1 LocalAuthenticationCore（`_ACMContextAddCredentialWithScope` /
+  `_SerializeAddCredential` / `_ACMContextReplacePassphraseCredentialsWithScope` /
+  `_Util_AllocCredential` / `_LibCall_ACMCredentialSetProperty`）：
+  - ACMCredential 类型：`2 = ACMCredentialDataPassphraseEntered`（data 136 字节：
+    `purpose u32 + length u32 + 128 字节口令`），
+    `13 = ACMCredentialDataPassphraseExtractable`（data 132 字节：`length u32 + 128 字节口令`）。
+    类型 `1/10` 分别是 PasscodeValidated / PasscodeValidated2，类型 `5` 是 data 长度 0 的通用
+    ACMCredential，类型 `7` 是 UserOutputDisplayed——5/7 都不是口令凭据本身；仅
+    `ContextSetData(0x28)` 的 type 参数与凭据类型无关（profiled 仍可用 5/7 当密码载体）。
+  - 命令 0x05 / 0x0f 的 payload 布局是
+    `[ctx id 16B][credential header 32B][data dataLen][scope u32]`，credential header 为
+    `type(+0) u32, version(+4) u32, ... , dataLen(+28) u32`，data 从 payload +32 开始；
+    旧实现按紧邻的 `[ctx][type][len][data]` 解析，会把 header +4 的 version=1 当成长度或把
+    整个 136 字节结构当作密码。host 测试也用了这种错误简化布局，已一并改成真实布局。
+  - 命令 `0x0f ACMContextReplacePassphraseCredentialsWithScope`（`_SerializeReplacePassphraseCredential`
+    直接跳转 `_SerializeAddCredential`）此前未处理，会落到 unsupported，导致 27.2/27.3 用
+    replace 命令写新 ACM 凭据的流程在 selector 15 前就失败；现已按同一布局解析并保存。
+  - 命令 `0x04 ContainsCredentialTypeEx`：仅类型 1/10 映射到“验证态”，类型 2/13 必须查软件凭据库；
+    旧实现把类型 2 当验证态，会误报不存在。新增 host 断言覆盖该路径。
+- `0x28` 的 `_LibSer_StorageSetData_Serialize` 布局经核对确为
+  `[ctx16][type u32][dataLen u32][data][parameters...]`，原实现正确，保持不变。
+- 主机测试 `scripts/test-host.sh build` 已编译通过（EXIT=0）。

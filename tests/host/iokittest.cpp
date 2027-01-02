@@ -3907,21 +3907,50 @@ static void test_acm_vault_across_processes() {
     const std::string in = inbandFrom(reply);
     uint8_t ctx[16] = {};
     if (r == 0 && in.size() >= 16) memcpy(ctx, in.data(), 16);
-    // 27.2/27.3 的密码设置流程会走 ACMContextAddCredentialWithScope (0x05)，
-    // 布局同样是 [ctx16][type4][len4][data]；验证内核会把它存入软件凭据库。
+    // 27.2/27.3 的密码设置流程会走 ACMContextAddCredentialWithScope (0x05)。
+    // LocalAuthenticationCore _SerializeAddCredential 的真实布局：
+    //   [ctx16][credential header 32B][data dataLen][scope4]
+    // type=2（ACMCredentialDataPassphraseEntered）data=136B：
+    //   purpose u32 + length u32 + 128B passphrase。旧测试的 [ctx][type][len][data]
+    // 是猜测布局，会掩盖把 version=1 当长度的解析错误。
     std::string set = cmd(0x05);
     set.append(reinterpret_cast<const char*>(ctx), 16);
-    put32(set, 5);  // kCredTypePasscode
-    put32(set, 6);
-    set.append("654321", 6);
-    const bool have_ctx = r == 0 && memcmp(ctx, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) != 0;
+    std::string cred(32, '\0');
+    put32(cred, idroid::sep::kCredTypePassphraseEntered);
+    put32(cred, 1);           // credential version/flags（旧解析会误当长度）
+    put32(cred, 0);
+    put32(cred, 0xffffffffu);
+    put32(cred, 0); put32(cred, 0); put32(cred, 0);
+    put32(cred, 136);         // dataLen at header +0x1c
+    put32(cred, 0);           // purpose
+    put32(cred, 6);           // passphrase length
+    cred.append("654321", 6);
+    cred.append(122, '\0');   // 128-byte passphrase buffer
+    set += cred;
+    put32(set, 2);            // scope
+    bool have_ctx = r == 0 && memcmp(ctx, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16) != 0;
     const int32_t r2 = have_ctx ? acm_call(acm, set, 0, reply, logged) : -1;
+    bool has_type2 = false;
     if (have_ctx && r2 == 0) {
+      // 0x04 ContainsCredentialTypeEx(handle, type=2)：类型 2 是 PassphraseEntered，
+      // 必须从凭据库查到，不能像旧代码那样误当成验证态返回 0。
+      std::string has = cmd(0x04);
+      has.append(reinterpret_cast<const char*>(ctx), 16);
+      put32(has, idroid::sep::kCredTypePassphraseEntered);
+      put32(has, 0);
+      if (acm_call(acm, has, 4, reply, logged) == 0) {
+        const std::string hv = inbandFrom(reply);
+        uint32_t present = 0;
+        if (hv.size() >= 4) memcpy(&present, hv.data(), 4);
+        has_type2 = present != 0;
+      }
+    }
+    if (have_ctx && r2 == 0 && has_type2) {
       ssize_t n = write(fds[1], ctx, 16);
       (void)n;
     }
     close(fds[1]);
-    _exit(have_ctx && r2 == 0 ? 0 : 1);
+    _exit(have_ctx && r2 == 0 && has_type2 ? 0 : 1);
   }
   close(fds[1]);
   uint8_t ctx[16] = {};
