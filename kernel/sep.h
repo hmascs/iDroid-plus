@@ -674,23 +674,30 @@ inline bool art_replay_ok(const Art& seen, const Art& presented, const uint8_t e
 }
 
 // ---- 软件凭证库：AppleCredentialManager / scrd 端点的语义层模型 --------------------------------
-// 保存 ACM 上下文（16 字节句柄）及其凭据数据（类型 5 / 13 = 密码类凭据），供 AppleKeyStore
-// change-secret（selector 15 options bit2）按句柄取用，并支持验证后的有限时间策略复用。
-// 真实 SEP 的 scrd 服务不公开内部格式；这里只复刻「创建上下文 → 存凭据 → 按句柄查询 →
-// 验证后短期复用」的外部语义，不保存明文到日志、不跨设备共享、上限固定防止无界增长。
+// 保存 ACM 上下文（16 字节句柄）及其密码凭据，供 AppleKeyStore change-secret（selector 15
+// options bit2）按句柄取用，并支持验证后的有限时间策略复用。真实 SEP 的 scrd 服务不公开
+// 内部格式；这里只复刻「创建上下文 → 存凭据 → 按句柄查询 → 验证后短期复用」的外部语义，
+// 不保存明文到日志、不跨设备共享、上限固定防止无界增长。
+//
+// 27.2/27.3 的 ACMCredential 真实类型（LocalAuthenticationCore _Util_AllocCredential 字符串表）：
+//   2 = ACMCredentialDataPassphraseEntered（data 136 字节：purpose u32 + len u32 + 128B 口令）
+//  13 = ACMCredentialDataPassphraseExtractable（data 132 字节：len u32 + 128B 口令）
+//  5 = 通用 ACMCredential（data 0 字节）、7 = UserOutputDisplayed，均不是口令凭据；
+// 但 ContextSetData(0x28) 的 type 参数与凭据类型无关（profiled 仍用 type=5/7 存密码），
+// 因此保留 5/7 作为软件库内的密码载体类型。
 
 constexpr size_t kCredentialIdSize = 16;
 constexpr size_t kCredentialMaxBytes = 128;
 constexpr size_t kMaxCredentialContexts = 32;
 constexpr uint64_t kVerifiedPassphraseTtl = 300;  // 与公开 ACM 实现一致的策略复用窗口
-constexpr uint32_t kCredTypePasscode = 5;
-// 0x7：ManagedConfiguration 的 MCExtractablePasscodeContextWrapper；profiled 在设置/修改
-// 密码时通过 ACMContextSetData(type=7) 写入新密码，libaks change-secret 再按 ACM 句柄读取。
-constexpr uint32_t kCredTypePasscodeExtractable = 7;
-constexpr uint32_t kCredTypePasscodeAlt = 13;  // 0xd：libaks credential handle 的取数类型
+constexpr uint32_t kCredTypePasscode = 5;  // ContextSetData(type=5) 的密码载体
+constexpr uint32_t kCredTypePasscodeExtractable = 7;  // MCExtractablePasscodeContextWrapper
+constexpr uint32_t kCredTypePassphraseEntered = 2;     // ACMCredentialDataPassphraseEntered
+constexpr uint32_t kCredTypePassphraseExtractable = 13;  // ACMCredentialDataPassphraseExtractable
+constexpr uint32_t kCredTypePasscodeAlt = kCredTypePassphraseExtractable;
 inline bool is_passcode_cred_type(uint32_t type) {
   return type == kCredTypePasscode || type == kCredTypePasscodeExtractable ||
-         type == kCredTypePasscodeAlt;
+         type == kCredTypePassphraseEntered || type == kCredTypePassphraseExtractable;
 }
 
 struct CredentialContext {
@@ -771,11 +778,13 @@ class CredentialVault {
     return true;
   }
 
-  // 密码类凭据查询：类型 5（passcode）、7（MC extractable passcode）与 13（libaks 备选）。
+  // 密码类凭据查询：先查 27.2/27.3 ACMCredential 的口令类型 2/13，再查 5/7 旧载体。
   bool get_passcode(const uint8_t id[kCredentialIdSize], uint8_t* out, size_t out_cap,
                     size_t& out_len) const {
-    static constexpr uint32_t kTypes[] = {kCredTypePasscode, kCredTypePasscodeExtractable,
-                                          kCredTypePasscodeAlt};
+    static constexpr uint32_t kTypes[] = {kCredTypePassphraseEntered,
+                                          kCredTypePassphraseExtractable,
+                                          kCredTypePasscode,
+                                          kCredTypePasscodeExtractable};
     for (uint32_t t : kTypes) {
       if (get(id, t, out, out_cap, out_len)) return true;
     }
@@ -1741,31 +1750,63 @@ inline size_t encode_device_state_full(uint8_t* out, size_t cap, const DeviceSta
   return n;
 }
 
-// 编码 selector 31（aks_get_configuration）返回的配置字典。libaks 用
-// _der_dict_iterate 解析成 NSDictionary，MobileKeyBag 的 MKBGetDeviceConfigurations
-// 再从中取 MaxUnlockAttempts / BackOffDelay / GracePeriod / MementoSupported。此前
-// selector 31 落到默认空回复，libaks 返回 nil，SBF 认为设备配置缺失；设置里点
-// “打开密码”因此没有进入密码设置页。这里给出稳定的默认策略并显式关闭 memento。
+// 编码 selector 31（aks_get_configuration）返回的配置字典。27.2/27.3 的
+// _aks_get_configuration 只识别下面 15 个短键（gp/bd/mua/epp/etp/cf/uuuid/guuid/
+// ri/rf/rti/ms/mbe/cmpg/cpg），并分别按 integer/octet-string/boolean 解码后转成
+// MobileKeyBag 的 GracePeriod/BackOffDelay/MaxUnlockAttempts/ConfigFlags/UserUUID/
+// GroupUUID/Recovery*/Memento*/PasscodeGeneration 等长键；键名必须完全一致，不能
+// 额外夹带它没请求的键。此前缺少 ri/rf/rti/mbe/uuuid/guuid 且把 ms/mbe 编成
+// INTEGER，_set_cf_key 的 boolean 解码只接受 DER BOOLEAN，memento 字段会失效；
+// 设置里点“打开密码”因此仍可能被 MobileKeyBag/LocalAuthentication 拒绝。
 inline size_t encode_configuration(uint8_t* out, size_t cap) {
-  struct Entry { const char* key; uint32_t value; };
-  const Entry entries[] = {
-      {"bd", 60}, {"cap", 0}, {"cf", 0}, {"cmpg", 0}, {"cpg", 0},
-      {"epp", 0}, {"etp", 0}, {"gp", 0}, {"mua", 10}, {"ms", 0},
+  struct Entry {
+    const char* key;
+    uint8_t type;  // 0x02 INTEGER, 0x01 BOOLEAN, 0x04 OCTET STRING
+    uint8_t int_value;
   };
-  size_t n = 0;
-  auto put = [&](uint8_t b) { if (n < cap) out[n++] = b; };
+  const Entry entries[] = {
+      {"gp", 0x02, 0},    {"bd", 0x02, 60},  {"mua", 0x02, 10},
+      {"epp", 0x02, 0},   {"etp", 0x02, 0},  {"cf", 0x02, 0},
+      {"uuuid", 0x04, 0}, {"guuid", 0x04, 0}, {"ri", 0x02, 0},
+      {"rf", 0x02, 0},    {"rti", 0x02, 0},  {"ms", 0x01, 0},
+      {"mbe", 0x01, 0},   {"cmpg", 0x02, 0}, {"cpg", 0x02, 0},
+  };
+  auto value_len = [](const Entry& e) -> size_t {
+    return e.type == 0x04 ? 2 + 16 : 2 + 1;
+  };
   size_t total = 0;
-  for (const auto& e : entries) total += 4 + strlen(e.key) + 3;
-  put(0x31);  // SET
-  if (total < 0x80) put(static_cast<uint8_t>(total));
-  else { put(0x81); put(static_cast<uint8_t>(total)); }
+  for (const auto& e : entries) total += 2 + 2 + strlen(e.key) + value_len(e);
+  // 本函数的调用方给的是 4096 字节级缓冲；这里仍按实际长度写出，便于测试和复用。
+  if (cap < 4 + total) return 0;
+  size_t n = 0;
+  auto put = [&](uint8_t b) { out[n++] = b; };
+  out[n++] = 0x31;  // SET
+  if (total < 0x80) {
+    out[n++] = static_cast<uint8_t>(total);
+  } else if (total < 0x100) {
+    out[n++] = 0x81;
+    out[n++] = static_cast<uint8_t>(total);
+  } else {
+    out[n++] = 0x82;
+    out[n++] = static_cast<uint8_t>(total >> 8);
+    out[n++] = static_cast<uint8_t>(total);
+  }
   for (const auto& e : entries) {
     const size_t kl = strlen(e.key);
-    put(0x30); put(static_cast<uint8_t>(4 + kl + 1));  // SEQUENCE: utf8(2+kl) + int(2+1)
-    put(0x0c); put(static_cast<uint8_t>(kl));
+    const size_t seq_len = 2 + kl + value_len(e);
+    put(0x30);
+    put(static_cast<uint8_t>(seq_len));
+    put(0x0c);  // UTF8String key
+    put(static_cast<uint8_t>(kl));
     for (size_t i = 0; i < kl; ++i) put(static_cast<uint8_t>(e.key[i]));
-    put(0x02); put(1);
-    put(static_cast<uint8_t>(e.value > 0x7f ? 0 : e.value));
+    put(e.type);
+    if (e.type == 0x04) {
+      put(16);  // UUID bytes: 全 0 是合法的稳定占位 UUID
+      for (int i = 0; i < 16; ++i) put(0);
+    } else {
+      put(1);
+      put(e.int_value);
+    }
   }
   return n;
 }
