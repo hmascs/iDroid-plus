@@ -208,8 +208,8 @@ func TestPhone18CacheSelection(t *testing.T) {
 		device, uuid string
 		patches      []codePatch
 	}{
-		{phoneDevice, phone18CacheUUID, phone18CodePatches},
-		{phonePlusDevice, phone18CacheUUID, phone18CodePatches},
+		{phoneDevice, phone18CacheUUID, phone18CrashCodePatches},
+		{phonePlusDevice, phone18CacheUUID, phone18CrashCodePatches},
 		{phone13ProMaxDevice, phone13ProMax18CacheUUID, phone18CodePatches},
 		{phoneSE3Device, phoneSE318CacheUUID, phone18CodePatches},
 		{phone14ProDevice, phone14Pro18CacheUUID, phone18ProCodePatches},
@@ -240,7 +240,8 @@ func TestPhone18CacheSelection(t *testing.T) {
 			t.Fatalf("%s: selected %d sites, want %d", tc.device, len(activePatches), len(tc.patches))
 		}
 		for i := range tc.patches {
-			if activePatches[i].addr != tc.patches[i].addr || !reflect.DeepEqual(activePatches[i].words, tc.patches[i].words) {
+			if activePatches[i].addr != tc.patches[i].addr || !reflect.DeepEqual(activePatches[i].words, tc.patches[i].words) ||
+				activePatches[i].withGPU != tc.patches[i].withGPU {
 				t.Fatalf("%s: patch %d = %+v, want %+v", tc.device, i, activePatches[i], tc.patches[i])
 			}
 		}

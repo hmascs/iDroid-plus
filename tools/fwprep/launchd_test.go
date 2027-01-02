@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"maps"
 	"math"
@@ -1151,6 +1152,36 @@ func TestCachePatchesAreRefreshedOnce(t *testing.T) {
 		if got := stamp(root); got != c.want {
 			t.Errorf("%s cache=%v: stamp %q, want %q", c.product, c.cache, got, c.want)
 		}
+	}
+
+	// The iPhone 14 / 14 Plus iOS 18 cache has a stamp of its own, so the crash patches
+	// added upstream reach an installed root without making iOS 27 roots patch again.
+	root18 := mk("iPhone OS", true)
+	main18 := filepath.Join(root18, "private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e")
+	b18, err := os.ReadFile(main18)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uuid18, err := hex.DecodeString(phone18CacheUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(b18[0x58:], uuid18)
+	if err := os.WriteFile(main18, b18, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stamp18 := filepath.Join(root18, "System/Library/Caches/idroid/cache-patches.version")
+	if err := os.MkdirAll(filepath.Dir(stamp18), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stamp18, []byte(phoneCachePatchVersion), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshCachePatches(root18); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(stamp18); err != nil || string(got) != phone18PatchVersion {
+		t.Errorf("iOS 18 cache stamp = %q (%v), want %q", got, err, phone18PatchVersion)
 	}
 
 	// An existing installation must pick up new patches on upgrade.

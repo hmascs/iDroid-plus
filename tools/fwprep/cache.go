@@ -57,6 +57,7 @@ type codePatch struct {
 	cpuSubcache string // when set, validate here and apply privately on the CPU only
 	cpuApp      bool   // gate on the app's Metal device, not the window server's
 	always      bool   // apply privately on iOS with or without a GPU (alwaysFile), with cpuSubcache
+	withGPU     bool   // applied with a GPU too: not recorded in the GPU restore file
 	phone       bool   // only on the known phone cache, plus the known pad if alsoPad
 	alsoPad     bool   // the same target verified in padCacheUUID
 	camera      bool   // generated from the camera inventory: transitions are kept in its state file
@@ -1687,6 +1688,17 @@ var phone18CodePatches = []codePatch{
 	{addr: 0x18488CFE4, words: []uint32{0xD2800000, 0xD65F03C0}},
 }
 
+// Upstream 2b2bfecc adds two patches that are needed with a GPU as well, verified on the
+// iPhone 14 / 14 Plus shared cache (phone18CacheUUID): CoreBrightness reports no rear light
+// sensor, and CameraUI skips its unavailable GPU binary archive. Other iOS 18 caches keep
+// phone18CodePatches: their addresses for these two are not checked.
+var phone18CrashCodePatches = []codePatch{
+	{addr: 0x18476B7C4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18476B7C4, 0x1849CF1A0)}},
+	{addr: 0x18488CFE4, words: []uint32{0xD2800000, 0xD65F03C0}},
+	{addr: 0x1BA699294, expect: []uint32{0xD503237F}, words: []uint32{0x52800000, 0xD65F03C0}, withGPU: true},
+	{addr: 0x1E512DA30, expect: []uint32{0x52800023}, words: []uint32{0x52800003}, withGPU: true},
+}
+
 // iPhone 15,2 and 15,3 (A16) put the same two functions 0x4000 further on.
 var phone18ProCodePatches = []codePatch{
 	{addr: 0x18476F7C4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18476F7C4, 0x1849D31A0)}},
@@ -1809,6 +1821,21 @@ var restoreForGPUByCache = map[string]bool{
 	phone14Pro18CacheUUID:              true,
 }
 
+// cacheUUID is the UUID, in hex, in the main file's header of the cache in dir; "" where there is
+// no cache.
+func cacheUUID(dir string) string {
+	f, err := os.Open(filepath.Join(dir, "dyld_shared_cache_arm64e"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var uuid [16]byte
+	if _, err := f.ReadAt(uuid[:], 0x58); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(uuid[:])
+}
+
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
 // activeCacheUUID is the cache selectCodePatches last identified ("" where unknown): the
 // camera patch state is valid for that cache alone.
@@ -1892,6 +1919,11 @@ func selectCodePatches(dir string) {
 	}
 	if p, ok := phoneCachePatches(activeCacheUUID); ok {
 		activePatches = p
+	}
+	if activeCacheUUID == phone18CacheUUID {
+		// The two crash patches are verified on the shared iPhone 14 / 14 Plus cache;
+		// iPhone 13 Pro Max and SE 3 share cacheLayout with it but keep the base pair.
+		activePatches = phone18CrashCodePatches
 	}
 	// Keep generated patches and static slices independent. prepareCache
 	// filters the active set in place before the inventory pass.
@@ -2312,7 +2344,7 @@ func applyCodePatches(b []byte) (int, error) {
 			cameraWritten[l.p.addr] = old
 		}
 		for i, w := range l.p.words {
-			if replaced.uuid != "" {
+			if replaced.uuid != "" && !l.p.withGPU {
 				replaced.words[l.p.addr+uint64(i)*4] = le.Uint32(b[l.off+uint64(i)*4:])
 			}
 			le.PutUint32(b[l.off+uint64(i)*4:], w)
@@ -2831,6 +2863,7 @@ var syncCache = func(dir string) error {
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
 	watchCachePatchVersion = "2\n"              // 1: the empty face gallery; 2: appsRestoreFile
+	phone18PatchVersion    = "ios18-1\n"        // 1: no rear light sensor; Camera without its binary archive (an older fwprep wrote phoneCachePatchVersion here)
 	phoneCachePatchVersion = "phone-17-plus1\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint; 16: a FileProvider domain that cannot start stays off; 17: the same FileProvider fix in 24C101; plus1: camera zoom and video formats
 )
 
@@ -2867,6 +2900,11 @@ func refreshCachePatches(root string) error {
 		if sig := cameraPatchSignature(cameraPatchParamsForCacheDir(dir)); sig != "" {
 			version = strings.TrimSuffix(phoneCachePatchVersion, "\n") + sig + "\n"
 		}
+	}
+	if cacheUUID(dir) == phone18CacheUUID {
+		// Its own stamp, from upstream: the added crash patches reach an installed iOS 18
+		// root before its next boot without making iOS 27 roots patch again.
+		version = phone18PatchVersion
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
 	if b, err := os.ReadFile(stamp); err == nil && string(b) == version {

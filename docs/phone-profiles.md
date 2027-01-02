@@ -36,6 +36,8 @@ Android 文件夹和麦克风需要为新机型单独开启。切换应由 Kerne
 
 同时移植分支为 iOS 18 所需的 ikernel 兼容项：从 identity 的 `kern_version` 推导 `kern.osrelease`，让 `kern.grade_cputype` 在旧版 iOS 上可用；HID 报告在入队前转换为 iOS 18 的单一队头和 16.16 定点事件布局；补上 `IORegistryEntryPropertyKeys` 属性列表；IOSurface bulk attachments 按系统版本选择 0x30/0x74 布局与 0x90 设置请求；旧版系统不执行 27.x 的 Metal 合成器恢复。设备树补光服务额外提供 `current-for-max-backlight`、`current-for-mid-backlight`、`hardware-max-current-limit`，供 iOS 18 的 CoreBrightness 读取。
 
+2027-01-02 对照上游 `tiann/iDroid` main（`2b2bfecc`，修补 iOS 18.6.2 相机与 backboardd 崩溃）：为 iPhone 14 / 14 Plus 共用的 18.6.2 共享缓存（`e8c275c2b8ac307592b611fa15d0b5c3`）加入两个带 `withGPU` 标记的补丁——CoreBrightness 报告无背面光传感器（避免 backboardd 经相机守护进程的 XPC 崩溃，地址 `0x1BA699294`），CameraUI 将不可用的 GPU 二进制归档当空数组（避免相机启动崩溃，地址 `0x1E512DA30`）。两个补丁不写入 `idroid-restore`，在 GPU 启动时保留；该缓存使用独立补丁版本戳 `ios18-1`，已安装的 18.6.2 在下一次启动前补打，且不触发 iOS 27 根目录重新打补丁。iPhone 13 Pro Max、iPhone SE 第三代与 iPhone 15,2 / 15,3 的 18.6.2 缓存地址未核对，仍只保留已审计的 QuartzCore 一对补丁。验证：fwprep 的 iOS 18 缓存选择、`withGPU` 不入恢复文件和旧戳补打端到端测试通过；本机完整 fwprep 套件中 4 个依赖文件权限/符号链接的既有用例失败（改动前同样失败），`go vet` 通过。
+
 在项目根目录运行以下回归测试。涉及符号链接和目录交换的用例应在支持这些操作的 Linux 文件系统上执行。
 
 ```sh

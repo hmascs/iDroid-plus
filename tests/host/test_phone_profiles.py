@@ -157,7 +157,6 @@ public class TestPhones {
         assert !plus.latest().matches(0, 49454L, 0xc3efb3ccL);
         assert !plus.latest().matches(0, 51588L, 0x01bce8f1L);
         assert plus.latest().members[0].endsWith("/DeviceTree.d28ap.im4p");
-        FirmwareRelease ios18 = base.release("22G100"), plus18 = plus.release("22G100");
         assert ios18 != null && ios18.downloadable() && plus18 != null && plus18.downloadable();
         assert ios18.version.equals("18.6.2") && ios18.ipswUrl.endsWith("iPhone14,7_18.6.2_22G100_Restore.ipsw");
         assert plus18.ipswUrl.endsWith("iPhone14,8_18.6.2_22G100_Restore.ipsw");
