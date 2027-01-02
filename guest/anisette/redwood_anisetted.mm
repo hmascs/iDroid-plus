@@ -22,6 +22,7 @@
  *     https://gsa.apple.com/grandslam/... requests (prevents GsService2 ec=-22410/-80044).
  */
 #import <Foundation/Foundation.h>
+#include <Security/Security.h>
 #include <dispatch/dispatch.h>
 #include <apple_auth/core.hpp>
 #include <apple_auth/session_crypto.hpp>
@@ -937,6 +938,505 @@ read_whole_file(const std::string &path, std::vector<uint8_t> &out, size_t max_b
 }
 
 /* ============================================================================
+ * Multi-IPv4 Resilient DNS + SecureTransport HTTPS Client (primary path)
+ * ============================================================================ */
+
+static void
+push_unique_ip(std::vector<struct in_addr> &out, struct in_addr a)
+{
+	if (a.s_addr == 0u || a.s_addr == htonl(INADDR_LOOPBACK)) {
+		return;
+	}
+	for (const auto &ex : out) {
+		if (ex.s_addr == a.s_addr) {
+			return;
+		}
+	}
+	out.push_back(a);
+}
+
+static void
+udp_dns_a_all(const char *server_ip, const char *host, std::vector<struct in_addr> &out)
+{
+	if (server_ip == NULL || host == NULL || host[0] == '\0' || strlen(host) > 200u) return;
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0) return;
+	rw_set_socket_flags(fd);
+	struct timeval tv = { 2, 0 };
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	struct sockaddr_in sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.sin_family = AF_INET;
+	sa.sin_port = htons(53);
+	if (inet_pton(AF_INET, server_ip, &sa.sin_addr) != 1) {
+		close(fd);
+		return;
+	}
+
+	uint8_t pkt[256];
+	memset(pkt, 0, sizeof(pkt));
+	uint16_t qid = (uint16_t)(arc4random() & 0xffffu);
+	pkt[0] = (uint8_t)(qid >> 8);
+	pkt[1] = (uint8_t)(qid & 0xffu);
+	pkt[2] = 0x01;
+	pkt[5] = 0x01;
+	size_t pos = 12;
+	const char *p = host;
+	while (*p) {
+		const char *dot = strchr(p, '.');
+		size_t l = dot ? (size_t)(dot - p) : strlen(p);
+		if (l == 0 || l > 63 || pos + 1u + l + 5u > sizeof(pkt)) {
+			close(fd);
+			return;
+		}
+		pkt[pos++] = (uint8_t)l;
+		memcpy(pkt + pos, p, l);
+		pos += l;
+		if (!dot) break;
+		p = dot + 1;
+	}
+	pkt[pos++] = 0;
+	pkt[pos++] = 0; pkt[pos++] = 1;
+	pkt[pos++] = 0; pkt[pos++] = 1;
+
+	if (sendto(fd, pkt, pos, 0, (struct sockaddr *)&sa, sizeof(sa)) != (ssize_t)pos) {
+		close(fd);
+		return;
+	}
+	int64_t dns_deadline = rw_ani_monotonic_ms() + 2000LL;
+	ssize_t n = -1;
+	uint8_t resp[512];
+	while (!g_stop) {
+		int64_t rem = dns_deadline - rw_ani_monotonic_ms();
+		if (rem <= 0) break;
+		int wait_ms = (rem < 250LL) ? (int)rem : 250;
+		struct pollfd dpfd;
+		dpfd.fd = fd;
+		dpfd.events = POLLIN;
+		dpfd.revents = 0;
+		int pr = poll(&dpfd, 1, wait_ms);
+		if (pr > 0 && (dpfd.revents & POLLIN) != 0) {
+			n = recvfrom(fd, resp, sizeof(resp), 0, NULL, NULL);
+			break;
+		}
+		if (pr < 0 && errno != EINTR) break;
+	}
+	close(fd);
+	if (n < 12 || resp[0] != pkt[0] || resp[1] != pkt[1] || (resp[2] & 0x80u) == 0u) return;
+
+	size_t rlen_total = (size_t)n;
+	uint16_t qdcount = (uint16_t)((resp[4] << 8) | resp[5]);
+	uint16_t ancount = (uint16_t)((resp[6] << 8) | resp[7]);
+	size_t off = 12u;
+	for (uint16_t q = 0u; q < qdcount; q++) {
+		if (!rw_ani_skip_dns_name(resp, rlen_total, off, &off) || off + 4u > rlen_total) {
+			return;
+		}
+		off += 4u;
+	}
+	for (uint16_t i = 0; i < ancount && off < rlen_total; i++) {
+		if (!rw_ani_skip_dns_name(resp, rlen_total, off, &off)) break;
+		if (off + 10u > rlen_total) break;
+		uint16_t rtype = (uint16_t)((resp[off] << 8) | resp[off + 1]);
+		uint16_t rlen = (uint16_t)((resp[off + 8] << 8) | resp[off + 9]);
+		off += 10u;
+		if (rlen > rlen_total - off) break;
+		if (rtype == 1u && rlen == 4u) {
+			struct in_addr a;
+			memcpy(&a.s_addr, resp + off, 4);
+			push_unique_ip(out, a);
+		}
+		off += rlen;
+	}
+}
+
+typedef const void *(*rw_sc_create_t)(CFAllocatorRef, CFStringRef, void *, void *);
+typedef CFPropertyListRef (*rw_sc_copy_t)(const void *, CFStringRef);
+
+static pthread_once_t g_sc_once = PTHREAD_ONCE_INIT;
+static rw_sc_create_t g_sc_create = NULL;
+static rw_sc_copy_t g_sc_copy = NULL;
+
+static void
+rw_resolve_sc_once(void)
+{
+	void *sc = dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", RTLD_LAZY | RTLD_LOCAL);
+	if (sc != NULL) {
+		g_sc_create = (rw_sc_create_t)dlsym(sc, "SCDynamicStoreCreate");
+		g_sc_copy = (rw_sc_copy_t)dlsym(sc, "SCDynamicStoreCopyValue");
+	}
+}
+
+static std::vector<std::string>
+discover_ipv4_dns_servers(void)
+{
+	std::vector<std::string> servers;
+	auto add_v4 = [&](const char *s) {
+		struct in_addr tmp;
+		if (!s || inet_pton(AF_INET, s, &tmp) != 1) return;
+		std::string ss(s);
+		for (const auto &e : servers) if (e == ss) return;
+		servers.push_back(ss);
+	};
+
+	(void)pthread_once(&g_sc_once, rw_resolve_sc_once);
+	if (g_sc_create != NULL && g_sc_copy != NULL) {
+		const void *store = g_sc_create(NULL, CFSTR("redwood_anisetted"), NULL, NULL);
+		if (store) {
+			CFPropertyListRef g4 = g_sc_copy(store, CFSTR("State:/Network/Global/IPv4"));
+			if (g4 && CFGetTypeID(g4) == CFDictionaryGetTypeID()) {
+				NSDictionary *d = (__bridge NSDictionary *)g4;
+				NSString *router = d[@"Router"];
+				if ([router isKindOfClass:[NSString class]]) add_v4(router.UTF8String);
+			}
+			if (g4) CFRelease(g4);
+
+			CFPropertyListRef gd = g_sc_copy(store, CFSTR("State:/Network/Global/DNS"));
+			if (gd && CFGetTypeID(gd) == CFDictionaryGetTypeID()) {
+				NSDictionary *d = (__bridge NSDictionary *)gd;
+				NSArray *addrs = d[@"ServerAddresses"];
+				if ([addrs isKindOfClass:[NSArray class]]) {
+					for (id item in addrs) {
+						if ([item isKindOfClass:[NSString class]]) add_v4([(NSString *)item UTF8String]);
+					}
+				}
+			}
+			if (gd) CFRelease(gd);
+			CFRelease(store);
+		}
+	}
+	/* Multi-carrier / multi-edge public DNS supplements (mitigates dead ISP Apple edge IPs) */
+	add_v4("223.5.5.5");
+	add_v4("119.29.29.29");
+	add_v4("1.1.1.1");
+	return servers;
+}
+
+struct BadIpEntry {
+	uint32_t addr;
+	int64_t  until_ms;
+};
+static BadIpEntry g_bad_ips[16];
+static pthread_mutex_t g_bad_ip_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static bool
+is_bad_ip(struct in_addr a)
+{
+	int64_t now_ms = rw_ani_monotonic_ms();
+	bool bad = false;
+	pthread_mutex_lock(&g_bad_ip_mu);
+	for (size_t i = 0; i < sizeof(g_bad_ips) / sizeof(g_bad_ips[0]); i++) {
+		if (g_bad_ips[i].addr == a.s_addr && g_bad_ips[i].until_ms > now_ms) {
+			bad = true;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&g_bad_ip_mu);
+	return bad;
+}
+
+static void
+mark_bad_ip(struct in_addr a)
+{
+	int64_t now_ms = rw_ani_monotonic_ms();
+	pthread_mutex_lock(&g_bad_ip_mu);
+	size_t slot = 0;
+	int64_t oldest_until = INT64_MAX;
+	bool found = false;
+	for (size_t i = 0; i < sizeof(g_bad_ips) / sizeof(g_bad_ips[0]); i++) {
+		if (g_bad_ips[i].addr == a.s_addr || g_bad_ips[i].until_ms <= now_ms) {
+			slot = i;
+			found = true;
+			break;
+		}
+		if (g_bad_ips[i].until_ms < oldest_until) {
+			oldest_until = g_bad_ips[i].until_ms;
+			slot = i;
+		}
+	}
+	(void)found;
+	g_bad_ips[slot].addr = a.s_addr;
+	g_bad_ips[slot].until_ms = now_ms + 120000LL;
+	pthread_mutex_unlock(&g_bad_ip_mu);
+}
+
+static int
+connect_nonblock_ms(struct in_addr addr, uint16_t port, int timeout_ms)
+{
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return -1;
+	rw_set_socket_flags(fd);
+	int fl = fcntl(fd, F_GETFL, 0);
+	if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) != 0) {
+		close(fd);
+		return -1;
+	}
+	struct sockaddr_in sin;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(port);
+	sin.sin_addr = addr;
+
+	int rc = connect(fd, (struct sockaddr *)&sin, sizeof(sin));
+	if (rc != 0 && errno != EINPROGRESS) {
+		close(fd);
+		return -1;
+	}
+	if (rc != 0) {
+		int64_t deadline = rw_ani_monotonic_ms() + (int64_t)timeout_ms;
+		for (;;) {
+			if (g_stop) {
+				close(fd);
+				return -1;
+			}
+			int64_t rem = deadline - rw_ani_monotonic_ms();
+			if (rem <= 0) {
+				close(fd);
+				return -1;
+			}
+			int slice = (rem < 250LL) ? (int)rem : 250;
+			struct pollfd pfd;
+			pfd.fd = fd;
+			pfd.events = POLLOUT;
+			pfd.revents = 0;
+			int pr = poll(&pfd, 1, slice);
+			if (pr < 0 && errno == EINTR) continue;
+			if (pr == 0) continue;
+			if (pr < 0) {
+				close(fd);
+				return -1;
+			}
+			break;
+		}
+		int so_err = 0;
+		socklen_t elen = sizeof(so_err);
+		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &elen) != 0 || so_err != 0) {
+			close(fd);
+			return -1;
+		}
+	}
+	(void)fcntl(fd, F_SETFL, fl);
+	struct timeval tv = { 10, 0 };
+	(void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	(void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	return fd;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static OSStatus
+st_read(SSLConnectionRef conn, void *data, size_t *len)
+{
+	int fd = *(const int *)conn;
+	size_t want = *len, got = 0;
+	while (got < want) {
+		ssize_t n = recv(fd, (uint8_t *)data + got, want - got, 0);
+		if (n > 0) got += (size_t)n;
+		else if (n == 0) { *len = got; return errSSLClosedGraceful; }
+		else if (errno == EINTR) continue;
+		else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+			/* Socket is blocking with SO_RCVTIMEO: EAGAIN means hard read timeout, never spin. */
+			*len = got;
+			return got > 0 ? noErr : errSSLClosedAbort;
+		}
+		else { *len = got; return errSSLClosedAbort; }
+	}
+	*len = got;
+	return noErr;
+}
+
+static OSStatus
+st_write(SSLConnectionRef conn, const void *data, size_t *len)
+{
+	int fd = *(const int *)conn;
+	size_t want = *len, sent = 0;
+	while (sent < want) {
+		ssize_t n = send(fd, (const uint8_t *)data + sent, want - sent, 0);
+		if (n > 0) sent += (size_t)n;
+		else if (n < 0 && errno == EINTR) continue;
+		else { *len = sent; return errSSLClosedAbort; }
+	}
+	*len = sent;
+	return noErr;
+}
+
+static NSData *
+https_apple_st_ipv4(NSString *method, NSString *urlStr, NSDictionary *hdrs, NSData *body,
+    long *statusOut, NSDictionary *__autoreleasing *respHdrsOut)
+{
+	if (statusOut) *statusOut = 0;
+	NSURL *u = [NSURL URLWithString:urlStr];
+	NSString *host = u.host;
+	if (!host.length) return nil;
+	/* Strict Apple-only endpoint guard */
+	if (![host.lowercaseString hasSuffix:@".apple.com"]) {
+		fprintf(stderr, "[redwood_anisetted] REFUSE non-apple host: %s\n", host.UTF8String);
+		return nil;
+	}
+	NSString *path = u.path.length ? u.path : @"/";
+	if (u.query.length) path = [path stringByAppendingFormat:@"?%@", u.query];
+
+	std::vector<struct in_addr> ips;
+	auto servers = discover_ipv4_dns_servers();
+	for (const auto &srv : servers) {
+		if (g_stop) return nil;
+		udp_dns_a_all(srv.c_str(), host.UTF8String, ips);
+		size_t good = 0;
+		for (const auto &ip : ips) {
+			if (!is_bad_ip(ip)) good++;
+		}
+		if (good >= 2u) break;
+	}
+	if (g_stop) return nil;
+	/* Always supplement (and prefer) the guest's system resolver: netd / Private DNS
+	 * returns Apple edge IPs that are actually routable from the active Android network,
+	 * while raw queries to a router or public DNS can return dead or geo-mismatched edges.
+	 * Keep the UDP answers as fallback candidates. */
+	{
+		std::vector<struct in_addr> sys_ips;
+		struct addrinfo hints, *res = NULL;
+		memset(&hints, 0, sizeof(hints));
+		hints.ai_family = AF_INET;
+		hints.ai_socktype = SOCK_STREAM;
+		if (getaddrinfo(host.UTF8String, "443", &hints, &res) == 0 && res) {
+			for (struct addrinfo *p = res; p; p = p->ai_next) {
+				push_unique_ip(sys_ips, ((struct sockaddr_in *)p->ai_addr)->sin_addr);
+			}
+			freeaddrinfo(res);
+		}
+		if (!sys_ips.empty()) {
+			std::vector<struct in_addr> merged;
+			for (const auto &ip : sys_ips) push_unique_ip(merged, ip);
+			for (const auto &ip : ips) push_unique_ip(merged, ip);
+			ips.swap(merged);
+		}
+	}
+
+	int fd = -1;
+	SSLContextRef ssl = NULL;
+	char ipbuf[64] = "";
+	int tls_attempts = 0;
+	/* Pass 1: try non-blacklisted IPs first (1.8s fast failover + TLS handshake failover);
+	 * Pass 2: fallback to blacklisted IPs if all failed. */
+	for (int pass = 0; pass < 2 && ssl == NULL && !g_stop; pass++) {
+		for (const auto &ip : ips) {
+			if (g_stop || tls_attempts >= 8) break;
+			bool bad = is_bad_ip(ip);
+			if ((pass == 0 && bad) || (pass == 1 && !bad)) continue;
+			inet_ntop(AF_INET, &ip, ipbuf, sizeof(ipbuf));
+			int cand_fd = connect_nonblock_ms(ip, 443, 3500);
+			if (cand_fd < 0) {
+				if (pass == 0) mark_bad_ip(ip);
+				continue;
+			}
+			tls_attempts++;
+			SSLContextRef cand_ssl = SSLCreateContext(NULL, kSSLClientSide, kSSLStreamType);
+			if (!cand_ssl) {
+				close(cand_fd);
+				continue;
+			}
+			fd = cand_fd;
+			SSLSetIOFuncs(cand_ssl, st_read, st_write);
+			SSLSetConnection(cand_ssl, &fd);
+			SSLSetPeerDomainName(cand_ssl, host.UTF8String, strlen(host.UTF8String));
+			OSStatus hs = SSLHandshake(cand_ssl);
+			if (hs != noErr) {
+				fprintf(stderr, "[redwood_anisetted] TLS handshake %s (%s) err=%d\n", host.UTF8String, ipbuf, (int)hs);
+				CFRelease(cand_ssl);
+				close(fd);
+				fd = -1;
+				if (pass == 0) mark_bad_ip(ip);
+				continue;
+			}
+			ssl = cand_ssl;
+			break;
+		}
+	}
+	if (fd < 0 || ssl == NULL) {
+		fprintf(stderr, "[redwood_anisetted] connect/TLS failed for %s (%zu candidates)\n", host.UTF8String, ips.size());
+		return nil;
+	}
+
+	NSMutableString *req = [NSMutableString stringWithFormat:@"%@ %@ HTTP/1.1\r\nHost: %@\r\nConnection: close\r\n", method, path, host];
+	for (NSString *k in hdrs) {
+		[req appendFormat:@"%@: %@\r\n", k, hdrs[k]];
+	}
+	if (body) {
+		[req appendFormat:@"Content-Length: %lu\r\n", (unsigned long)body.length];
+	}
+	[req appendString:@"\r\n"];
+
+	NSData *reqHdr = [req dataUsingEncoding:NSUTF8StringEncoding];
+	size_t processed = 0;
+	if (!reqHdr.length || SSLWrite(ssl, reqHdr.bytes, reqHdr.length, &processed) != noErr) {
+		SSLClose(ssl); CFRelease(ssl); close(fd); return nil;
+	}
+	if (body.length > 0 && SSLWrite(ssl, body.bytes, body.length, &processed) != noErr) {
+		SSLClose(ssl); CFRelease(ssl); close(fd); return nil;
+	}
+
+	NSMutableData *raw = [NSMutableData data];
+	uint8_t buf[4096];
+	int64_t read_deadline = rw_ani_monotonic_ms() + 30000LL;
+	for (;;) {
+		if (g_stop || rw_ani_monotonic_ms() >= read_deadline) {
+			break;
+		}
+		size_t n = 0;
+		OSStatus r = SSLRead(ssl, buf, sizeof(buf), &n);
+		if (n > 0) {
+			if (raw.length + n > 1048576u) break;
+			[raw appendBytes:buf length:n];
+		}
+		if (r != noErr) {
+			break;
+		}
+	}
+	SSLClose(ssl);
+	CFRelease(ssl);
+	close(fd);
+
+	const char *bytes = (const char *)raw.bytes;
+	size_t len = raw.length;
+	size_t hdr_end = 0u;
+	if (!rw_ani_find_hdr_end(bytes, len, &hdr_end) || hdr_end < 4u) return nil;
+	const char *sep = bytes + (hdr_end - 4u);
+	long code = 0;
+	if (!rw_ani_parse_http_status_line(bytes, (size_t)(sep - bytes), &code)) return nil;
+	if (statusOut) *statusOut = code;
+	if (respHdrsOut != NULL) *respHdrsOut = nil;
+	NSString *hdrStr = [[NSString alloc] initWithBytes:bytes length:(size_t)(sep - bytes) encoding:NSISOLatin1StringEncoding];
+	NSMutableDictionary *parsedHdrs = [NSMutableDictionary dictionary];
+	if (hdrStr.length > 0u) {
+		NSArray<NSString *> *lines = [hdrStr componentsSeparatedByString:@"\r\n"];
+		for (NSUInteger li = 1u; li < lines.count; li++) {
+			NSString *line = lines[li];
+			NSRange colon = [line rangeOfString:@":"];
+			if (colon.location == NSNotFound) continue;
+			NSString *hk = [[line substringToIndex:colon.location] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+			NSString *hv = [[line substringFromIndex:colon.location + 1u] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+			if (hk.length == 0u) continue;
+			NSString *prev = parsedHdrs[hk];
+			if (prev.length > 0u) parsedHdrs[hk] = [prev stringByAppendingFormat:@", %@", hv];
+			else parsedHdrs[hk] = hv;
+		}
+	}
+	if (respHdrsOut != NULL) *respHdrsOut = parsedHdrs;
+	const uint8_t *bptr = (const uint8_t *)(sep + 4);
+	size_t blen = len - hdr_end;
+	if ([hdrStr.lowercaseString containsString:@"transfer-encoding: chunked"]) {
+		std::vector<uint8_t> unchunked(blen > 0u ? blen : 1u);
+		size_t out_len = 0u;
+		if (!rw_ani_decode_chunked_bounds(bptr, blen, unchunked.data(), unchunked.size(), &out_len)) {
+			return nil;
+		}
+		return [NSData dataWithBytes:unchunked.data() length:out_len];
+	}
+	return [NSData dataWithBytes:bptr length:blen];
+}
+#pragma clang diagnostic pop
+
+/* ============================================================================
  * NSURLSession HTTPS Client (Apple Root CA Trust via Security.framework)
  * ============================================================================ */
 
@@ -975,6 +1475,15 @@ https_apple_ipv4(NSString *method, NSString *urlStr, NSDictionary *hdrs, NSData 
 		fprintf(stderr, "[redwood_anisetted] REFUSE non-apple host: %s\n", host.UTF8String);
 		return nil;
 	}
+
+	long st_st = 0L;
+	NSData *st_data = https_apple_st_ipv4(method, urlStr, hdrs, body, &st_st, NULL);
+	if (st_st != 0L) {
+		if (statusOut) *statusOut = st_st;
+		return st_data;
+	}
+	fprintf(stderr, "[redwood_anisetted] IPv4 SecureTransport failed for %s, falling back to NSURLSession\n",
+	    host.UTF8String);
 
 	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
 	req.HTTPMethod = method;
@@ -1116,6 +1625,17 @@ https_apple_ex3(NSString *method, NSString *urlStr, NSDictionary *hdrs, NSData *
 		fprintf(stderr, "[redwood_anisetted] REFUSE non-apple host: %s\n", host.UTF8String);
 		return nil;
 	}
+
+	long st_st = 0L;
+	NSDictionary *rh_st = nil;
+	NSData *st_data = https_apple_st_ipv4(method, urlStr, hdrs, body, &st_st, &rh_st);
+	if (st_st != 0L) {
+		if (statusOut) *statusOut = st_st;
+		if (respHdrsOut) *respHdrsOut = rh_st;
+		return st_data;
+	}
+	fprintf(stderr, "[redwood_anisetted] IPv4 SecureTransport failed for %s, falling back to NSURLSession\n",
+	    host.UTF8String);
 
 	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
 	req.HTTPMethod = method;
@@ -1926,6 +2446,28 @@ struct AnisetteState {
 				store_profile.reset();
 			}
 		}
+		/* Legacy metadata from builds before the Mac-shape X-Apple-I-MD-LU fix may carry a
+		 * 64-char hex local_user_hash. If no ADI profile was provisioned with it, rotate the
+		 * identity now so the next provisioning uses Base64(device_id) and cannot stay
+		 * permanently rejected by GSA. Never touch an identity that still has a valid profile. */
+		if (!profile) {
+			std::string want_lu = apple_auth::base64(apple_auth::ByteView(
+			    reinterpret_cast<const uint8_t *>(device_id.data()), device_id.size()));
+			if (device_id.size() != 36u || local_user_hash != want_lu) {
+				fprintf(stderr, "[redwood_anisetted] rotating legacy metadata without ADI profile\n");
+				device_id.clear();
+				local_user_hash.clear();
+				store_guid.clear();
+				hw.fill(0);
+				routing_info = RW_ANI_DEFAULT_RINFO;
+				if (store_profile) {
+					store_profile.reset();
+					unlink(store_prof_path().c_str());
+				}
+				ensure_identity_locked();
+				(void)save_meta_locked();
+			}
+		}
 	}
 
 	bool provision_locked(bool force_reset) {
@@ -1960,7 +2502,7 @@ struct AnisetteState {
 		long st = 0;
 		NSData *bagData = https_apple_ipv4(@"GET", @"https://gsa.apple.com/grandslam/GsService2/lookup", hdrs, nil, &st);
 		if (st != 200 || !bagData.length) {
-			int64_t dms = rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			int64_t dms = rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] lookup failed http=%ld (backoff=%lldms)\n", st, (long long)dms);
 			return false;
 		}
@@ -1970,7 +2512,7 @@ struct AnisetteState {
 		NSString *endUrl = [urls isKindOfClass:[NSDictionary class]] ? urls[@"midFinishProvisioning"] : nil;
 		if (![startUrl isKindOfClass:[NSString class]] || !startUrl.length ||
 		    ![endUrl isKindOfClass:[NSString class]] || !endUrl.length) {
-			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] lookup missing provisioning URLs\n");
 			return false;
 		}
@@ -1981,7 +2523,7 @@ struct AnisetteState {
 		    "<plist version=\"1.0\"><dict><key>Header</key><dict/><key>Request</key><dict/></dict></plist>";
 		NSData *spimResp = https_apple_ipv4(@"POST", startUrl, hdrs, [startXml dataUsingEncoding:NSUTF8StringEncoding], &st);
 		if (st != 200 || !spimResp.length) {
-			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] midStartProvisioning failed http=%ld\n", st);
 			return false;
 		}
@@ -1990,7 +2532,7 @@ struct AnisetteState {
 		NSString *spimB64 = [spimRespDict isKindOfClass:[NSDictionary class]] ? spimRespDict[@"spim"] : nil;
 		NSData *spim = [spimB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:spimB64 options:0] : nil;
 		if (!spim.length) {
-			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] missing spim\n");
 			return false;
 		}
@@ -2009,7 +2551,7 @@ struct AnisetteState {
 			    "<key>cpim</key><string>%s</string></dict></dict></plist>", cpimB64.c_str()];
 			NSData *endResp = https_apple_ipv4(@"POST", endUrl, hdrs, [endXml dataUsingEncoding:NSUTF8StringEncoding], &st);
 			if (st != 200 || !endResp.length) {
-				(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+				(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 				fprintf(stderr, "[redwood_anisetted] midFinishProvisioning failed http=%ld\n", st);
 				return false;
 			}
@@ -2021,7 +2563,7 @@ struct AnisetteState {
 			NSData *ptm = [ptmB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:ptmB64 options:0] : nil;
 			NSData *tk = [tkB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:tkB64 options:0] : nil;
 			if (!ptm.length || tk.length != 16) {
-				(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+				(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 				fprintf(stderr, "[redwood_anisetted] invalid ptm/tk\n");
 				return false;
 			}
@@ -2044,7 +2586,7 @@ struct AnisetteState {
 			    blob.size(), routing_info.c_str());
 			return true;
 		} catch (const std::exception &e) {
-			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&gsa_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] provision exception: %s\n", e.what());
 			return false;
 		}
@@ -2114,7 +2656,7 @@ struct AnisetteState {
 		long st = 0;
 		NSData *bagData = https_apple_ipv4(@"GET", @"https://gsa.apple.com/grandslam/GsService2/lookup", hdrs, nil, &st);
 		if (st != 200 || !bagData.length) {
-			int64_t dms = rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			int64_t dms = rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] store lookup failed http=%ld (backoff=%lldms)\n", st, (long long)dms);
 			return false;
 		}
@@ -2122,7 +2664,7 @@ struct AnisetteState {
 		NSDictionary *urls = [bagPl isKindOfClass:[NSDictionary class]] ? bagPl[@"urls"] : nil;
 		NSString *startUrl = [urls isKindOfClass:[NSDictionary class]] ? urls[@"midStartProvisioning"] : nil;
 		if (![startUrl isKindOfClass:[NSString class]] || !startUrl.length) {
-			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			return false;
 		}
 
@@ -2132,7 +2674,7 @@ struct AnisetteState {
 		    "<plist version=\"1.0\"><dict><key>Header</key><dict/><key>Request</key><dict/></dict></plist>";
 		NSData *spimResp = https_apple_ipv4(@"POST", startUrl, hdrs, [startXml dataUsingEncoding:NSUTF8StringEncoding], &st);
 		if (st != 200 || !spimResp.length) {
-			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] store midStartProvisioning failed http=%ld\n", st);
 			return false;
 		}
@@ -2141,7 +2683,7 @@ struct AnisetteState {
 		NSString *spimB64 = [spimRespDict isKindOfClass:[NSDictionary class]] ? spimRespDict[@"spim"] : nil;
 		NSData *spim = [spimB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:spimB64 options:0] : nil;
 		if (!spim.length) {
-			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			return false;
 		}
 
@@ -2166,7 +2708,7 @@ struct AnisetteState {
 			NSData *endResp = https_apple_ipv4(@"POST", @RW_ANI_STORE_FINISH_URL, storeHdrs,
 			    [endXml dataUsingEncoding:NSUTF8StringEncoding], &st);
 			if (st != 200 || !endResp.length) {
-				(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+				(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 				fprintf(stderr, "[redwood_anisetted] store amd-finish-provisioning failed http=%ld\n", st);
 				return false;
 			}
@@ -2176,7 +2718,7 @@ struct AnisetteState {
 			NSData *si = [siB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:siB64 options:0] : nil;
 			NSData *tk = [tkB64 isKindOfClass:[NSString class]] ? [[NSData alloc] initWithBase64EncodedString:tkB64 options:0] : nil;
 			if (!si.length || tk.length != 16) {
-				(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+				(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 				fprintf(stderr, "[redwood_anisetted] store invalid settingInfo/transportKey\n");
 				return false;
 			}
@@ -2192,7 +2734,7 @@ struct AnisetteState {
 			fprintf(stderr, "[redwood_anisetted] provisioned Store AMD OK (blob=%zu B)\n", blob.size());
 			return true;
 		} catch (const std::exception &e) {
-			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 2000LL, 30000LL);
+			(void)rw_ani_backoff_on_failure(&store_backoff, rw_ani_monotonic_ms(), 1000LL, 4000LL);
 			fprintf(stderr, "[redwood_anisetted] store provision exception: %s\n", e.what());
 			return false;
 		}
@@ -5109,19 +5651,6 @@ handle_client(int cfd)
 	}
 }
 
-static void *
-rw_ani_warm_thread(void *arg)
-{
-	(void)arg;
-	@autoreleasepool {
-		/* Provision ADI and Store AMD in the background so the first Apple Account / App Store
-		 * request after boot waits on an already-warm daemon instead of timing out. */
-		(void)g_state.build_headers_json(false);
-		(void)g_state.build_store_headers_json(false);
-	}
-	return NULL;
-}
-
 int
 main(int argc, char **argv)
 {
@@ -5180,12 +5709,6 @@ main(int argc, char **argv)
 	    (unsigned)port, g_state.state_dir.c_str(), apple_auth::version());
 
 	g_fpdec.start();
-	{
-		pthread_t warm_tid;
-		if (pthread_create(&warm_tid, NULL, rw_ani_warm_thread, NULL) == 0) {
-			(void)pthread_detach(warm_tid);
-		}
-	}
 
 	while (!g_stop) {
 		struct pollfd pfd;
