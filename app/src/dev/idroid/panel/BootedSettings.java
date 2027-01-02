@@ -30,9 +30,6 @@ final class BootedSettings {
             // The iPhone 14's own size stays as it is (PhoneDisplay).
             if (!Device.olderIOS(c) && width != PhoneDisplay.IPHONE_14) now.put("immersive", "" + display.getBoolean(PhoneDisplay.IMMERSIVE, false));
             if (!Device.olderIOS(c)) now.put("island", panel.getString(Kernel.DYNAMIC_ISLAND, "off"));
-            if (BiometricLink.supported(c)) {
-                now.put("touch_id", BiometricLink.enabled(c) ? "mesa" : "off");
-            }
             now.put("lock", "" + panel.getBoolean(LockScreen.LOCK_PREF, false));
             // iOS has the microphone at once, but its camera only as the boot describes it (GuestFiles).
             now.put("camera", !panel.getBoolean(CameraLink.ENABLED, true) ? "off" : MicLink.enabled(c) ? "sound" : "silent");

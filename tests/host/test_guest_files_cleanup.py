@@ -148,7 +148,6 @@ PANEL_STUBS = {
         public static void wrap(java.util.List<String> args) {}
     """,
     "Setup": "public static long freeStorage(android.content.Context c) { return 0; }",
-    "BiometricLink": "public static boolean enabled(android.content.Context c) { return false; }",
     "DeviceModels": """
         public static String selectedId(android.content.Context c) { return "iPhone14,7"; }
         public static boolean siriAIEnabled(android.content.Context c) { return true; }

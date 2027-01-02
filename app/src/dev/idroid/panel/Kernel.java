@@ -399,9 +399,6 @@ final class Kernel {
                 cmd.add("--dynamic-island");
                 cmd.add(islandMode);
             }
-            // iOS sees Touch ID only with the device tree's /arm-io/mesa (kernel/iokit.cpp),
-            // and the fingerprint itself is Android's system prompt (BiometricLink).
-            if (BiometricLink.enabled(c)) cmd.add("--touch-id");
         }
         Gpu.RefreshMode refresh = Gpu.RefreshMode.current(c);
         if (cpuDisplay) {

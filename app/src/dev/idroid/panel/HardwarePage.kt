@@ -30,7 +30,6 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
         if (device.iphone()) {
             camera()
             microphone()
-            touchId()
         }
         if (device.ios()) audio()
         if (device.iphone() && CellularLink.supported(a)) cellular()
@@ -71,42 +70,6 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
             }),
             header = text(R.string.settings_microphone_group),
             footer = text(R.string.mic_siri_detail),
-        ))
-    }
-
-    private fun MutableList<Section>.touchId() {
-        if (!BiometricLink.supported(a)) return
-        val biometric = BiometricLink.status(a)
-        val selected = BiometricLink.enabled(a)
-        // Always allow turning the plugin off, even after sensor or permission changes.
-        val canFingerprint = biometric == BiometricLink.OK || biometric == BiometricLink.NO_PERMISSION
-        add(Section(
-            listOf(
-                SwitchItem(
-                    text(R.string.settings_touch_id), selected,
-                    "fingerprint touch id biometric unlock mesa 指纹 解锁 生物识别 密码",
-                    enabled = selected || canFingerprint,
-                ) { on ->
-                    if (!on) {
-                        BiometricLink.setOptIn(a, false)
-                        a.changed()
-                    } else {
-                        // Android's system prompt decides; the switch turns on only after it succeeds.
-                        BiometricLink.authenticate(a) { ok ->
-                            if (ok) BiometricLink.setOptIn(a, true)
-                            a.changed()
-                        }
-                    }
-                },
-            ),
-            header = text(R.string.settings_touch_id_group),
-            footer = when (biometric) {
-                BiometricLink.OK -> text(if (selected) R.string.settings_touch_id_detail
-                                         else R.string.touch_id_disabled_help)
-                BiometricLink.NO_PERMISSION -> text(R.string.settings_touch_id_ask)
-                BiometricLink.NOT_ENROLLED -> text(R.string.settings_touch_id_not_enrolled)
-                else -> text(R.string.settings_touch_id_unavailable)
-            },
         ))
     }
 
@@ -225,11 +188,6 @@ internal class HardwarePage(a: SettingsActivity) : SettingsPage(a) {
         CellularLink.REQUEST ->
             if (CellularLink.granted(a)) CellularLink.toggle(a, true)
             else denied(permission, R.string.cellular_status, R.string.cellular_status_denied)
-        BiometricLink.REQUEST ->
-            if (granted) BiometricLink.authenticate(a) { ok ->
-                if (ok) BiometricLink.setOptIn(a, true)
-                a.changed()
-            } else denied(permission, R.string.settings_touch_id, R.string.settings_touch_id_denied)
         else -> Unit
     }
 

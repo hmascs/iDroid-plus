@@ -100,24 +100,6 @@ final class GuestFiles {
             new File(root, "private/var/mobile/Library/SpringBoard/StatusBarOverrides.archive").delete();
         }
         copyCached(c, "assets/hooks-ios/", new File(root, "usr/lib"));
-        // The same opt-in controls --touch-id, the Android listener and the guest job.
-        File touchIdMarker = new File(root, "private/var/db/idroid/touch-id.enabled");
-        File touchIdLib = new File(root, "usr/lib/libBKDM1.dylib");
-        if (BiometricLink.enabled(c)) {
-            copyCached(c, "assets/touchid/", new File(root, "usr/lib"));
-            if (touchIdLib.isFile()) {
-                File dir = touchIdMarker.getParentFile();
-                if (dir != null) dir.mkdirs();
-                try {
-                    if (!touchIdMarker.isFile()) touchIdMarker.createNewFile();
-                } catch (IOException e) {
-                    Log.w(TAG, "Touch ID enabled but its marker could not be written", e);
-                }
-            }
-        } else {
-            touchIdMarker.delete();
-            touchIdLib.delete();
-        }
         // The HEVC (screen mirroring) and ftvc (mirroring, CarPlay) encoders in H264H7.videoencoder.
         // An iPad takes it for ftvc: ikernel keeps the HEVC encoder to an iPhone.
         int videoEncoders = copyCached(c, "assets/airplay/", new File(root, "System/Library/VideoEncoders"));
