@@ -1135,7 +1135,6 @@ const daemonJobKey = "/System/Library/LaunchDaemons/dev.idroid.daemon.plist"
 const installerJobKey = "/System/Library/LaunchDaemons/dev.idroid.installd.plist"
 const dnsJobKey = "/System/Library/LaunchDaemons/dev.idroid.dns.plist"
 const locationJobKey = "/System/Library/LaunchDaemons/dev.idroid.location.plist"
-const anisetteJobKey = "/System/Library/LaunchDaemons/dev.idroid.anisetted.plist"
 const cellularJobKey = "/System/Library/LaunchDaemons/dev.idroid.cellular.plist"
 const mdnsJobKey = "/System/Library/LaunchDaemons/com.apple.mDNSResponder.plist"
 
@@ -1206,30 +1205,6 @@ func locationJob() map[string]any {
 	}
 }
 
-// anisetteJob is the local loopback Apple authentication server used by the
-// bundled App Store login and installation path.
-func anisetteJob() map[string]any {
-	return map[string]any{
-		"Label":               "dev.idroid.anisetted",
-		"ProgramArguments":    []any{"/usr/libexec/idroid-anisetted"},
-		"UserName":            "root",
-		"RunAtLoad":           true,
-		"KeepAlive":           true,
-		"EnablePressuredExit": false,
-		"ExitTimeOut":         3,
-		"ThrottleInterval":    1,
-		"ProcessType":         "Adaptive",
-		"JetsamProperties": map[string]any{
-			"ActiveSoftMemoryLimit":   48,
-			"InactiveHardMemoryLimit": 32,
-			"JetsamMemoryLimit":       48,
-			"JetsamPriority":          100,
-		},
-		"StandardOutPath":   "/private/var/tmp/idroid-anisetted.log",
-		"StandardErrorPath": "/private/var/tmp/idroid-anisetted.log",
-	}
-}
-
 func cellularJob() map[string]any {
 	return map[string]any{
 		"Label":            "dev.idroid.cellular",
@@ -1249,17 +1224,15 @@ func ownJobsStamp(root string, st os.FileInfo) string {
 	_, instErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-installd"))
 	_, dnsErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-dns"))
 	_, locErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-location"))
-	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
-	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
 	_, cellErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-cellular"))
 	_, bioErr := os.Stat(filepath.Join(root, "usr/lib/libBKDM1.dylib"))
 	var ino uint64
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
 		ino = sys.Ino
 	}
-	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t ani=%t marker=%t bio=%t touchid=%t size=%d mtime=%d ino=%d\n",
+	return fmt.Sprintf("%s daemon=%t inst=%t dns=%t loc=%t cell=%t bio=%t touchid=%t size=%d mtime=%d ino=%d\n",
 		ownJobsStampVersion, daemonErr == nil, instErr == nil, dnsErr == nil, locErr == nil, cellErr == nil,
-		aniErr == nil, markerErr == nil, bioErr == nil, touchIDEnabledStaged(root), st.Size(), st.ModTime().UnixNano(), ino)
+		bioErr == nil, touchIDEnabledStaged(root), st.Size(), st.ModTime().UnixNano(), ino)
 }
 
 // restoreBiometricJobsFromOrig re-adds the firmware's native biometrickitd jobs when a
@@ -1300,9 +1273,6 @@ func restoreBiometricJobsFromOrig(root string, lds map[string]any) bool {
 func ensureOwnJobs(root string) error {
 	if isWatch(root) || isVision(root) {
 		return nil // No guest daemons built for these platforms.
-	}
-	if err := tuneAppleIDJetsam(root); err != nil {
-		return fmt.Errorf("tune Apple ID Jetsam limits: %w", err)
 	}
 	xpcDir := filepath.Join(root, "System/Library/xpc")
 	cachePath := filepath.Join(xpcDir, "launchd.plist")
@@ -1388,20 +1358,6 @@ func ownJobs(root string, lds map[string]any) bool {
 	mdns, _ := lds[mdnsJobKey].(map[string]any)
 	services, _ := mdns["MachServices"].(map[string]any)
 	const service = "com.apple.dnssd.service"
-
-	// Local Anisette for bundled App Store authentication: only while the app's opt-in
-	// marker and helper are both present. Handle it before the unified daemon path,
-	// which returns early; this also removes a stale job left by an older build.
-	_, aniErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-anisetted"))
-	_, markerErr := os.Stat(filepath.Join(root, "private/var/idroid/sapd/anisette_url.txt"))
-	if aniErr == nil && markerErr == nil {
-		job := anisetteJob()
-		changed = changed || !reflect.DeepEqual(lds[anisetteJobKey], job)
-		lds[anisetteJobKey] = job
-	} else if lds[anisetteJobKey] != nil {
-		delete(lds, anisetteJobKey)
-		changed = true
-	}
 
 	if _, daemonErr := os.Stat(filepath.Join(root, "usr/libexec/idroid-daemon")); daemonErr == nil {
 		takeDnssd := services != nil
@@ -1530,19 +1486,15 @@ func jobCmd(args []string) (result error) {
 	companion := fl.Bool("watch-companion", false, "restore WatchConnectivity on demand on iPhone")
 	carPlay := fl.Bool("carplay", false, "restore the iPhone's CarPlay services on demand")
 	packages := fl.Bool("packages", false, "register the launch daemons of the rootless bootstrap's packages")
-	storeStatus := fl.Bool("store-status", false, "report account and Store job configuration without changing the root")
 	islandFill := fl.String("island-fill", "", "yes or no: draw the idle Dynamic Island pill in SpringBoard; empty: leave it")
 	lockscreen := fl.String("lockscreen", "", "yes or no: keep the phone's lock screen; empty: leave it")
 	deviceProfileID := fl.String("device-profile", "", "iOS 27 iPhone model/Siri AI preset id (e.g. air-cn); empty: keep the saved preset")
 	fl.Parse(args)
-	if *root == "" || fl.NArg() != 0 || (*packages && *storeStatus) {
+	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
 	if *islandFill != "" && *islandFill != "yes" && *islandFill != "no" {
 		usage()
-	}
-	if *storeStatus {
-		return reportStoreJobs(*root, os.Stdout)
 	}
 	if *lockscreen != "" && *lockscreen != "yes" && *lockscreen != "no" {
 		usage()

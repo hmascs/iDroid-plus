@@ -81,7 +81,6 @@
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
-#include "store_net.h"
 #include "sysv_msg.h"
 #include "sysv_sem.h"
 #include "sysv_shm.h"
@@ -4751,7 +4750,6 @@ static ssize_t positioned_write(int fd, void* buf, size_t len, off_t offset) {
 // estimated from byte lengths using a 1460-byte MSS; loopback transfers are charged
 // to lo0 rather than en0.
 static Sys transfer(int fd, bool write, Sys result, uint64_t darwin_peer = 0, uint64_t darwin_peer_len = 0) {
-  net_transfer_result(fd, write, result);
   if (result.err || !result.v0 || !identity::mac()) return result;
   struct stat st{};
   if (fstat(fd, &st)) return result;
@@ -5150,7 +5148,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
         return net_ctl_write(fd, staged.data(), len);
       }
       if (len && !vm::range_in_guest(args[0], len)) return Sys::fail(d::EFAULT_);
-      if (!guarded && log_on(Log::kTrap) && len < 1024 && len > 0 && !store_net::observed(g_exe_path)) {
+      if (!guarded && log_on(Log::kTrap) && len < 1024 && len > 0) {
         char t[200];
         size_t m = len < sizeof t - 1 ? len : sizeof t - 1;
         if (copy_in(t, args[0], m)) {
@@ -5180,7 +5178,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
                        : send(fd, buf, len, MSG_NOSIGNAL);
           },
           [len](size_t written) { return written < len; });
-      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) && len > 0 && !store_net::observed(g_exe_path)) {
+      if (!guarded && r < 0 && errno == EBADF && (fd == 1 || fd == 2) && len > 0) {
         // stdout/stderr closed by the guest's setup: keep the text in the kernel log.
         char t[900];
         size_t m = len > sizeof t ? sizeof t : len;
@@ -5287,7 +5285,7 @@ Sys bsd(Ctx& c, int n, const uint64_t* a) {
       if (count <= 0 || count > 1024) return Sys::fail(d::EINVAL_);
       iovec iovs[1024];
       if (int e = copy_guest_iovecs(args[0], count, iovs, 1024)) return Sys::fail(e);
-      if (!guarded && log_on(Log::kTrap) && (fd == 1 || fd == 2) && !store_net::observed(g_exe_path)) {
+      if (!guarded && log_on(Log::kTrap) && (fd == 1 || fd == 2)) {
         for (int k = 0; k < count && k < 8; ++k) {
           char t[600];
           size_t m = iovs[k].iov_len < sizeof t - 1 ? iovs[k].iov_len : sizeof t - 1;

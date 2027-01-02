@@ -62,7 +62,6 @@
 #include "sandbox.h"
 #include "shm.h"
 #include "signals.h"
-#include "store_net.h"
 #include "start_order.h"
 #include "swap_warm.h"
 #include "sysv_msg.h"
@@ -242,7 +241,6 @@ struct Proc {
   bool sandboxed;                 // a sandbox profile was applied to it (inherited); see set_sandboxed
   bool sandbox_bypass;            // running executable has container-bypass entitlement (set at exec)
   bool tweak_injected;            // managed opt-in injector applied by ikernel
-  bool storehooks_injected;       // App Store hook dylib added by ikernel (see store_procs)
   uint8_t tweak_daemon;           // 1 + its entry in Table::tweak_daemons, where it was applied as to a
                                   // daemon a tweak names (by the name it was started under)
   uint32_t child_exited;          // nonzero when a child exited (for lock-free SIGCHLD autoreap)
@@ -281,25 +279,6 @@ struct Proc {
 constexpr int kMaxTweakDaemons = 64;
 // A daemon that crashed this often with tweaks starts without them until the next boot.
 constexpr uint32_t kTweakDaemonCrashes = 3;
-// App Store hook dylibs are new and experimental: a process that crashes with one gets
-// it again (it is not in the managed tweak list). Back off per executable so one crashing
-// helper (for example an AMS UI extension) cannot switch off the hooks in akd/accountsd
-// and leave Apple Account sign-in and the App Store unable to reach their servers. A much
-// higher whole-boot ceiling still protects boot if many distinct hooked processes crash.
-constexpr uint32_t kStorehookCrashes = 3;
-constexpr uint32_t kStorehookBuckets = 32;
-constexpr uint32_t kStorehookTotalCrashes = 16;
-
-inline uint32_t storehook_bucket_for_path(const char* path) {
-  const char* base = path ? strrchr(path, '/') : nullptr;
-  base = base ? base + 1 : (path ? path : "");
-  uint32_t h = 2166136261u;
-  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(base); *p; ++p) {
-    h ^= *p;
-    h *= 16777619u;
-  }
-  return h & (kStorehookBuckets - 1u);
-}
 constexpr int kStrays = 16;
 
 struct Helper {
@@ -328,8 +307,6 @@ struct Table {
   std::atomic<uint32_t> panel_resume_gen;      // bumped and futex-woken on qualifying panel resume
   std::atomic<pid_t> panel_resume_skip_pid;    // host PID already warming locally (avoid double warm)
   std::atomic<uint32_t> sb_tweak_crashes;  // consecutive startup crashes of tweak-injected SpringBoard
-  std::atomic<uint32_t> storehook_crashes; // crashes of processes that run the App Store hook dylib this boot
-  std::atomic<uint32_t> storehook_bucket_crashes[kStorehookBuckets]; // per-executable-bucket crash counts
   std::atomic<int64_t> sb_last_exec_ns;    // steady_clock ns of last SpringBoard exec
   bool sb_culprit_exact;                   // true if sb_culprit came directly from a crash backtrace
   char sb_culprit[256];                    // culprit tweak .dylib name(s) recorded before safe mode
@@ -1643,17 +1620,6 @@ void write_safe_mode_marker(const char* culprit, bool exact, uint32_t crashes) {
 // true (execve / POSIX_SPAWN_SETEXEC), NOTE_EXEC is published atomically with the new dyld
 // info so observers never see stale pre-exec or cleared state. own_responsibility: see
 // record_exec_image.
-// The daemons of the port's Store, iCloud Drive and App Store chain that run without the
-// sandbox flag: LaunchServices and the File Provider refuse a sandboxed one of theirs.
-static bool is_ls_exempt_daemon(const char* p) {
-  if (!p) return false;
-  const char* b = strrchr(p, '/');
-  const char* name = b ? b + 1 : p;
-  return strcmp(name, "fileproviderd") == 0 || strcmp(name, "bird") == 0 ||
-         strcmp(name, "pkd") == 0 || strcmp(name, "lsd") == 0 ||
-         strcmp(name, "installcoordinationd") == 0;
-}
-
 [[noreturn]] void exec_image_impl(const char* path_in, const char* invoked_path, const char* const* argv_in,
                                   const char* const* envp_in, bool notify_exec,
                                   bool own_responsibility = false) {
@@ -1741,7 +1707,6 @@ static bool is_ls_exempt_daemon(const char* p) {
   // setting DYLD_INSERT_LIBRARIES itself does not activate managed injection.
   {
     self().tweak_injected = false;
-    self().storehooks_injected = false;
     self().tweak_daemon = 0;
     bool safe_mode_env = false;
     int insert_idx = -1;
@@ -1900,96 +1865,6 @@ static bool is_ls_exempt_daemon(const char* p) {
       }
     }
 
-    // App Store login and installation hooks, shipped as two small dylibs in /usr/libexec.
-    // The app writes this marker only when it has installed every part of that path.
-    const uint32_t storehook_bucket = storehook_bucket_for_path(resolved);
-    if (host_exists("/private/var/idroid/sapd/anisette_url.txt") && self().pid != 1 &&
-        (!g || (g->storehook_crashes.load(std::memory_order_acquire) < kStorehookTotalCrashes &&
-                g->storehook_bucket_crashes[storehook_bucket].load(std::memory_order_acquire) <
-                    kStorehookCrashes))) {
-      static const char* const store_procs[] = {
-          "AppStore", "appstored", "amsaccountsd", "amsengagementd", "storekitd",
-          "AMSUIAuthenticationViewService", "AMSEngagementViewService",
-          "StoreKitUIService", "StoreKitUISceneService",
-          "itunesstored", "jetpackassetd", "mobileactivationd", "passd",
-          "itunescloudd", "amsondevicestoraged", "adprivacyd", "promotedcontentd",
-          "absd", "installd", "installcoordinationd",
-          "fileproviderd", "LocalStorageFileProvider", "com.apple.DocumentManager.Service",
-          "Files", "iCloudDriveFileProvider", "com.apple.CloudDocs.iCloudDriveFileProvider",
-      };
-      // Apple Account / iCloud compatibility hooks override AuthKit/AppleAccount
-      // request handling on non-SEP guests. GuestFiles writes this marker by
-      // default when the bundled helpers are present and removes it on opt-out.
-      static const char* const account_hook_procs[] = {
-          "accountsd", "appleaccountd", "akd", "Preferences", "AuthKitUIService",
-          "cdpd", "cloudd", "bird", "cloudphotod", "dataaccessd", "calaccessd",
-          "com.apple.sbd", "ProtectedCloudKeySyncing", "apsd", "ind", "familycircled",
-      };
-      const bool want_account_hooks =
-          host_exists("/private/var/idroid/sapd/apple_account_hooks.txt");
-      static const char* const fp_procs[] = {
-          "installd", "installcoordinationd", "com.apple.MobileInstallationHelperService",
-          "MobileInstallationHelperService", "mobile_installation_helper",
-          // Other roles implemented by the same idroid-fphooks.dylib (inject_fp26.c):
-          // FPDVolume HFSX->APFS/Home-role shim and the Files UI extension guard.
-          "fileproviderd", "LocalStorageFileProvider", "com.apple.DocumentManager.Service",
-      };
-      const char* custom_base = strrchr(path_buf, '/');
-      custom_base = custom_base ? custom_base + 1 : path_buf;
-      bool want_store = false;
-      bool want_fp = false;
-      for (const char* name : store_procs)
-        if (strcmp(custom_base, name) == 0) {
-          want_store = true;
-          break;
-        }
-      if (!want_store && want_account_hooks)
-        for (const char* name : account_hook_procs)
-          if (strcmp(custom_base, name) == 0) {
-            want_store = true;
-            break;
-          }
-      for (const char* name : fp_procs)
-        if (strcmp(custom_base, name) == 0) {
-          want_fp = true;
-          break;
-        }
-      auto add_custom_lib = [&](const char* lib) -> bool {
-        if (insert_idx >= 0) {
-          if (strstr(envp[insert_idx] + 22, lib) != nullptr) return true;
-          size_t need = strlen(envp[insert_idx]) + 1 + strlen(lib) + 1;
-          char* updated = static_cast<char*>(malloc(need));
-          if (!updated) return false;
-          snprintf(updated, need, "%s:%s", envp[insert_idx], lib);
-          free(envp[insert_idx]);
-          envp[insert_idx] = updated;
-          return true;
-        }
-        char** new_envp = static_cast<char**>(realloc(envp, static_cast<size_t>(nenv + 2) * sizeof(char*)));
-        if (!new_envp) return false;
-        envp = new_envp;
-        size_t need = 22 + strlen(lib) + 1;
-        char* entry = static_cast<char*>(malloc(need));
-        if (!entry) return false;
-        snprintf(entry, need, "DYLD_INSERT_LIBRARIES=%s", lib);
-        envp[nenv++] = entry;
-        envp[nenv] = nullptr;
-        insert_idx = nenv - 1;
-        return true;
-      };
-      if (want_store && host_exists("/usr/libexec/idroid-storehooks.dylib")) {
-        if (add_custom_lib("/usr/libexec/idroid-storehooks.dylib")) {
-          self().storehooks_injected = true;
-          logf("ikernel: injecting App Store hooks into %s", custom_base);
-        }
-      }
-      if (want_fp && host_exists("/usr/libexec/idroid-fphooks.dylib")) {
-        if (add_custom_lib("/usr/libexec/idroid-fphooks.dylib")) {
-          self().storehooks_injected = true;
-          logf("ikernel: injecting install hooks into %s", custom_base);
-        }
-      }
-    }
   }
   {
     // The host thread name shows the guest program in ps/top (15 characters).
@@ -2076,26 +1951,18 @@ static bool is_ls_exempt_daemon(const char* p) {
       }
     }
   }
-  if (store_net::observed(resolved) || store_net::installer(resolved))
-    logf("store-net %s pid=%d started mono_ms=%llu", strrchr(resolved, '/') + 1, self().pid,
-         static_cast<unsigned long long>(commpage::absolute_time() / (commpage::kFrequency / 1000)));
   // The Sandbox policy puts a program into a sandbox as it is entered when its signature
   // names a profile, or when it is an app (those run in containers; see may_fork). "temporary-sandbox"
   // is the profile of daemons that have none of their own yet: it restricts nothing, and
   // such a process does not count as sandboxed (LaunchServices lets it map its database).
   static const char* const kProfileKeys[] = {"com.apple.private.sandbox.profile:embedded",
                                              "com.apple.private.sandbox.profile", "seatbelt-profiles"};
-  if (is_ls_exempt_daemon(resolved)) {
-    shm::Hold h(g->lock);
-    self().sandboxed = false;
-  } else {
-    bool profile = strstr(resolved, kAppsDir) != nullptr;
-    char value[128];
-    for (const char* key : kProfileKeys)
-      if (trap::entitlement(resolved, key, value, sizeof value) && strcmp(value, "temporary-sandbox")) profile = true;
-    if (trap::entitlement(resolved, "com.apple.private.security.container-required", value, sizeof value)) profile = true;
-    if (profile) set_sandboxed();
-  }
+  bool profile = strstr(resolved, kAppsDir) != nullptr;
+  char value[128];
+  for (const char* key : kProfileKeys)
+    if (trap::entitlement(resolved, key, value, sizeof value) && strcmp(value, "temporary-sandbox")) profile = true;
+  if (trap::entitlement(resolved, "com.apple.private.security.container-required", value, sizeof value)) profile = true;
+  if (profile) set_sandboxed();
   sandbox::on_exec(resolved);
   probes_enable(only_matches(resolved));
   ThreadHost* th = current_thread();
@@ -2276,18 +2143,6 @@ void on_exit(int status) {
         if (n <= kTweakDaemonCrashes)
           logf("ikernel: %s crashed on signal %d with tweaks (%u/%u)%s", daemon->name, sig, n, kTweakDaemonCrashes,
                n == kTweakDaemonCrashes ? "; it starts without them until the next boot" : "");
-      }
-    }
-    if (self().storehooks_injected) {
-      int sig = status & 0x7f;
-      if (sig == 4 || sig == 5 || sig == 6 || sig == 10 || sig == 11) {
-        const uint32_t bucket = storehook_bucket_for_path(self().path);
-        uint32_t total = g->storehook_crashes.fetch_add(1, std::memory_order_acq_rel) + 1;
-        uint32_t n = g->storehook_bucket_crashes[bucket].fetch_add(1, std::memory_order_acq_rel) + 1;
-        if (n <= kStorehookCrashes || total <= 1 || (total % 8u) == 0u)
-          logf("ikernel: %s crashed on signal %d with the App Store hooks (%u/%u for this executable, %u/%u total)%s",
-               self().comm, sig, n, kStorehookCrashes, total, kStorehookTotalCrashes,
-               n == kStorehookCrashes ? "; no more App Store hooks in this executable until the next boot" : "");
       }
     }
     if (self().tweak_injected &&
@@ -2600,24 +2455,6 @@ bool is_protected_daemon(const char* path) {
       "sntpd",                "ClarityBoard",        "checkerboard",     "idroid-daemon",
       "idroid-installd",      "idroid-dns",          "idroid-location",  "idroid-cellular",
       "idroid-anisetted",     "idroid-nacd",         "cameracaptured",
-      // App Store install pipeline: helpers idle while a download runs and are otherwise
-      // shed by swap pressure, invalidating the install before the app lands.
-      "com.apple.MobileInstallationHelperService",
-      "com.apple.StreamingUnzipService",
-      "installcoordinationd",
-      // Apple Account and App Store services. They sit idle between login/store requests and
-      // are shed by swap/idle pressure at healthy memory levels, after which sign-in hangs and
-      // the App Store reports "Cannot Connect" until launchd restarts them.
-      "akd",                  "accountsd",           "appleaccountd",    "appleidsetupd",
-      "cloudd",               "bird",                "com.apple.sbd",    "SecureBackupDaemon",
-      "fileproviderd",        "appstored",           "itunesstored",     "amsaccountsd",
-      "amsengagementd",
-      "storekitd",            "itunescloudd",        "ctkd",             "devicecheckd",
-      "identityservicesd",    "apsd",                "appstoreagent",
-      // Sign-in and purchase UI helpers are short-lived .appex services; shedding one mid-flow
-      // dismisses the account sheet and can leave AuthKit waiting on a dead scene.
-      "AuthKitUIService",     "AMSUIAuthenticationViewService",
-      "AMSEngagementViewService", "StoreKitUIService", "StoreKitUISceneService",
       // tvOS core shell, home screen, and system UI daemons.
       "PineBoard",            "HeadBoard",           "BreadBoard",       "TVSystemUIService",
       // macOS core session, input, display, directory, and sandbox daemons.
@@ -4356,8 +4193,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     pid = self().pid;
     slot = self().task;
     pslot = g_self;
-    if (is_ls_exempt_daemon(spawn_path)) self().sandboxed = false;
-    else if (spawn_sandbox) self().sandboxed = true;
+    if (spawn_sandbox) self().sandboxed = true;
     if (spawn_container[0]) {
       shm::Hold h(g->lock);
       shm::Hold ch(self().container_lock);
@@ -4409,7 +4245,7 @@ trap::Sys posix_spawn(trap::Ctx& c, const uint64_t* a) {
     const char* cur_cwd = path::cwd();
     snprintf(p.cwd, sizeof p.cwd, "%s", (cur_cwd && cur_cwd[0]) ? cur_cwd : "/");
     snprintf(p.root, sizeof p.root, "%s", self().root[0] ? self().root : path::process_root());
-    p.sandboxed = !is_ls_exempt_daemon(canonical) && (self().sandboxed || spawn_sandbox);
+    p.sandboxed = self().sandboxed || spawn_sandbox;
     if (spawn_container[0]) {
       snprintf(p.container, sizeof p.container, "%s", spawn_container);
       p.container_from_env = container_from_env;
@@ -4777,7 +4613,6 @@ trap::Sys fork() {
     snprintf(p.root, sizeof p.root, "%s", self().root[0] ? self().root : path::process_root());
     p.sandboxed = self().sandboxed;
     p.tweak_injected = self().tweak_injected;
-    p.storehooks_injected = self().storehooks_injected;
     p.sandbox_bypass = self().sandbox_bypass;
     {
       shm::Hold ch(self().container_lock);
@@ -5026,13 +4861,6 @@ bool tweak_injected(int32_t pid) {
   shm::Hold h(g->lock);
   Proc* p = by_pid(pid);
   return p && p->tweak_injected;
-}
-
-bool storehooks_injected(int32_t pid) {
-  if (!g) return false;
-  shm::Hold h(g->lock);
-  Proc* p = by_pid(pid);
-  return p && p->storehooks_injected;
 }
 
 bool set_container(int32_t pid, const char* path) {

@@ -1108,19 +1108,7 @@ int main() {
       if (!proc::is_protected_daemon("/usr/libexec/idroid-location") ||
           !proc::is_protected_daemon("/usr/libexec/idroid-cellular") ||
           !proc::is_protected_daemon("/usr/libexec/idroid-anisetted") ||
-          !proc::is_protected_daemon("/usr/libexec/idroid-nacd") ||
-          !proc::is_protected_daemon("/usr/libexec/akd") ||
-          !proc::is_protected_daemon("/usr/libexec/appleaccountd") ||
-          !proc::is_protected_daemon("/usr/libexec/appstored") ||
-          !proc::is_protected_daemon("/usr/libexec/amsaccountsd") ||
-          !proc::is_protected_daemon("/usr/libexec/storekitd") ||
-          !proc::is_protected_daemon("/usr/libexec/ctkd") ||
-          !proc::is_protected_daemon("/usr/libexec/devicecheckd") ||
-          !proc::is_protected_daemon("/usr/libexec/identityservicesd") ||
-          !proc::is_protected_daemon("/usr/libexec/apsd") ||
-          !proc::is_protected_daemon("/Applications/AuthKitUIService.app/AuthKitUIService") ||
-          !proc::is_protected_daemon("/System/Library/PrivateFrameworks/AppleMediaServicesUI.framework/PlugIns/AMSUIAuthenticationViewService.appex/AMSUIAuthenticationViewService") ||
-          !proc::is_protected_daemon("/var/jb/usr/libexec/idroid-anisetted")) {
+          !proc::is_protected_daemon("/usr/libexec/idroid-nacd")) {
         printf("is_protected_daemon(idroid bridges): FAILED\n");
         failures++;
       }

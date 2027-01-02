@@ -727,8 +727,6 @@ void set_sandbox_bypass(bool bypass);
 bool sandbox_bypass_of_pid(int32_t pid);
 // Whether the managed opt-in ElleKit tweak injector was applied to this process by ikernel.
 bool tweak_injected(int32_t pid);
-// Whether ikernel injected the App Store hooks (or the install hooks) into this process.
-bool storehooks_injected(int32_t pid);
 // Once, in the first process and after init_first: reads the daemons tweaks ask to be loaded
 // into (with --tweaks; /System/Library/Caches/idroid/tweak-daemons, which fwprep writes).
 void load_tweak_daemons();
