@@ -218,3 +218,12 @@
 - 复核：`scripts/check-plus-apk.py` 通过；V3 签名 `72:D7:27:…`、`zipalign -P 16`；与 2770 逐项对比只有 storehooks 不同（3cc405f9 替换 9189ba0c）；GPU 10 件与 2756 一致；libikernel/libsapd/新 anisetted/商店五件/libBKDM1 未变。
 - 未决：storehooks 递归崩溃的源码级根因尚未定位（符号化显示 2770 崩溃帧落在 `_hook_fp_xpc_init_mach` 与 `_hook_acd_moc`，2756 旧件 0 次崩溃）；`ref_key oskgp`（selector 43 取系统公钥）仍未实现；本 boot 无 `AKS change_secret`，设密仍待 GPU 恢复后真机复测。
 - 验证判据：装 2771 后看 ①锁屏时钟/GPU 是否正常；②打开密码是否能设并保存（失败立刻导日志，搜 `AKS change_secret`）；③Apple ID 登录是否不再出现账号守护进程崩溃（搜 `crashed with the App Store hooks`）；④若崩溃消失但登录仍报「无法联系服务器」，则下一步需把 `a87600c9` 重试重新编入 storehooks（需 Xcode/CI）或修递归后重编，另实现 oskgp。
+
+## 2027-01-02 22:57 · 2772 稳定版（先删除 Apple ID 路径，保留液态玻璃）
+
+- 目标：按用户新主线「先删除后移植」删除 fork 自加的 Apple ID 路径，再按上游 tiann/iauth 逐步移植；用户随后明确「取消瘦身计划，保留液态玻璃 UI」，所以本版用默认 Glasmio 液态玻璃 UI（app/liquid）构建，不用 legacyUi。
+- 已提交：`8203077c`（app 侧 Apple ID 删除）、`cd252a19`（guest 侧）、`e409c03e`（构建/CI/文档删除）、`9fb1800e`（内核 storehooks/fphooks 注入与 anisetted 作业删除）、`84ad32a5`（Siri AI 开关/软件页独立分区/directory 清理）、`a78aa053`（`-siri-ai` 门控）、`4d4cc636`（安卓指纹 UI 回退上游）、`aa55341c` 与 `aa178c44`（vendor 上游 iAuth v0.9.0 的 Apple ID 源与 NAC 守护进程源码）。
+- 构建：从当前 HEAD `aa178c44` 重建 ikernel（`scripts/build.sh`）与 Android fwprep（`scripts/build-fwprep.sh android`），再用临时构建脚本（仅 `MACHO_BIN=/tmp/macho-bin-2769`，默认 UI）打 `0.15.2-Glass-2772`（versionCode 2772，revision `aa178c44`）。
+- 2772 包：`127,575,573 B`，sha256 `bc212dd06c3ca2e795975f97ee1fc802e907cfeecdafb8df3223b2a78910870f`；V3 签名 `72:D7:27:…`、`zipalign -P 16`、`scripts/check-plus-apk.py --previous 2771 --tools …` 通过；`assets/glasmio/sfcompose` 75 件保留（液态玻璃）；无 `assets/sapd`、storehooks/anisetted/fphdec/ldid 等 Apple ID 组件；`assets/touchid` 仍在（t78a6x 指纹回退未完成）。
+- 交付：`/mnt/data/iDroid-plus-0.15.2-Glass-2772.apk`、`/sdcard/Download/`、`/sdcard/Download/DSH-Go/`（均附 `.sha256`）；2771 移入 `DSH-Go/superseded-2771/`。
+- 未决：t78a6x「指纹密码照上游」内核/客体/fwprep 侧回退进行中（梅子；app 侧已回退）；iAuth 逐步移植与构建集成进行中（豆沙/话梅；guest/appleauth 已 vendor，尚未打进 APK）；t7mmtu「6机型3系统」进行中（茶冻）；t1gk5v 安卓指纹 app 侧已完成提交但任务板归属仍待改派。
