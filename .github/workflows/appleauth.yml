@@ -22,14 +22,75 @@ concurrency:
   group: appleauth-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # The Xcode the package is built with, as in apk.yml: the iAuth sources need the iOS 27 SDK.
+  XCODE_VERSION: "27.2"
+
 jobs:
   build:
     runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - name: Build tools
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+      - name: Xcode
+        id: xcode
+        run: |
+          DEVELOPER_DIR="/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "sdk_ver=$(DEVELOPER_DIR="$DEVELOPER_DIR" xcrun --sdk iphoneos --show-sdk-version)" >> "$GITHUB_OUTPUT"
+      - name: Cache the third-party dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            guest/appleauth/deps
+            guest/appleauth/build/deps
+          key: appleauth-deps-xcode-${{ env.XCODE_VERSION }}-ios${{ steps.xcode.outputs.sdk_ver }}-${{ hashFiles('guest/appleauth/fetch_deps.sh', 'guest/appleauth/build_deps.sh', 'guest/appleauth/patches/**') }}
       - name: Build the package
         run: guest/appleauth/build.sh
+      - name: Verify binary architectures
+        run: |
+          PAYLOAD="guest/appleauth/out/payload"
+          check_arch() {
+            file="$1"
+            want="$2"
+            got="$(lipo -archs "$file")"
+            echo "$file -> $got"
+            if [ "$got" != "$want" ]; then
+              echo "error: expected arch '$want' for $file, got '$got'" >&2
+              exit 1
+            fi
+          }
+          check_arch "$PAYLOAD/usr/libexec/idroid-nacd" "arm64"
+          check_arch "$PAYLOAD/usr/libexec/idroid-fairplayd" "arm64"
+          check_arch "$PAYLOAD/Applications/AppleAuthImporter.app/AppleAuthImporter" "arm64e"
+          check_arch "$PAYLOAD/usr/libexec/idroid-anisetted" "arm64e"
+          check_arch "$PAYLOAD/usr/lib/TweakInject/AuthCompat.dylib" "arm64e"
+          check_arch "$PAYLOAD/usr/libexec/idroid-auth-selftest" "arm64e"
+      - name: Verify the package layouts
+        run: |
+          VERSION="$(sed -n 's/^Version:[[:space:]]*//p' guest/appleauth/DEBIAN/control | head -n1)"
+          check_deb() {
+            arch="$1"
+            root="$2"
+            deb="guest/appleauth/out/dev.idroid.ext.appleauth_${VERSION}_${arch}.deb"
+            mkdir -p "guest/appleauth/out/check/$arch"
+            tar -xf "$deb" -C "guest/appleauth/out/check/$arch"
+            tar -xzf "guest/appleauth/out/check/$arch/control.tar.gz" -C "guest/appleauth/out/check/$arch"
+            grep -qx "Architecture: $arch" "guest/appleauth/out/check/$arch/control"
+            files="$(tar -tzf "guest/appleauth/out/check/$arch/data.tar.gz")"
+            for file in usr/lib/TweakInject/AuthCompat.dylib usr/libexec/idroid-anisetted usr/libexec/idroid-nacd; do
+              echo "$files" | grep -qx "\.$root/$file"
+            done
+            tar -xzOf "guest/appleauth/out/check/$arch/data.tar.gz" ".$root/Library/LaunchDaemons/dev.idroid.ext.anisetted.plist" |
+              grep -q "<string>$root/usr/libexec/idroid-anisetted</string>"
+            ls -lh "$deb"
+          }
+          check_deb iphoneos-arm64 /var/jb
+          check_deb iphoneos-arm64e ""
       - name: List the packages
         run: ls -l guest/appleauth/out/*.deb
       - uses: actions/upload-artifact@v7
